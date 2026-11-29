@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from unittest.mock import AsyncMock, patch
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
@@ -1229,11 +1230,63 @@ def interrupted_indexes():
           'leftovers of earlier runs are cleared first, and git\'s own lock and a folder in use are kept')
 
 
+def large_main_snapshot():
+    """A snapshot of a Main whose file list is past what a pipe holds, by a
+    git slow to start reading it: the list reached git through a pipe fed by
+    the first 0.1 s alone, and git waited for the rest of it until the
+    command's deadline - every merge with Main of a large project, for ten
+    minutes, whenever the machine was busy."""
+    import shutil
+    main = ROOT / 'large-main'
+    task = ROOT / 'large-task'
+    shells = ROOT / 'slow-git'
+    for path in (main, task, shells):
+        shutil.rmtree(path, ignore_errors=True)
+    main.mkdir()
+    git = lambda *args: tasks._git(str(main), *args)  # noqa: E731
+    git('init', '--quiet')
+    names = ['part-{:02d}/a-file-with-a-rather-long-name-{:05d}.txt'.format(number // 100, number)
+             for number in range(3000)]
+    for name in names:
+        (main / name).parent.mkdir(exist_ok=True)
+        (main / name).write_text(name + '\n')
+    git('add', '-A')
+    git('commit', '-qm', 'Initial')
+    listing = b''.join(os.fsencode(name) + b'\0' for name in names)
+    assert len(listing) > 2 * 65536, len(listing)
+    tasks._git(str(ROOT), 'clone', '--quiet', '--no-local', str(main), str(task))
+    (main / names[7]).write_text('changed in Main\n')
+    # a git that starts reading its input half a second late, as on a busy machine
+    shells.mkdir()
+    real = shutil.which('git')
+    (shells / 'git').write_text('#!/bin/sh\ncase " $* " in *" update-index "*) sleep 0.5;; esac\n'
+                                'exec {} "$@"\n'.format(real))
+    (shells / 'git').chmod(0o755)
+    path = os.environ['PATH']
+    os.environ['PATH'] = str(shells) + os.pathsep + path
+    try:
+        with patch.object(tasks, 'TREE_SECONDS', 20):
+            started = time.monotonic()
+            commit = tasks._snapshot_into(str(main), str(task))
+            took = time.monotonic() - started
+    finally:
+        os.environ['PATH'] = path
+    assert took < 15, took
+    listed = tasks._git(str(task), 'ls-tree', '-r', '--name-only', commit).decode().split()
+    assert sorted(listed) == sorted(names), len(listed)
+    assert tasks._git(str(task), 'show', commit + ':' + names[7]) == b'changed in Main\n'
+    for path in (main, task, shells):
+        shutil.rmtree(path, ignore_errors=True)
+    print('PASS: a Main of 3,000 files is snapshotted whole by a git slow to start reading its '
+          'file list, in {:.1f} s'.format(took))
+
+
 async def main():
     config.ensure_dirs()
     auto_titles()
     snapshot_in_place()
     interrupted_indexes()
+    large_main_snapshot()
     await conflict_resolution()
     await creation_progress()
     await busy_main_creation()

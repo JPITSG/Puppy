@@ -18367,7 +18367,10 @@ function sessionTaskUpdateNode(d) {
   const actions = [["Task started", "busy"], ["Task changes applied", "ok"],
     ["Conflict resolution started in task", "busy"], ["Task refreshed from Main", "ok"],
     ["Task changes applied automatically", "ok"], ["Resolving conflicts with Main in task", "busy"],
-    ["Task not applied automatically", "warn"]];
+    ["Task not applied automatically", "warn"],
+    /* how an operation ended after the task tool that started it had
+       stopped waiting for it */
+    ["Task operation finished", "ok"], ["Task operation did not finish", "bad"]];
   if (d.subtype === "session_task_sync") {
     /* Main merged into the task's own copy: what came in, and what is left
        for its agent to resolve */

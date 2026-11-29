@@ -55,6 +55,10 @@ _operation_sessions = {}
 _busy_roots = set()
 _locks = {}
 _project_locks = {}
+_holders = {}          # sid -> (what, since) of the operation holding its task lock
+# How long a look that only reads (a task's status, its changes) waits for an
+# operation holding the session's task lock before it says what is under way.
+LOOK_PATIENCE = 5.0
 MAX_PATCH = 64 * 1024 * 1024
 # The most a task copy holds, whether copied from Main's working files or
 # checked out from its last commit.
@@ -532,7 +536,7 @@ async def remove(parent_id, sid, fold):
     failure leaves the task in place beside its archive, and a retry finds that
     archive instead of writing a second one."""
     from puppy import runner, web
-    async with session_operation(parent_id):
+    async with session_operation(parent_id, "removing task #{}".format(sid)):
         value = record(sid)
         if value is None or value["parent"] != parent_id:
             raise TaskError("Task does not belong to this session")
@@ -1387,7 +1391,7 @@ async def refresh(parent_id, sid, caller=0):
     turn asking through the task tools: blocked on that call, it does not
     count as working in the project this only reads."""
     from puppy import runner
-    async with session_operation(parent_id):
+    async with session_operation(parent_id, "refreshing task #{} from Main".format(sid)):
         value = record(sid)
         if value is None or value["parent"] != parent_id:
             raise TaskError("Task does not belong to this session")
@@ -1645,7 +1649,7 @@ async def sync_main(parent_id, sid):
     Main is read as it stands when it is idle, or from its last commit when
     a turn works there and its work tree is clean - never half-written."""
     from puppy import runner
-    async with session_operation(parent_id):
+    async with session_operation(parent_id, "merging Main into task #{}".format(sid)):
         value = record(sid)
         if value is None or value["parent"] != parent_id:
             raise TaskError("Task does not belong to this session")
@@ -1701,7 +1705,7 @@ async def changes(parent_id, sid, check=True):
     """A read-only look at one task's work for the task tools: its delta
     against the review baseline, the conflicts it still holds, and whether
     its patch would apply to Main's files as they stand."""
-    async with session_operation(parent_id):
+    async with _look(parent_id, "reading task #{}'s changes".format(sid)):
         value = record(sid)
         if value is None or value["parent"] != parent_id:
             raise TaskError("Task does not belong to this session")
@@ -1836,7 +1840,7 @@ async def set_auto_apply(parent_id, sid, enabled):
     from puppy import runner
     if type(enabled) is not bool:
         raise TaskError("enabled must be true or false")
-    async with session_operation(parent_id):
+    async with session_operation(parent_id, "changing task #{}'s Apply to Main when done".format(sid)):
         value = record(sid)
         if value is None or value["parent"] != parent_id:
             if already_folded(parent_id, sid) is not None:
@@ -1953,7 +1957,7 @@ async def _auto_apply(app, parent_id, sid, resolve):
     async def failed(exc):
         # nor is whatever fails because it went halfway
         return _give_up(parent_id, sid, task, str(exc)) if await _main_there(parent) else wait_for_folder()
-    async with session_operation(parent_id):
+    async with session_operation(parent_id, "applying task #{} to Main".format(sid)):
         value, auto = record(sid), auto_record(sid)
         if value is None or auto is None or value["parent"] != parent_id:
             return "skip"
@@ -2162,7 +2166,7 @@ async def create(parent_id, args, caller=0):
     # under Main, which the task adopts into its own storage below.
     original = prompt.strip()
     operations.report("Waiting for this session's other task work")
-    async with session_operation(parent_id):
+    async with session_operation(parent_id, "creating a task"):
         parent = db.get_session(parent_id)
         if parent is None or record(parent_id):
             raise TaskError("Create tasks from a main session")
@@ -2277,12 +2281,20 @@ def _waiting(lock, phase):
         operations.report(phase)
 
 
+def _waiting_for_session(sid):
+    """The progress line's wait for a session's task lock, naming its holder."""
+    held = _held_by(sid)
+    if held:
+        operations.report("Waiting: Puppy is " + held)
+
+
 async def review(parent_id, sid, expected=None, resolve_conflicts=False):
     from puppy import runner, workspace_sync
     if type(resolve_conflicts) is not bool:
         raise TaskError("resolve_conflicts must be true or false")
-    _waiting(_locks.get(parent_id), "Waiting for another task operation in this session")
-    async with session_operation(parent_id):
+    _waiting_for_session(parent_id)
+    async with session_operation(parent_id, ("applying task #{} to Main" if expected is not None
+                                             else "reading task #{}'s changes for its review").format(sid)):
         value = record(sid)
         if value is None or value["parent"] != parent_id:
             raise TaskError("Task does not belong to this session")
@@ -2346,13 +2358,95 @@ async def review(parent_id, sid, expected=None, resolve_conflicts=False):
             _busy_roots.discard(task_root)
 
 
-def session_operation(sid):
-    """Serialize task lifecycle changes and moves of their parent workspace."""
-    return operations.lock(_locks.setdefault(sid, asyncio.Lock()))
+@asynccontextmanager
+async def session_operation(sid, what="another task operation"):
+    """Serialize task lifecycle changes and moves of their parent workspace.
+    ``what`` names the operation while it holds the lock (`_holders`), for
+    whoever finds it held: a progress line, a look that will not wait."""
+    async with operations.lock(_locks.setdefault(sid, asyncio.Lock())):
+        _holders[sid] = (what, time.time())
+        try:
+            yield
+        finally:
+            _holders.pop(sid, None)
 
 
-async def durable_workspace_operation(operation, sid):
-    """Retain operation ownership through disconnected callers and shutdown."""
+def _held_by(sid) -> str:
+    """The operation holding a session's task lock, in words: what and since
+    when, or "" when none does."""
+    if not (_locks.get(sid) and _locks[sid].locked()):
+        return ""
+    what, since = _holders.get(sid) or ("another task operation", time.time())
+    minutes = int((time.time() - since) // 60)
+    return "{} (since {}{})".format(what, time.strftime("%H:%M", time.localtime(since)),
+                                    ", {} min".format(minutes) if minutes else "")
+
+
+@asynccontextmanager
+async def _look(sid, what):
+    """The session's task lock for a look that only reads - a task's status,
+    its changes - taken within LOOK_PATIENCE or refused naming the operation
+    under way, never waited for to its end: until v1.0.667 a task agent's
+    status call sat out a ten-minute merge with Main until the user pressed
+    Stop."""
+    lock = _locks.setdefault(sid, asyncio.Lock())
+    acquired = asyncio.ensure_future(lock.acquire())
+    try:
+        await asyncio.wait({acquired}, timeout=LOOK_PATIENCE)
+        if not acquired.done():
+            busy = _held_by(sid) or "another task operation"
+            raise TaskError("Puppy is {}; a look does not wait for it - try again once it is "
+                            "over".format(busy))
+        _holders[sid] = (what, time.time())
+        try:
+            yield
+        finally:
+            _holders.pop(sid, None)
+    finally:
+        if not acquired.done():
+            acquired.cancel()
+        await asyncio.gather(acquired, return_exceptions=True)
+        if not acquired.cancelled() and acquired.exception() is None and acquired.result():
+            lock.release()
+
+
+def _ended_text(error) -> str:
+    """Why an operation that outlived its caller did not finish, in words."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "a Git command did not answer within {:.0f} seconds".format(error.timeout or 0)
+    text = " ".join(str(error).split()) or type(error).__name__
+    return text[:400]
+
+
+def _report_late(report, future) -> None:
+    """The call that started an operation stopped waiting before it ended (a
+    task tool's budget ran out): say in that conversation how it ended,
+    where its agent and the user read it - nothing else would."""
+    sid, what, task_id = report
+    try:
+        if future.cancelled():
+            text = "Task operation did not finish: {} · it was stopped".format(what)
+        elif future.exception() is not None:
+            error = future.exception()
+            log.warning("%s for session %s ended after its caller stopped waiting: %s",
+                        what, sid, error)
+            text = "Task operation did not finish: {} · {}".format(what, _ended_text(error))
+        else:
+            text = "Task operation finished: {}".format(what)
+        if db.get_session(sid) is None:
+            return
+        from puppy import runner
+        runner.hub(sid)._emit("info", {"subtype": "session_task", "task_id": task_id, "text": text})
+    except Exception:
+        log.exception("could not report how a task operation ended")
+
+
+async def durable_workspace_operation(operation, sid, report=None):
+    """Retain operation ownership through disconnected callers and shutdown.
+
+    With ``report`` - (session id, what it is in words, task id) - a caller
+    that stops waiting leaves a word behind: how the operation ends is
+    written into that session's transcript as a task row (`_report_late`)."""
     if len(_operations) >= 16:
         operation.close()
         raise TaskError("Too many workspace operations; try again shortly")
@@ -2365,7 +2459,12 @@ async def durable_workspace_operation(operation, sid):
         if not future.cancelled():
             future.exception()
     task.add_done_callback(done)
-    return await asyncio.shield(task)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if report is not None and not task.done():
+            task.add_done_callback(functools.partial(_report_late, report))
+        raise
 
 
 @operations.cancellable

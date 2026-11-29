@@ -56,7 +56,12 @@ through `end_group`: SIGTERM to its process group first, and SIGKILL to whatever
 is left `TERM_GRACE` (2 s) later. Git answers SIGTERM by taking away the lock
 files it holds, which a SIGKILL leaves behind for good: until v1.0.665 a
 cancelled task apply left its private index's lock, and every later review or
-apply of that task was refused with git's "File exists". Threads retain their owning operation and locks until cleanup
+apply of that task was refused with git's "File exists". A child's input
+(`run_process(input=...)`) is an unlinked temporary file it reads at its own
+pace, never a pipe: Python's `communicate` sends input only in the call that
+carries it, and a pipe fed by the first 0.1 s wait alone stalled any child
+that had not read it all by then - until v1.0.667 git, given a large project's
+file list for a task's snapshot of Main, waited out its ten-minute deadline. Threads retain their owning operation and locks until cleanup
 finishes. `commit()` arbitrates cancellation under the same lock before an
 irreversible step. A refused cancellation is presented as Finishing with Close,
 not as success. Accepted cancellation keeps the dialog visible until the owner

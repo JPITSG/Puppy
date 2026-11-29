@@ -568,7 +568,7 @@ async def move(sid: int, destination, expected_cwd=None) -> dict:
     async def run():
         # The parent lock task creation shares: no task captures the old path
         # while the folder moves.
-        async with session_tasks.session_operation(sid):
+        async with session_tasks.session_operation(sid, "moving this session's project"):
             return await move_locked()
 
     return await session_tasks.durable_workspace_operation(run(), sid)

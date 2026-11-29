@@ -626,6 +626,77 @@ async def bridge_task():
           "itself and waiting on its siblings")
 
 
+async def looks_and_late_reports():
+    """A look waits a moment for an operation, never for the whole of it, and
+    an operation that outlives its tool call says in the conversation how it
+    ended: until v1.0.667 a task's status call sat out a ten-minute merge
+    with Main until the user pressed Stop, and the merge's end was told to
+    nobody."""
+    path, parent = project("looks")
+    sid, copy = await new_task(parent, "looks", auto=False)
+    call = bridge(sid, "turn-looks")
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def holding():
+        async with tasks.session_operation(parent, "merging Main into task #{}".format(sid)):
+            held.set()
+            await release.wait()
+    holder = asyncio.create_task(holding())
+    await held.wait()
+    with patch.object(tasks, "LOOK_PATIENCE", .2):
+        started = time.monotonic()
+        await rejected(call("status"), "Puppy is merging Main into task #{} (since ".format(sid))
+        await rejected(tasks.changes(parent, sid), "a look does not wait")
+        assert time.monotonic() - started < 2, "a look waits a moment, not the operation"
+        listing = await call("tasks")
+        assert "#{}".format(sid) in listing, "the list answers without the lock"
+        release.set()
+        await holder
+        assert tasks._held_by(parent) == "" and not tasks._holders
+        assert "No changes since its review baseline" in await call("status")
+    assert "writes how it ended into this conversation" in task_agent._timeout_message(
+        {"method": "sync_main"})
+
+    # an operation that outlives its tool call: its end, in the calling conversation
+    async def ending(error):
+        async def slow(parent_id, task_id):
+            await asyncio.sleep(.3)
+            if error:
+                raise error
+            return {"changed": False, "from_commit": False}
+        return slow
+    for error, expected in ((subprocess.TimeoutExpired(["git", "update-index"], 600),
+                             "Task operation did not finish: merging Main into this task · "
+                             "a Git command did not answer within 600 seconds"),
+                            (tasks.GitError("fatal: something broke", 128),
+                             "Task operation did not finish: merging Main into this task · "
+                             "fatal: something broke"),
+                            (None, "Task operation finished: merging Main into this task")):
+        with patch.object(tasks, "sync_main", await ending(error)):
+            try:
+                await asyncio.wait_for(task_agent._dispatch({
+                    "session_id": sid, "turn_id": "turn-looks", "method": "sync_main",
+                    "params": {}}), .05)
+            except asyncio.TimeoutError:
+                pass
+            else:
+                raise AssertionError("the call should have run out of time")
+            assert expected not in texts(sid), "nothing is said before the operation ends"
+            await asyncio.wait_for(until(lambda: expected in texts(sid)), 5)
+        row = [item for item in rows(sid, "session_task") if item.get("text") == expected][-1]
+        assert row["task_id"] == sid, row
+    # a caller that waits to the end hears it itself, and no row is written
+    before = len(rows(sid, "session_task"))
+    with patch.object(tasks, "sync_main", await ending(None)):
+        assert "Nothing to merge" in await call("sync_main")
+    await asyncio.sleep(.1)
+    assert len(rows(sid, "session_task")) == before
+    finish(sid)
+    print("PASS: a look waits a moment for a task operation and then names it, the list answers "
+          "meanwhile, and an operation that outlives its tool call writes how it ended into "
+          "that conversation")
+
+
 async def stdio_server():
     for role, names in (("main", task_agent.MAIN_TOOLS), ("task", task_agent.TASK_TOOLS)):
         wire = "\n".join(json.dumps(message) for message in (
@@ -765,6 +836,7 @@ async def main():
         await persisted_shape()
         await bridge_main()
         await bridge_task()
+        await looks_and_late_reports()
         await descriptors()
         await routes()
     await stdio_server()

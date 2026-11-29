@@ -774,7 +774,8 @@ async def _new_task(main_id, caller, turn_id, params):
                 auto_apply=auto, auto_title=not name.strip())
     try:
         payload = await session_tasks.durable_workspace_operation(
-            session_tasks.create(main_id, args, caller=caller), main_id)
+            session_tasks.create(main_id, args, caller=caller), main_id,
+            report=(main_id, "creating a task", 0))
     except (session_tasks.TaskError, OSError) as exc:
         raise TaskAgentError(str(exc))
     sid = payload["id"]
@@ -867,7 +868,8 @@ async def _refresh(main_id, caller, sids):
     async def act(sid):
         try:
             result = await session_tasks.durable_workspace_operation(
-                session_tasks.refresh(main_id, sid, caller=caller), main_id)
+                session_tasks.refresh(main_id, sid, caller=caller), main_id,
+                report=(main_id, "refreshing task #{} from Main".format(sid), sid))
         except session_tasks.TaskError as exc:
             raise TaskAgentError(str(exc))
         if not result.get("refreshed"):
@@ -894,7 +896,8 @@ async def _remove(main_id, sids, fold, discard):
                         "discard_changes true if the user wants them thrown away".format(
                             ", ".join(unapplied[:8]), ", ..." if len(unapplied) > 8 else ""))
             result = await session_tasks.durable_workspace_operation(
-                session_tasks.remove(main_id, sid, fold), main_id)
+                session_tasks.remove(main_id, sid, fold), main_id,
+                report=(main_id, "removing task #{}".format(sid), sid))
         except session_tasks.TaskError as exc:
             raise TaskAgentError(str(exc))
         return "removed" + (" and folded into Main" if result.get("folded") else "")
@@ -949,7 +952,8 @@ async def _sync(main_id, sid):
     from puppy import session_tasks
     try:
         result = await session_tasks.durable_workspace_operation(
-            session_tasks.sync_main(main_id, sid), main_id)
+            session_tasks.sync_main(main_id, sid), main_id,
+            report=(sid, "merging Main into this task", sid))
     except session_tasks.TaskError as exc:
         raise TaskAgentError(str(exc))
     source = "Main's last commit (a turn is working in Main, whose work tree is clean)" \
@@ -1114,7 +1118,9 @@ def _timeout_message(request) -> str:
         return ("creating the task took longer than one call may; Puppy goes on creating it - "
                 "call tasks in a moment, or new_task again with the same request_id")
     if method in ("remove", "refresh", "sync_main"):
-        return "the task operation is still running; call tasks or status in a moment to see how it ended"
+        return ("the task operation is still running after this call's time ran out; Puppy "
+                "finishes it by itself and writes how it ended into this conversation - "
+                "tasks and status answer meanwhile without waiting for it")
     return "the task tool timed out; re-read with tasks before retrying a change"
 
 

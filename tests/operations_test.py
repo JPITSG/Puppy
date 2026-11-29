@@ -582,6 +582,54 @@ def git_locks():
           "a program ignoring TERM is killed after the grace")
 
 
+def slow_reader_input():
+    """A child's input arrives whole however slowly it reads: through a pipe
+    fed by the first 0.1 s wait alone, a child that had not read all of it by
+    then - a pipe holds 64 KiB - waited on its stdin until the deadline (a
+    task's snapshot of a large Main, for ten minutes)."""
+    import subprocess
+
+    def fds():
+        return len(os.listdir("/proc/self/fd"))
+    before = fds()
+    data = os.urandom(1 << 20)
+    started = time.monotonic()
+    result = operations.run_process(["/bin/sh", "-c", "sleep 0.4; wc -c"], input=data, timeout=10,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert result.stdout.decode().strip() == str(len(data)), result
+    assert time.monotonic() - started < 5, "the input waited for nothing"
+    # the bytes themselves, in order
+    echoed = operations.run_process(["/bin/sh", "-c", "sleep 0.2; cat"], input=data, timeout=10,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert echoed.stdout == data
+    # a child that never reads its input is no error
+    assert operations.run_process(["/bin/true"], input=data, timeout=10).returncode == 0
+    # text input in text mode
+    text = operations.run_process(["/bin/cat"], input="zażółć\n" * 20000, timeout=10, text=True,
+                                  encoding="utf-8", stdout=subprocess.PIPE)
+    assert text.stdout == "zażółć\n" * 20000
+    # a cancel while the child has yet to read ends it as before
+    op = operations.Operation()
+    outcome = []
+
+    def reading():
+        with operations.owned_by(op):
+            try:
+                operations.run_process(["/bin/sh", "-c", "sleep 30; cat >/dev/null"], input=data,
+                                       timeout=60, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except BaseException as exc:      # noqa: B902 - the outcome is the test's
+                outcome.append(exc)
+    worker = threading.Thread(target=reading)
+    worker.start()
+    time.sleep(.3)
+    op.cancel()
+    worker.join(10)
+    assert not worker.is_alive() and isinstance(outcome[0], operations.Cancelled), outcome
+    assert fds() == before, "every input file was closed"
+    print("PASS: a child's input arrives whole and in order however slowly it reads, unread or as "
+          "text, and a cancel while it waits still ends it, leaving no file open")
+
+
 async def relayed_operation_deadline():
     """A relayed operation is not cut at the proxy's ordinary deadline, nor is
     the node that is still working on it called offline."""
@@ -752,6 +800,7 @@ async def main():
         await backup_cancellation()
         await subprocesses()
         git_locks()
+        slow_reader_input()
         await attachment_cancellation()
         await relayed_command()
         await relayed_operation_deadline()

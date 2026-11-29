@@ -5,14 +5,16 @@ protocol. Cancellation is cooperative, including in worker threads. Ownership
 and the handler's locks live until cleanup finishes, even if HTTP disconnects.
 """
 import asyncio
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 import contextvars
 import functools
+import locale
 import os
 import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -222,33 +224,55 @@ def end_group(process, grace=None):
     process.wait()
 
 
+def _input_file(stack, data, kwargs):
+    """The child's input as an unlinked temporary file it reads at its own
+    pace: written whole before the child starts, closed with ``stack``."""
+    if isinstance(data, str):
+        data = data.encode(kwargs.get("encoding") or locale.getpreferredencoding(False),
+                           kwargs.get("errors") or "strict")
+    source = stack.enter_context(tempfile.TemporaryFile())
+    view = memoryview(data)
+    for start in range(0, len(view), 1 << 20):
+        checkpoint()
+        source.write(view[start:start + (1 << 20)])
+    source.flush()
+    source.seek(0)
+    return source
+
+
 def run_process(argv, *, input=None, timeout=60, tick=None, **kwargs):
     """Bounded Git/build preparation with process-group cleanup on Cancel.
+
+    ``input`` reaches the child from an unlinked temporary file, never a
+    pipe. A pipe was fed by the first of the waits below alone: Python
+    registers stdin for writing only when that very `communicate` call
+    carries the input, so a child that had not read all of it within the
+    first 0.1 s - a pipe holds 64 KiB - never got the rest and waited on its
+    stdin until the deadline. Until v1.0.667 that was git hashing a large
+    project's file list for a task's snapshot of Main, for ten minutes.
 
     ``tick`` is called about ten times a second while the process runs, to
     report how far it has come. A cancel or the deadline ends the process
     through `end_group`, so that it can clean up after itself first."""
     checkpoint()
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(argv, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                          start_new_session=True, **kwargs) as process:
-        try:
-            first = True
-            while True:
-                checkpoint()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(argv, timeout)
-                try:
-                    out, err = process.communicate(input if first else None,
-                                                   timeout=min(0.1, remaining))
-                    return subprocess.CompletedProcess(argv, process.returncode, out, err)
-                except subprocess.TimeoutExpired:
-                    first = False
-                    if tick is not None:
-                        tick()
-        finally:
-            end_group(process)
+    with ExitStack() as stack:
+        stdin = subprocess.DEVNULL if input is None else _input_file(stack, input, kwargs)
+        with subprocess.Popen(argv, stdin=stdin, start_new_session=True, **kwargs) as process:
+            try:
+                while True:
+                    checkpoint()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    try:
+                        out, err = process.communicate(timeout=min(0.1, remaining))
+                        return subprocess.CompletedProcess(argv, process.returncode, out, err)
+                    except subprocess.TimeoutExpired:
+                        if tick is not None:
+                            tick()
+            finally:
+                end_group(process)
 
 
 def _records(app):

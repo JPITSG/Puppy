@@ -265,7 +265,7 @@ async def move_session(sid: int, destination) -> dict:
     async def move():
         # Share the parent lock with task creation: no child may capture the
         # old path while catalog discovery or a project copy is in flight.
-        async with session_tasks.session_operation(sid):
+        async with session_tasks.session_operation(sid, "moving this session's scratch workspace"):
             return await move_locked()
 
     return await session_tasks.durable_workspace_operation(move(), sid)

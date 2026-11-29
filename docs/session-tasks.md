@@ -318,6 +318,19 @@ commit when a turn works in Main and its work tree is clean), sets or clears
 Apply to Main when done for itself, and lists, reads and waits for its
 sibling tasks.
 
+One task operation runs at a time per Main: creating, reviewing and applying,
+refreshing, merging Main in, removing, and moving the project all hold
+Main's task lock, and each names itself while it does. A look that only
+reads - a task's `status`, Main's `changes` - waits `LOOK_PATIENCE` (5 s) for
+the lock and then answers with the operation under way ("Puppy is merging
+Main into task #12 (since 10:36, 6 min); a look does not wait for it") instead
+of waiting for all of it; `tasks` and `read` take no lock at all. A review's
+progress line names the operation it waits behind. An operation started by a
+tool call goes on when the call's time runs out, and how it then ends is
+written into the calling conversation as a task row - "Task operation
+finished: merging Main into this task" or "Task operation did not finish:
+… · <the reason>" - so neither its agent nor the user is left guessing.
+
 The console's `@` menu offers the matching mentions: in Main's chat, each
 task as `@Task-NAME-12` (the name is only a label; the number is the task's
 session id), **All tasks** (`@All tasks`), and **New task**, whose wizard -

@@ -1115,7 +1115,10 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   the conflicts, can wait for its sibling tasks, and can ask Puppy to apply it
   to Main when done; **Apply when done** in a task's `@` menu inserts that
   request, so "add this feature, then @Apply when done" merges, folds and
-  closes the task on its own.
+  closes the task on its own. A look at a task (its status or changes) never
+  waits out another task operation: it names the one under way, and an
+  operation that outlasts the tool call that started it writes how it ended
+  into that conversation.
 
 All of this reaches the model through turn-bound MCP bridges Puppy starts for
 each turn, on every engine. Their policy texts live in Settings → System prompt.

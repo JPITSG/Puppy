@@ -140,6 +140,12 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resol
     conflicts: ["a.txt"] }), ["Main merged into this task", "warn", "3 files updated, 1 conflicting · a.txt"]);
   assert.deepEqual(row({ subtype: "session_task_sync", text: "Main merged into this task: 1 file updated",
     conflicts: [] }), ["Main merged into this task", "ok", "1 file updated"]);
+  /* how an operation ended once the tool call that started it stopped waiting */
+  assert.deepEqual(row({ subtype: "session_task", text: "Task operation finished: merging Main into this task" }),
+    ["Task operation finished", "ok", "merging Main into this task"]);
+  assert.deepEqual(row({ subtype: "session_task",
+    text: "Task operation did not finish: merging Main into this task · a Git command did not answer within 600 seconds" }),
+    ["Task operation did not finish", "bad", "merging Main into this task · a Git command did not answer within 600 seconds"]);
 
   /* ---- Settings: Task guidance where the backend carries it ---- */
   const payload = withTasks => ({ custom: "", remote_workspace: "r", remote_workspace_default: "r",
