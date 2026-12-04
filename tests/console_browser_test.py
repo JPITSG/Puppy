@@ -9222,9 +9222,11 @@ async def background_task_list_checks(instance):
     activity blue; Escape closes it with the focus back on the chip. A real
     click on the dev server's row loads its call into the transcript and
     lands on it, flashed, inside the transcript's box; the watch's row lands
-    on its call on the page; the agent's row is no button. A task ending
-    while the list is open redraws it in place, and the last one takes it
-    away with the chip."""
+    on its call on the page; the agent's row is no button, and names the
+    engine, model and effort it runs on in a line of the body face under its
+    name, whole and one line taller than the others. A task ending while the
+    list is open redraws it in place, and the last one takes it away with the
+    chip."""
     sid = db.create_session("Dev server preview", "claude", "/home/mira/projects/harbor",
                             "", "", "", "default")
     hub = runner.hub(sid)
@@ -9246,7 +9248,8 @@ async def background_task_list_checks(instance):
          "tool_use_id": "toolu_dev"},
         {"id": "m3x8rt", "type": "monitor_ws", "description": "Watch the build log for errors",
          "tool_use_id": "toolu_watch"},
-        {"id": "a9c4fz", "type": "local_agent", "description": "Check card colour contrast"},
+        {"id": "a9c4fz", "type": "local_agent", "description": "Check card colour contrast",
+         "engine": "claude", "model": "claude-agent-test-7", "effort": "xhigh"},
     ]
     hub._bg_wait_since = time.time()
     runner.broadcast_sessions()
@@ -9296,6 +9299,15 @@ async def background_task_list_checks(instance):
                       kinds: rows.map(r => r.querySelector('.background-task-meta').textContent),
                       tags: rows.map(r => r.querySelector('.background-task-main').tagName),
                       heights: rows.map(r => Math.round(r.getBoundingClientRect().height * 2) / 2),
+                      agents: rows.map(r => { const n = r.querySelector('.background-task-agent');
+                          if (!n) return null; const meta = r.querySelector('.background-task-meta');
+                          return {text: n.textContent, whole: n.scrollWidth <= n.clientWidth,
+                            face: getComputedStyle(n).fontFamily === getComputedStyle(r).fontFamily,
+                            line: n.getBoundingClientRect().height, under: n.getBoundingClientRect().top >=
+                              r.querySelector('.background-task-name').getBoundingClientRect().bottom - 0.5 &&
+                              n.getBoundingClientRect().bottom <= meta.getBoundingClientRect().top + 0.5}; }),
+                      expected: backgroundTaskAgent(0, {engine: 'claude', model: 'claude-agent-test-7',
+                          effort: 'xhigh'}).join(' · '),
                       centred: rows.every(r => { const ring = r.querySelector('.background-task-glyph').getBoundingClientRect(),
                           ink = r.querySelector('.background-task-glyph svg').getBoundingClientRect();
                           return Math.abs((ring.left + ring.right) - (ink.left + ink.right)) <= 1 &&
@@ -9308,7 +9320,23 @@ async def background_task_list_checks(instance):
                 assert geometry["expanded"] == "true" and geometry["count"] == "3 running", (name, theme, geometry)
                 assert geometry["kinds"] == ["Command · b7k2q9", "Watch · m3x8rt", "Agent · a9c4fz"], geometry
                 assert geometry["tags"] == ["BUTTON", "BUTTON", "DIV"], geometry
-                assert len(set(geometry["heights"])) == 1, (name, theme, geometry)
+                agent = geometry["agents"][2]
+                assert geometry["agents"][:2] == [None, None] and agent, geometry
+                assert agent["text"] == geometry["expected"] and agent["text"].startswith("Claude Code · ") and \
+                    agent["text"].endswith(" effort"), (name, theme, agent, geometry["expected"])
+                assert agent["whole"] and agent["face"] and agent["under"], (name, theme, agent)
+                heights = geometry["heights"]
+                assert heights[0] == heights[1] and abs(heights[2] - heights[0] - agent["line"]) <= 1.5, \
+                    (name, theme, heights, agent)
+                if os.environ.get("BGTASK_SHOT"):
+                    await asyncio.sleep(.3)   # the float's own entrance
+                    box = await evaluate(instance, "(() => { const b = %s.getBoundingClientRect(); "
+                                         "return {x: b.left, y: b.top, width: b.width, height: b.height, "
+                                         "scale: 2}; })()" % listed)
+                    shot = await instance.call("Page.captureScreenshot", {"format": "png", "clip": box},
+                                               session=instance.page_session)
+                    Path(os.environ["BGTASK_SHOT"], "tasks-%s-%s.png" % (name, theme)).write_bytes(
+                        base64.b64decode(shot["data"]))
                 assert geometry["centred"] and geometry["fits"] and geometry["clocks"], (name, theme, geometry)
                 assert await evaluate(instance, "document.activeElement === " + listed), \
                     "the keys land on the list at once"
@@ -9451,7 +9479,7 @@ async def background_task_list_checks(instance):
         await instance.call("Emulation.setDeviceMetricsOverride", {
             "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
     print("PASS: the background-task count opens their list under it on desktop and phone in both themes, "
-          "rows one height with centred glyphs and blue clocks, Escape back to the chip, a real click landing "
+          "rows one height with centred glyphs and blue clocks, an agent's engine, model and effort whole on a line of its own, Escape back to the chip, a real click landing "
           "a call off the page and one on it, live redraws and the list gone with the last task; a real click "
           "on a row's stop asks in the row without moving a pixel of it, Escape takes it back, a double "
           "click only asks, and a real click on Stop sends one request and the task goes", flush=True)

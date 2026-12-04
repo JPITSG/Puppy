@@ -1630,6 +1630,7 @@ button.background-task-main:focus-visible{background:var(--float-menu-hover)}
 .background-task-glyph svg{display:block}
 .background-task-text{display:flex;flex-direction:column;gap:1px;min-width:0}
 .background-task-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.background-task-agent{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--fs-xs);color:var(--txt2)}
 .background-task-meta{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:var(--fs-2xs) var(--mono);color:var(--txt3)}
 .background-task-age{font:var(--fs-2xs) var(--mono);font-variant-numeric:tabular-nums;color:var(--acc2)}
 /* The row's end holds every state it can be in - the clock and its stop,

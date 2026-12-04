@@ -328,6 +328,20 @@ still contain a value written before that release.
   times rows from `started_at`; rows without them are still listed. The
   persisted `background_wait` row's `tasks` may carry `tool_use_id`. No
   capability, route or stored format changes.
+- An agent's `background_tasks` row (claude's `local_agent`, `remote_agent`
+  and `in_process_teammate` tasks, or any task whose call or messages name a
+  model) carries three more optional additive fields: `engine`, the driver's
+  key; `model`, the model the agent's own messages answer on (their
+  `agent_id` and `parent_tool_use_id`, claude 2.1.336), else the one its
+  Agent call named; and `effort`, the one its call named, replaced by the
+  effort Claude Code records on the agent's messages in its own transcript
+  (`<config>/projects/<project>/<conversation>/subagents/agent-<id>.jsonl`),
+  which the runner reads through `places` a few times over the first minutes
+  of the task until it is there (`Driver.reads_task_effort`,
+  `background_task_effort`). Nothing is written or kept past the turn; the
+  persisted `background_wait` row's `tasks` may carry `engine`, `model` and the
+  call's `effort`.
+  No capability, route or stored format changes.
 - A search runs for at most 8 seconds and a few run at a time. `GET /api/search`
   answers `503 {error}` with `Retry-After` for one that was stopped or found no
   place, where it used to keep its caller waiting, and the session tools' `search`

@@ -229,6 +229,129 @@ def _quota_account():
 
 
 _TASK_ENDED = ("completed", "failed", "killed", "stopped")
+# Background agents (claude 2.1.336): a background task of one of these types
+# is an agent of the CLI's own, running on this engine. Its call (the Agent
+# tool, "Task" before it was renamed) may name a model and an effort; every
+# message the agent then writes reaches the stream with its task id
+# (agent_id), its call (parent_tool_use_id) and the model that answered. Its
+# effort reaches no stream message, task notice or control request: the CLI
+# records it only on each message of the agent's own transcript.
+_AGENT_TASK_TYPES = ("local_agent", "remote_agent", "in_process_teammate")
+_AGENT_TOOLS = ("Agent", "Task")
+_AGENT_KEEP = 64
+_AGENT_RECORD_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_AGENT_EFFORT_WORD = re.compile(r"^[a-z][a-z0-9_-]{0,15}$")
+# How much of an agent's transcript one look reads, from its end and then
+# from its start: the newest message carrying an effort, else the first.
+AGENT_RECORD_CHUNK = 256 * 1024
+# The CLI names a project's folder after its path (claude 2.1.336: every
+# character but a letter or digit made "-", cut at 200 with a hash after).
+_PROJECT_NAME_LIMIT = 200
+_PROJECT_SCAN_LIMIT = 5000
+
+
+def _cli_config_dir() -> str:
+    """Where the CLI a turn runs keeps its own state: the runner starts it
+    with every CLAUDE_* variable stripped (clean_env) and HOME as this
+    process has it, so always ~/.claude."""
+    return os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def _remember(store, key, value) -> None:
+    """Keep ``value`` under ``key`` in a bounded, oldest-first dict."""
+    store.pop(key, None)
+    store[key] = value
+    while len(store) > _AGENT_KEEP:
+        store.pop(next(iter(store)))
+
+
+def _agent_folder(root, cwd, native_id) -> str:
+    """The folder the CLI keeps a conversation's agent transcripts in: its
+    project folder named after the working directory, else whichever project
+    folder holds that conversation (a long path, a resolved link)."""
+    projects = os.path.join(root, "projects")
+    name = re.sub(r"[^a-zA-Z0-9]", "-", cwd or "")
+    if name and len(name) <= _PROJECT_NAME_LIMIT:
+        folder = os.path.join(projects, name, native_id, "subagents")
+        if os.path.isdir(folder):
+            return folder
+    try:
+        with os.scandir(projects) as entries:
+            for count, entry in enumerate(entries):
+                if count >= _PROJECT_SCAN_LIMIT:
+                    break
+                folder = os.path.join(entry.path, native_id, "subagents")
+                if os.path.isdir(folder):
+                    return folder
+    except OSError:
+        pass
+    return ""
+
+
+def _agent_record(folder, task_id) -> str:
+    """An agent's transcript in its conversation's folder, where the CLI
+    keeps some under a subfolder of their own."""
+    name = "agent-{}.jsonl".format(task_id)
+    path = os.path.join(folder, name)
+    if os.path.isfile(path):
+        return path
+    try:
+        with os.scandir(folder) as entries:
+            subfolders = [entry.path for entry in entries
+                          if entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return ""
+    for sub in subfolders[:_AGENT_KEEP]:
+        path = os.path.join(sub, name)
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def _record_effort(path) -> str:
+    """The effort on the newest message of an agent's transcript that names
+    one, read from its last AGENT_RECORD_CHUNK bytes and, failing that, its
+    first: "" when neither says (a message still being written, a message
+    longer than the chunk, a record format this reader does not know)."""
+    try:
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            starts = [max(0, size - AGENT_RECORD_CHUNK)]
+            if starts[0]:
+                starts.append(0)
+            for start in starts:
+                fh.seek(start)
+                lines = fh.read(AGENT_RECORD_CHUNK).split(b"\n")
+                if start:
+                    lines = lines[1:]   # begins mid-line
+                for line in (reversed(lines) if start == starts[0] else lines):
+                    if b'"effort"' not in line or b'"assistant"' not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    effort = record.get("effort") if isinstance(record, dict) and \
+                        record.get("type") == "assistant" else None
+                    if isinstance(effort, str) and _AGENT_EFFORT_WORD.match(effort):
+                        return effort
+    except OSError:
+        pass
+    return ""
+
+
+def _agent_effort(root, cwd, native_id, task_id, known_folder):
+    """(the conversation's agent folder, the agent's effort) - each "" when
+    the CLI's own files do not say. Runs where places put it, never on the
+    event loop."""
+    folder = known_folder if known_folder and os.path.isdir(known_folder) else \
+        _agent_folder(root, cwd, native_id)
+    if not folder:
+        return "", ""
+    path = _agent_record(folder, task_id)
+    return folder, (_record_effort(path) if path else "")
+
+
 # Our request ids travel on the wire, so they are namespaced rather than
 # trusted to be distinct from the CLI's own.
 _ID_SQ_PREFIX = "puppy-sq:"
@@ -528,6 +651,8 @@ class ClaudeDriver(Driver):
     steering_acknowledged = True
     supports_side_questions = True
     background_guidance = BACKGROUND_GUIDANCE
+    # its agents' effort is in their own transcripts (background_task_effort)
+    reads_task_effort = True
     # Probed on 2.1.332: a 100 s MCP call answered normally; the CLI's own
     # per-call default (MCP_TOOL_TIMEOUT unset) is 1e8 ms.
     mcp_call_limit = 0
@@ -887,6 +1012,15 @@ class ClaudeDriver(Driver):
             # the call that started each task, by task id: only task_started
             # names it, the CLI's own task list does not
             "task_calls": {},
+            # background agents: the model and effort each agent's call named,
+            # by call; the model each agent's own messages answer on, by task
+            # id and by call; where the CLI keeps their transcripts (a look
+            # at it says their effort) and from which working directory
+            "agent_requests": {},
+            "agent_models": {},
+            "agent_call_models": {},
+            "agent_folder": "",
+            "cwd": str(session.get("cwd") or ""),
             # wake-up queries for tasks of a PREVIOUS process run ahead of our
             # own request; their results are folded, never taken as ours
             "stale_wakeups": 0,
@@ -901,12 +1035,92 @@ class ClaudeDriver(Driver):
         return bool(ctx.get("initial_user_replayed") or ctx.get("compacted") or
                     ctx.get("local_command_seen"))
 
-    @staticmethod
-    def _set_tasks(ctx, tasks) -> list:
+    def _task_details(self, ctx, row) -> dict:
+        """A live task row with what this turn knows about it: the call that
+        started it, and for an agent this engine's key with the model it
+        answers on (its own messages', else the one its call named) and the
+        effort its call named."""
+        row = dict(row)
         calls = ctx.get("task_calls") or {}
-        tasks = [dict(row, tool_use_id=calls[row["id"]])
-                 if row.get("id") in calls and not row.get("tool_use_id") else row
-                 for row in tasks]
+        if row.get("id") in calls and not row.get("tool_use_id"):
+            row["tool_use_id"] = calls[row["id"]]
+        call = str(row.get("tool_use_id") or "")
+        asked = (ctx.get("agent_requests") or {}).get(call) or {}
+        model = (ctx.get("agent_models") or {}).get(row.get("id")) or \
+            (ctx.get("agent_call_models") or {}).get(call) or asked.get("model") or ""
+        if row.get("type") in _AGENT_TASK_TYPES or model or asked:
+            row["engine"] = self.key
+            if model:
+                row["model"] = model
+            if asked.get("effort") and not row.get("effort"):
+                row["effort"] = asked["effort"]
+        return row
+
+    @staticmethod
+    def _note_agent_request(ctx, block) -> bool:
+        """The model and effort an Agent call names for the agent it starts
+        (neither when it leaves them to the CLI; a fork runs as its caller).
+        True when there was anything to note."""
+        if block.get("name") not in _AGENT_TOOLS or not block.get("id"):
+            return False
+        args = block.get("input") if isinstance(block.get("input"), dict) else {}
+        if args.get("subagent_type") == "fork":
+            return False
+        asked = {}
+        model = args.get("model")
+        if isinstance(model, str) and model.strip() and \
+                model.strip().lower() not in ("inherit", "default"):
+            asked["model"] = model.strip()[:200]
+        effort = args.get("effort")
+        if isinstance(effort, str) and _AGENT_EFFORT_WORD.match(effort.strip()):
+            asked["effort"] = effort.strip()
+        if not asked:
+            return False
+        _remember(ctx.setdefault("agent_requests", {}), str(block["id"])[:200], asked)
+        return True
+
+    @staticmethod
+    def _note_agent_model(ctx, ev, model) -> bool:
+        """An agent's own message names the model answering it: kept by the
+        agent's task id and by the call that started it. True when that
+        changed what this turn knew."""
+        model = str(model or "").strip()[:200]
+        if not model or model == "<synthetic>":
+            return False
+        changed = False
+        for key, store in ((ev.get("agent_id"), "agent_models"),
+                           (ev.get("parent_tool_use_id"), "agent_call_models")):
+            key = str(key or "")[:200]
+            known = ctx.setdefault(store, {})
+            if key and known.get(key) != model:
+                _remember(known, key, model)
+                changed = True
+        return changed
+
+    async def background_task_effort(self, ctx, task) -> str:
+        """An agent's effort from the CLI's own transcript of it, which names
+        it on every message (claude 2.1.336:
+        <config>/projects/<project>/<conversation>/subagents/agent-<id>.jsonl);
+        nothing the CLI streams carries it. Read through places, a look at a
+        few hundred kilobytes; "" until the agent has answered once."""
+        task_id = str(task.get("id") or "")
+        native = str(ctx.get("native_session_id") or ctx.get("resuming") or "")
+        if not (_AGENT_RECORD_ID.match(task_id) and _AGENT_RECORD_ID.match(native)):
+            return ""
+        from puppy import places     # which needs the data path: never at import
+        root = _cli_config_dir()
+        try:
+            folder, effort = await places.ask(
+                root, _agent_effort, root, str(ctx.get("cwd") or ""), native, task_id,
+                str(ctx.get("agent_folder") or ""))
+        except OSError:
+            return ""
+        if folder:
+            ctx["agent_folder"] = folder
+        return effort
+
+    def _set_tasks(self, ctx, tasks) -> list:
+        tasks = [self._task_details(ctx, row) for row in tasks]
         if tasks == list(ctx.get("background_tasks") or []):
             return []
         ctx["background_tasks"] = tasks
@@ -1180,6 +1394,7 @@ class ClaudeDriver(Driver):
             # exactly how the CLI tells its own served model apart.
             if not ev.get("parent_tool_use_id"):
                 acts.extend(self._served_model(ctx, msg.get("model")))
+            asked = False
             for blk in msg.get("content") or []:
                 bt = blk.get("type")
                 if bt == "text" and blk.get("text"):
@@ -1187,10 +1402,15 @@ class ClaudeDriver(Driver):
                 elif bt == "thinking" and blk.get("thinking"):
                     acts.append({"a": "event", "kind": "thinking", "data": {"text": blk["thinking"]}})
                 elif bt == "tool_use":
+                    asked = self._note_agent_request(ctx, blk) or asked
                     acts.append({"a": "event", "kind": "tool_use",
                                  "data": {"tool": blk.get("name", "?"),
                                           "input": blk.get("input") or {},
                                           "tool_use_id": blk.get("id", "")}})
+            noted = bool(ev.get("parent_tool_use_id")) and \
+                self._note_agent_model(ctx, ev, msg.get("model"))
+            if asked or noted:
+                acts.extend(self._set_tasks(ctx, list(ctx.get("background_tasks") or [])))
             return acts
 
         if t == "user":

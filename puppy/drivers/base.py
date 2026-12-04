@@ -707,6 +707,16 @@ class Driver:
     # Puppy's bridges a session uses are worth loading up front: the runner
     # then marks their descriptors ``always_load`` (tool_loading).
     defers_mcp_tools = False
+    # Whether the engine records the reasoning effort its background agents
+    # run at somewhere background_task_effort can read it, rather than in
+    # what it streams. Background task rows that are agents carry ``engine``
+    # and, once known, ``model``; the runner then asks for the effort.
+    reads_task_effort = False
+
+    async def background_task_effort(self, ctx: dict, task: dict) -> str:
+        """The reasoning effort a background agent of this turn runs at, as
+        the engine itself recorded it; "" when it does not say (yet)."""
+        return ""
 
     def mcp_call_seconds(self, mcp: dict) -> int:
         """The per-call limit this engine puts on one Puppy bridge."""

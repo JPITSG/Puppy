@@ -531,6 +531,88 @@ assert.equal(openList(), null);
 assert.equal(chip(owner).getAttribute("aria-expanded"), "false");
 console.log("PASS: the count opens the list of running background tasks - kinds, names, ids and running clocks, a way to each named call, live redraws and their end, keys, toggling and ownership");
 
+// An agent among them says what it runs on: its engine, the model its own
+// messages answer on (or its call asked for) and its effort, as the backend's
+// catalogs name them; a task that is not an agent says none of it.
+vm.runInContext([
+  between("function engineInfo(", "function engineReady("),
+  between("function effortOptionsForModel(", "/* An alternate spelling"),
+  between("function engineDefaultLabels(", "function initialEngineConfig("),
+  between("/* A model as its engine's catalog names it", "/* The models that stood in"),
+  between("function scheduleOptionLabel(", "/* Backend · engine · model"),
+].join("\n"), context);
+context.engineCatalogPending = () => false;
+const claudeCatalog = {key: "claude", label: "Claude Code", allow_custom_model: true,
+  effort_options: [{value: "", label: "Default"}, {value: "low", label: "Low"},
+    {value: "xhigh", label: "X-High"}],
+  model_options: [
+    {value: "opus", label: "Opus 5.5", aliases: ["claude-opus-5-5"],
+     effort_options: [{value: "high", label: "High"}, {value: "xhigh", label: "X-High"}]},
+    {value: "sonnet", label: "Sonnet 5.5", aliases: ["claude-sonnet-5-5"]}]};
+Object.assign(context.state, {engines: [claudeCatalog], engMap: {claude: claudeCatalog},
+  engCache: {7: [{...claudeCatalog, label: "Claude Code (remote)", model_options: []}]}});
+const agents = {tasks: [
+  {id: "a351eb", type: "local_agent", description: "Review the dialog", engine: "claude",
+   model: "claude-opus-5-5", effort: "xhigh", tool_use_id: "toolu_a", call_seq: 52, started_at: 1030},
+  {id: "aa358a", type: "local_agent", description: "Review the profiles", engine: "claude"},
+  {id: "a66c0d", type: "local_agent", description: "Review the buttons", engine: "claude",
+   model: "sonnet", effort: "low"},
+  {id: "a77d1e", type: "local_agent", description: "Try a new model", engine: "claude",
+   model: "claude-future-9", effort: "ultra"},
+  {id: "b0pge5", type: "local_bash", description: "Run the suite", model: "ignored"},
+]};
+const crew = header(5);
+document.body.appendChild(crew.root);
+crew.jumpToCall = () => {};
+crew.handle(snapshot(agents));
+chip(crew).getClientRects = () => [{}];
+chip(crew).click();
+list = openList();
+const metas = () => list.querySelectorAll(".background-task-meta").map(node => node.textContent);
+const agentLine = row => {
+  const node = row.querySelector(".background-task-agent");
+  return node ? node.textContent : null;
+};
+const agentLines = () => list.querySelectorAll(".background-task-row").map(agentLine);
+assert.deepEqual(agentLines(), [
+  "Claude Code · Opus 5.5 · X-High effort",
+  "Claude Code",
+  "Claude Code · Sonnet 5.5 · Low effort",
+  "Claude Code · claude-future-9 · ultra effort",
+  null,
+], "engine, model and effort by the catalogs' names, else as the node spelled them; a command has none");
+assert.deepEqual(metas(), ["Agent · a351eb", "Agent · aa358a", "Agent · a66c0d", "Agent · a77d1e",
+  "Command · b0pge5"], "the kind and id line stays as it was");
+rows = list.querySelectorAll(".background-task-row");
+const textParts = rows[0].querySelector(".background-task-text").children.map(node => node.className);
+assert.deepEqual(textParts, ["background-task-name", "background-task-agent", "background-task-meta"],
+  "the agent's line stands under its name, the id's line last");
+assert.match(main(rows[0]).getAttribute("aria-label"),
+  /^Review the dialog · Agent a351eb · Claude Code · Opus 5.5 · X-High effort · show the call/);
+assert.equal(main(rows[4]).getAttribute("aria-label"), "Run the suite · Command b0pge5");
+// the model arriving with the agent's first answer, and its effort after it,
+// redraw the row in place
+const before = rows[1];
+crew.handle({type: "background_tasks", waiting: true, text: "Waiting", tasks: agents.tasks.map(task =>
+  task.id === "aa358a" ? {...task, model: "claude-opus-5-5"} : task)});
+assert.equal(openList(), list);
+assert.equal(agentLines()[1], "Claude Code · Opus 5.5");
+crew.handle({type: "background_tasks", waiting: true, text: "Waiting", tasks: agents.tasks.map(task =>
+  task.id === "aa358a" ? {...task, model: "claude-opus-5-5", effort: "xhigh"} : task)});
+assert.equal(agentLines()[1], "Claude Code · Opus 5.5 · X-High effort");
+assert.notEqual(list.querySelectorAll(".background-task-row")[1], before, "a changed row is drawn again");
+list._dismiss();
+// a remote backend's agents are named by that backend's catalogs
+const far = header(6, 7);
+document.body.appendChild(far.root);
+far.handle(snapshot({tasks: [agents.tasks[0]]}));
+chip(far).getClientRects = () => [{}];
+chip(far).click();
+assert.equal(agentLine(openList().querySelector(".background-task-row")),
+  "Claude Code (remote) · claude-opus-5-5 · X-High effort");
+openList()._dismiss();
+console.log("PASS: an agent's row names its engine, model and effort by the backend's catalogs (the node's spelling where they have none), a command's names none, and a model or effort arriving redraws the row");
+
 // A row's end is its stop where the turn can take one and the node serves
 // it: a press asks in the row itself, Keep takes it back, only Stop sends it.
 (async () => {

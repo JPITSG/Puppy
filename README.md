@@ -708,7 +708,11 @@ report; anything the engine will not retry is still shown as an error.
 A blue pill in the session header shows the live background-task count (for
 example, **2 tasks**), including while the model is still working. Clicking it
 lists them: each task's kind (a command, a watch or an agent), what it does, its
-ID and how long it has run, kept up to date while the list is open. Clicking a
+ID and how long it has run, kept up to date while the list is open. An agent's
+row also names the engine and model it runs on (the model its call asked for
+until the agent's own first message names the one answering it) and its effort:
+the effort its call named, or the one Claude Code records in its own transcript
+of that agent, which appears once the agent has answered. Clicking a
 row whose starting call Claude Code reported lands on that call in the
 transcript, loading it first if it is no longer on the page. The square at a
 row's end stops that one task: the row turns red and asks with **Keep** and

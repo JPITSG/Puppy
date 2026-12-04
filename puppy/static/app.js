@@ -18402,6 +18402,19 @@ function backgroundTaskKind(task) {
   return Object.prototype.hasOwnProperty.call(BACKGROUND_TASK_KINDS, task.type) ?
     BACKGROUND_TASK_KINDS[task.type] : ["Task", String(task.type || "")];
 }
+/* What an agent among the background tasks runs on, as the catalogs name it:
+   its engine, the model its own messages answer on (or its call asked for,
+   until it first answers) and its reasoning effort, where the node knows
+   them. Nothing for a task that is not an agent. */
+function backgroundTaskAgent(bid, task) {
+  if (!task.engine) return [];
+  const engine = engineInfo(bid, task.engine);
+  const parts = [(engine && engine.label) || String(task.engine)];
+  if (task.model) parts.push(modelDisplayName(bid, task.engine, task.model));
+  if (task.effort)
+    parts.push(`${scheduleOptionLabel(effortOptionsForModel(engine, task.model), task.effort, task.effort)} effort`);
+  return parts;
+}
 /* The controls of one row of the background task list the keys can reach:
    the row's own press when it is one, and whichever of its end's controls
    stand in the end's current state (the others are there only to hold the
@@ -24355,7 +24368,8 @@ class SessionView {
     const stoppable = !!this.backgroundStoppable;
     const signature = JSON.stringify([stoppable, this.backgroundArmed || "",
       [...this.backgroundStopping].sort(), tasks.map(task =>
-        [task.id, task.type, task.description, Number(task.call_seq) || 0, task.started_at])]);
+        [task.id, task.type, task.description, Number(task.call_seq) || 0, task.started_at,
+          backgroundTaskAgent(this.tab.bid, task)])]);
     if (menu._signature === signature) return;
     menu._signature = signature;
     /* the control that had the keys keeps them across the redraw, unless an
@@ -24374,6 +24388,10 @@ class SessionView {
     for (const task of tasks) {
       const [kind, tool] = backgroundTaskKind(task);
       const name = String(task.description || "").trim() || task.id;
+      /* an agent's engine, model and effort: a line of words of their own
+         under its name, so the id's line never cuts the model short */
+      const agent = backgroundTaskAgent(this.tab.bid, task);
+      const meta = `${kind} · ${task.id}`;
       const seq = Number(task.call_seq);
       const stopping = this.backgroundStopping.has(task.id);
       const armed = !stopping && stoppable && this.backgroundArmed === task.id;
@@ -24387,7 +24405,7 @@ class SessionView {
       const main = row.appendChild(el(callable ? "button" : "div", "background-task-main"));
       main.dataset.part = "main";
       main.setAttribute("role", "menuitem");
-      const label = `${name} · ${kind} ${task.id}`;
+      const label = [`${name} · ${kind} ${task.id}`, ...agent].join(" · ");
       if (callable) {
         main.type = "button";
         main.tabIndex = -1;
@@ -24405,7 +24423,8 @@ class SessionView {
       glyph.appendChild(toolIconNode(tool));
       const text = row.appendChild(el("span", "background-task-text"));
       text.appendChild(el("span", "background-task-name", name));
-      text.appendChild(el("span", "background-task-meta", `${kind} · ${task.id}`));
+      if (agent.length) text.appendChild(el("span", "background-task-agent", agent.join(" · ")));
+      text.appendChild(el("span", "background-task-meta", meta));
       /* every state of the row's end stands in one cell, so the cell is as
          wide as the widest of them and nothing beside it moves on a press */
       const end = row.appendChild(el("span", "background-task-end"));

@@ -906,6 +906,9 @@ BACKGROUND_CHECK_AGAIN = 600.0
 BACKGROUND_WAIT_POLL = 2.0
 # request ids of Puppy's own checks, apart from the user's side questions
 BACKGROUND_CHECK_PREFIX = "bgcheck-"
+# When a background agent's effort is looked for, in seconds after the
+# previous look: the engine writes it down once the agent first answers.
+TASK_EFFORT_LOOKS = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, 120.0)
 TYPING_LEASE_SECONDS = 6.0
 _UNSET_DRAFT_REVISION = object()
 
@@ -1127,6 +1130,13 @@ class SessionHub:
         # console can name the call that started a task and how long it runs.
         self._turn_calls = {}
         self._bg_seen = {}
+        # The effort each background agent runs at, where the engine records
+        # it apart from what it streams (Driver.background_task_effort), and
+        # the look for it each agent has under way; the running turn's driver
+        # those looks ask.
+        self._bg_effort = {}
+        self._bg_seek = {}
+        self._turn_driver = None
         # Stops of single tasks the person asked for and the engine has not
         # answered yet, by request id and by task id (a second press for the
         # same task shares the first request).
@@ -2671,6 +2681,7 @@ class SessionHub:
         self._bg_wait_since = None
         self._turn_calls = {}
         self._bg_seen = {}
+        self._stop_task_effort_looks()
         self._bg_check_id = ""
         self._bg_note = ""
         self.turn_task = asyncio.ensure_future(self._run_turn(item))
@@ -3148,6 +3159,9 @@ class SessionHub:
             else:
                 task["started_at"] = self._bg_seen.setdefault(
                     str(task.get("id") or ""), time.time())
+            effort = self._bg_effort.get(str(task.get("id") or ""))
+            if effort:
+                task["effort"] = effort
             tasks.append(task)
         tasks = self._scrub_value(tasks)
         waiting = self._bg_wait_since is not None and self.status == "running"
@@ -3156,10 +3170,56 @@ class SessionHub:
                 "text": _background_wait_status(tasks, self._bg_note) if waiting else ""}
 
     def _publish_background(self) -> None:
+        self._look_for_task_efforts()
         payload = self._background_payload()
         self.broadcast({"type": "background_tasks", **payload})
         if payload["waiting"]:
             self.broadcast({"type": "status", "text": payload["text"]})
+
+    def _look_for_task_efforts(self) -> None:
+        """Start a look for the effort of every background agent the engine
+        records it for and this turn does not know yet (a row carrying
+        ``engine``), once per agent per turn."""
+        driver, ctx = self._turn_driver, self._driver_ctx
+        if driver is None or ctx is None or not driver.reads_task_effort:
+            return
+        for row in self._bg_tasks:
+            task_id = str(row.get("id") or "")
+            if task_id and row.get("engine") and task_id not in self._bg_effort and \
+                    task_id not in self._bg_seek:
+                self._bg_seek[task_id] = asyncio.ensure_future(
+                    self._look_for_task_effort(driver, ctx, task_id))
+
+    async def _look_for_task_effort(self, driver, ctx, task_id) -> None:
+        """Ask the driver after each of TASK_EFFORT_LOOKS seconds until it says:
+        the engine writes it down only once the agent has answered. Ends with
+        the task, the turn, or the first answer."""
+        for delay in TASK_EFFORT_LOOKS:
+            await asyncio.sleep(delay)
+            row = next((item for item in self._bg_tasks
+                        if str(item.get("id") or "") == task_id), None)
+            if self._driver_ctx is not ctx or row is None:
+                return
+            try:
+                effort = await driver.background_task_effort(ctx, dict(row))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.debug("session %s: effort of background task %s unread",
+                          self.id, task_id, exc_info=True)
+                effort = ""
+            if self._driver_ctx is not ctx:
+                return
+            if effort:
+                self._bg_effort[task_id] = str(effort)[:32]
+                self._publish_background()
+                return
+
+    def _stop_task_effort_looks(self) -> None:
+        for look in self._bg_seek.values():
+            look.cancel()
+        self._bg_seek = {}
+        self._bg_effort = {}
 
     def _set_background_tasks(self, tasks) -> None:
         tasks = [dict(row) for row in tasks if isinstance(row, dict)]
@@ -3694,6 +3754,7 @@ class SessionHub:
             if transport is not None:
                 env.update(transport.environment())
             self._driver_ctx = ctx
+            self._turn_driver = driver
             self._publish_steering_state(session)
 
             try:
@@ -4394,6 +4455,8 @@ class SessionHub:
             self.proc = None
             self._proc_ready = False
             self._driver_ctx = None
+            self._turn_driver = None
+            self._stop_task_effort_looks()
             self._interrupt_protocol_sent = False
             self._turn_result_seen = True
             self._turn_stopping = True
