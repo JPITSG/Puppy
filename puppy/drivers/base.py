@@ -144,11 +144,13 @@ Actions returned by parse_line() (consumed by the runner):
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import os
 import re
 import signal
 import shutil
+import sys
 import time
 
 from puppy import cli_releases, cli_upgrade
@@ -1180,6 +1182,63 @@ class Driver:
             return ""
         finally:
             await end_probe(p)
+
+
+# Where an engine working in Puppy's own storage stops looking for notes:
+# `root` is its working folder, or the nearest folder above it still inside
+# that storage holding a `.git` (a task copy's clone); `repo` says which;
+# `above` is every folder over `root`, as written and with its links
+# followed, whose notes are not the session's.
+OwnFolder = collections.namedtuple("OwnFolder", "root repo above")
+
+
+def _inside(path: str, base: str) -> bool:
+    try:
+        return os.path.commonpath([path, base]) == base
+    except ValueError:
+        return False
+
+
+def own_folder(cwd):
+    """The notes boundary of a working folder inside Puppy's own storage
+    (`config.DATA_DIR`: scratch and task copies, linked-workspace mirrors,
+    the title job's folder), or None for any other folder.
+
+    Every engine climbs from its working folder looking for project notes -
+    Claude Code up to `/`, Codex and OpenCode up to the nearest `.git` - so
+    wherever that storage sits inside a project (by default it is the
+    `data/` folder of Puppy's own checkout) a scratch session read the
+    enclosing project's AGENTS.md and CLAUDE.md as its own (the user's
+    report, 2026-12-05). The drivers stop each engine at `root`. A folder anywhere
+    else is the user's own layout and keeps each engine's own rules. Only a
+    path already spelled inside that storage is looked at, so no project
+    folder is ever touched here: this runs on the event loop."""
+    # Puppy's storage is known once its config is loaded, as it is before
+    # any turn; a driver used without it (a test driving one alone) has no
+    # storage to keep an engine out of, and importing config here would bind
+    # its data path to whatever the environment says at this moment
+    config = sys.modules.get("puppy.config")
+    if not cwd or config is None:
+        return None
+    path = os.path.abspath(str(cwd))
+    data = os.path.abspath(config.DATA_DIR)
+    base = next((spelling for spelling in dict.fromkeys((data, os.path.realpath(data)))
+                 if _inside(path, spelling)), None)
+    if base is None:
+        return None
+    root, repo, probe = path, False, path
+    while probe != base:
+        if os.path.lexists(os.path.join(probe, ".git")):
+            root, repo = probe, True
+            break
+        probe = os.path.dirname(probe)
+    above = []
+    for spelling in dict.fromkeys((root, os.path.realpath(root))):
+        folder = os.path.dirname(spelling)
+        while folder not in above:
+            above.append(folder)
+            folder = os.path.dirname(folder)
+    return OwnFolder(root, repo, tuple(above))
 
 
 def clean_env(env: dict) -> dict:

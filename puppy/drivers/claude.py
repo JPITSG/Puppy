@@ -642,6 +642,29 @@ def _context_window(model_usage, model) -> int:
 # own under this, which tests/mcp_startup_test.py holds them to.
 MCP_INSTRUCTIONS_LIMIT = 4000
 
+# The notes Claude Code reads from its working folder and from every folder
+# above it up to `/` (probed on 2.1.337: AGENTS.md too, by itself, and each of
+# these is skipped by an absolute path in `claudeMdExcludes`, a symlinked
+# CLAUDE.md included); the last two belong to a home folder's `.claude`,
+# which for the home folder itself is the user's own memory and stays.
+NOTES_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
+NOTES_DOT_FILES = (".claude/CLAUDE.md", ".claude/AGENTS.md", ".claude/rules/**")
+_GLOB_SPECIAL = re.compile(r'([\\*?{}\[\]()|+!@"])')
+
+
+def notes_excludes(folder) -> list:
+    """`claudeMdExcludes` for a working folder in Puppy's own storage
+    (`driver_base.own_folder`): every notes file over its root. The setting
+    takes picomatch globs, so each path is escaped the way Claude Code
+    escapes its own."""
+    home = os.path.abspath(os.path.expanduser("~"))
+    patterns = []
+    for above in folder.above:
+        literal = _GLOB_SPECIAL.sub(r"\\\1", above.rstrip("/"))
+        names = NOTES_FILES if above == home else NOTES_FILES + NOTES_DOT_FILES
+        patterns.extend(literal + "/" + name for name in names)
+    return patterns
+
 
 class ClaudeDriver(Driver):
     key = "claude"
@@ -889,6 +912,12 @@ class ClaudeDriver(Driver):
                 "--verbose",
                 "--permission-mode", session.get("permission_mode") or self.default_permission(),
                 "--permission-prompt-tool", "stdio"]
+        # a folder in Puppy's own storage reads its own notes, never those
+        # of the project that storage happens to sit in (own_folder)
+        folder = driver_base.own_folder(session.get("cwd"))
+        if folder:
+            argv += ["--settings", json.dumps({"claudeMdExcludes": notes_excludes(folder)},
+                                              ensure_ascii=False, separators=(",", ":"))]
         # a tool turn only ever addresses the existing native conversation:
         # no agent bridges, no guidance, and never a fresh session
         mcps = [] if tool_kind else \

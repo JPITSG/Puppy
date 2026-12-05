@@ -379,6 +379,27 @@ def _option(options: list, option_id: str):
     return None
 
 
+# The project notes OpenCode looks for, in order, CLAUDE.md unless its own
+# switches turn Claude Code's files off (probed on 1.19.6).
+NOTES_NAMES = ("AGENTS.md", "CLAUDE.md", "CONTEXT.md")
+_CLAUDE_FILES_OFF = ("OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT")
+
+
+def own_notes(root: str) -> str:
+    """The notes file OpenCode would read in `root` alone, or "". `root` is
+    a folder in Puppy's own storage (driver_base.own_folder), never a project
+    folder, so looking there from the event loop is safe."""
+    claude_off = any(str(os.environ.get(name) or "").strip().lower() in ("1", "true")
+                     for name in _CLAUDE_FILES_OFF)
+    for name in NOTES_NAMES:
+        if name == "CLAUDE.md" and claude_off:
+            continue
+        path = os.path.join(root, name)
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
 class OpenCodeDriver(Driver):
     key = "opencode"
     label = "OpenCode"
@@ -550,8 +571,23 @@ class OpenCodeDriver(Driver):
         if permissions is not None:
             agent["permission"] = permissions
         inline = {"agent": {PUPPY_AGENT: agent}, "default_agent": PUPPY_AGENT}
-        return {"OPENCODE_CONFIG_CONTENT": json.dumps(
-            inline, ensure_ascii=False, separators=(",", ":"))}
+        env = {}
+        # OpenCode reads the first of NOTES_NAMES it finds from the folder up
+        # to its project root, the nearest folder holding a `.git`. A folder
+        # in Puppy's own storage with none of its own climbed out into the
+        # project holding that storage, so the project's files are switched
+        # off and the folder's own notes named instead (probed on 1.19.6:
+        # this inline config still applies, a named file that is missing is
+        # passed over, and the user's own notes stay).
+        folder = driver_base.own_folder(session.get("cwd"))
+        if folder and not folder.repo:
+            env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+            notes = own_notes(folder.root)
+            if notes:
+                inline["instructions"] = [notes]
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
+            inline, ensure_ascii=False, separators=(",", ":"))
+        return env
 
     def model_picture_limits(self, session) -> tuple:
         model = str((session or {}).get("model") or "").strip()

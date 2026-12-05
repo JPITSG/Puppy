@@ -21,8 +21,9 @@ and yielding to a typed name, which is never replaced.
    the next sessions payload it receives from a backend (its state stream, or
    the reads a console polls through the proxy) - and runs one title job on
    the chosen backend: a spawned-agent run of the chosen engine, model and
-   effort in an empty private directory (`data/titles/`, so no agent notes and
-   no repository are read), without the node's system prompt, bounded by a
+   effort in an empty private directory (`data/titles/`, so no agent notes are
+   read: an engine there never takes up the notes of a project holding
+   Puppy's data directory), without the node's system prompt, bounded by a
    60-second silence limit and a 180-second runtime. The prompt is the saved
    text with the message in place of `{message}` (or after the text, when the
    placeholder is absent).

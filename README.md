@@ -353,7 +353,11 @@ reading anywhere further up is never pulled away from it.
   checked" opens nothing.
 - **Agent notes.** A mark on every session row shows whether its directory has
   an `AGENTS.md` or `CLAUDE.md`, and opens a small editor for exactly those two
-  files.
+  files. A folder inside Puppy's own data directory (a scratch workspace, a
+  task copy, a remote workspace's local copy, the folder titles are written
+  in) reads only its own notes, or those of its own Git clone: Claude Code,
+  Codex and OpenCode never take up the notes of a project that data directory
+  happens to sit in. The user's own notes in their home folder still apply.
 - **Session titles come free.** An unnamed session takes its title from the
   first line of its first prompt. With **Session titles** switched on in
   Settings, a model can write a better one: the New session dialog offers

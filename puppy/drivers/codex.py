@@ -1043,6 +1043,15 @@ class CodexDriver(Driver):
                   spawn_mcp=None, session_mcp=None, task_mcp=None,
                   files_mcp=None, preview_mcp=None, tool=None):
         argv = [self.binary, "app-server", "--stdio"]
+        # Codex reads AGENTS.md from its project root down to the folder,
+        # the root being the nearest folder above holding a `.git`. A folder
+        # in Puppy's own storage with none of its own climbed out into the
+        # project holding that storage; with no markers the folder is its
+        # own root (probed on 0.174.0, which warns once those notes pass
+        # its project instruction budget).
+        folder = driver_base.own_folder(session.get("cwd"))
+        if folder and not folder.repo:
+            argv += ["-c", "project_root_markers=[]"]
         # a tool turn only addresses the existing thread: no agent bridges
         bridges = () if tool_name(tool) else (browser_mcp, terminal_mcp, vnc_mcp,
                                               spawn_mcp, session_mcp, task_mcp, files_mcp,

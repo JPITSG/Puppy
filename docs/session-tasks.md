@@ -190,6 +190,8 @@ keep the plain remove.
 
 Main must use a local project directory on its executing node; linked remote
 workspace mirrors are not supported for tasks yet. Each task uses an independent local Git clone in a Puppy-owned scratch workspace.
+Its engine reads the notes of that clone and none from the folders above it, even when Puppy's data
+directory sits inside Main's own project (`drivers.base.own_folder`).
 It starts with Main's working files, including uncommitted changes and nonignored
 untracked files. Untracked ignored files/dependencies are omitted; root AGENTS.md and
 CLAUDE.md are retained. Submodules and absolute or outside-project symlinks are
