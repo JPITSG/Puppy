@@ -34,9 +34,10 @@ is still working, but not a wait on engine background tasks after the model
 has answered: that pause is bounded by the background task limit alone, and
 when the engine wakes the model for a finished task the pause's length is
 added to the turn's deadline. When the background task limit runs out, the
-wait ends through stdin EOF, the engine stops its tasks and the answer stands
-as the result; the model's own check can end the wait sooner when it says the
-work is no longer needed. A zero turn limit leaves the turn running until
+node stops the tasks through the engine's own stop request, then ends the
+wait, and the answer stands as the result; the model's own check can end the
+wait sooner when it says the work is no longer needed. A turn timeout
+interrupts the engine (SIGINT, which ends its tasks) before any kill. A zero turn limit leaves the turn running until
 completion, Stop, shutdown, or another independent failure; a zero background
 limit leaves a wait to that check, Stop and shutdown.
 The headless CLI's `--turn-timeout` accepts the same values, including zero.

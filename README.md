@@ -688,15 +688,21 @@ question the conversation never sees whether any of those tasks is still
 needed - only one whose end should wake Claude to continue the work, or one
 that stopping would leave half done, counts; a server kept for you to look
 at does not, since it cannot outlive the turn anyway. Only a plain **STOP**
-ends the wait early: Claude Code stops the tasks, the answer stands as a
-normal completion, the queue moves on and the transcript names what was
-ended. Any other reply keeps waiting, and the status line says when Claude
+ends the wait early: Puppy stops the tasks through Claude Code's own stop
+request (closing its input alone no longer ends them), the answer stands as
+a normal completion, the queue moves on and the transcript names what was
+stopped. Any other reply keeps waiting, and the status line says when Claude
 still needs a task; the question is put again ten minutes later, naming the
 earlier KEEP and how long the wait has lasted, and at once when a prompt
 joins the queue after it. Your own **Ask** waits the few seconds the check
 takes, and no wait after an answer lasts longer than the backend's maximum
-background task duration (24 hours by default, under Settings → Timeouts).
-That wait does not count toward the turn's own time limit.
+background task duration (24 hours by default, under Settings → Timeouts),
+when Puppy stops the tasks the same way. Pressing Stop during the wait does
+too. That wait does not count toward the turn's own time limit. A wait
+Puppy ends folds into the wait's own card, which then reads **Background
+wait ended**, says how long it waited and how it ended: neutral when the
+tasks were no longer needed or were stopped by you, amber when the wait
+reached its limit or Claude Code never continued after its tasks finished.
 
 Retries an engine performs inside a running turn (Codex counting a dropped
 response stream back up while it falls back to another transport) appear in the

@@ -25,12 +25,18 @@ Normalized transcript event kinds (persisted):
                  Engine background work uses three subtypes: background_wait
                  {tasks} when the model has answered but the engine still
                  owns background tasks whose end will wake it within this
-                 same turn, task {status, task_id, tool_use_id?, by_user?}
-                 when one of them ends (the optional native tool id links its
-                 card; by_user marks a task the person stopped from the
-                 console), and background_wait_stopped when the node ended
-                 such a wait itself (turn timeout, an engine that never
-                 continued, or the person stopping its last task).
+                 same turn, task {status, task_id, tool_use_id?, by_user?,
+                 by_puppy?} when one of them ends (the optional native tool
+                 id links its card; by_user marks a task the person stopped
+                 from the console, by_puppy one Puppy stopped as it ended the
+                 wait), and background_wait_stopped {reason, wait_seq?,
+                 summary?, waited?} when the node ended such a wait itself
+                 (the background task limit, a check that found the tasks no
+                 longer needed, turn timeout, an engine that never continued,
+                 or the person stopping its last task); wait_seq names the
+                 background_wait row it ends, which a console folds it into
+                 with the short summary, and the person's Stop of a wait
+                 ends it with an interrupted row of the same shape.
                  model_switch {state, engine, ...} marks where the answering
                  model moved: state "substituted" {requested, baseline,
                  served, note} where a model not serving the request starts
@@ -1087,12 +1093,14 @@ class Driver:
         return False
 
     def stop_task_payload(self, session: dict, ctx: dict, task_id: str,
-                          request_id: str):
+                          request_id: str, by_user: bool = True):
         """Return one stdin payload stopping one of the turn's background
         tasks, or None when this engine or turn cannot.
 
         The engine answers with a stop_task_result action; the task's end
-        itself arrives as the usual background_tasks and task events.
+        itself arrives as the usual background_tasks and task events, marked
+        by_user for the person's stop and by_puppy for Puppy's own (a wait
+        it ended).
         """
         return None
 

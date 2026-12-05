@@ -7802,6 +7802,15 @@ async def background_task_checks(instance, capture=False):
             ['model_switch','engine model changed: preview-standard → '+command],
             ['model_switch',"requested model 'preview-standard' but engine is serving "+command]])
             backgroundDemoEvents.push({seq:seq++,kind:'info',data:{subtype,text}});
+        // a wait Puppy ended: its end folds into the wait's own card
+        const waitSeq=seq++;
+        backgroundDemoEvents.push(
+            {seq:waitSeq,kind:'info',data:{subtype:'background_wait',
+                text:'Waiting for 1 background task: '+command}},
+            {seq:seq++,kind:'info',data:{subtype:'background_wait_stopped',reason:'not needed',
+                wait_seq:waitSeq,waited:754,
+                text:'Preview Agent no longer needed its background task, so Puppy stopped it: '+command,
+                summary:'Preview Agent no longer needed it, so Puppy stopped it'}});
         demoView.rebuildTranscript(backgroundDemoEvents,{attached:true});
         return true;
     })()""")
@@ -7829,9 +7838,29 @@ async def background_task_checks(instance, capture=False):
                             return {label:label.textContent,color:getComputedStyle(label).color,
                                 head:getComputedStyle(card.querySelector('.t-state')).color};
                         }),
+                        ended:(()=>{
+                            const n=demoView.inner.querySelector('.background-wait-update.ended');
+                            if(!n) return null;
+                            const label=n.querySelector('.task-update-label');
+                            const probe=document.createElement('div');
+                            probe.className='task-update-label';
+                            demoView.inner.appendChild(probe);
+                            const plain=getComputedStyle(probe).color;
+                            probe.remove();
+                            return {label:label.textContent,color:getComputedStyle(label).color,plain,
+                                lines:[...n.querySelectorAll('.task-update-text')].map(x=>x.textContent),
+                                fits:n.scrollWidth<=n.clientWidth+1};
+                        })(),
                         pageFits:document.documentElement.scrollWidth<=innerWidth};
                 })()""")
-                assert layout["count"] == 14 and layout["standalone"] == 11, layout
+                assert layout["count"] == 15 and layout["standalone"] == 12, layout
+                ended = layout["ended"]
+                assert ended and ended["label"] == "Background wait ended", layout
+                assert ended["color"] == ended["plain"] and ended["fits"], ended
+                assert ended["lines"][0].startswith(
+                    "Waited 12m 34s for 1 background task: node tests/layout.js"), ended
+                assert ended["lines"][1:] == [
+                    "Preview Agent no longer needed it, so Puppy stopped it"], ended
                 assert layout["folded"] == 5, layout
                 assert layout["centered"] == 0, layout
                 assert all(layout[k] for k in ("fits", "left", "visible", "collapsed", "pageFits")), layout

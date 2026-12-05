@@ -18389,6 +18389,51 @@ function backgroundTaskUpdateNode(d) {
   return taskUpdateNode(`Background task ${label}`, tone, String(d.text || ""), "background-task", true);
 }
 
+/* One wait on background work is one card (the user's ask, 2026-12-05: a
+   wait the check found no longer needed ended in a red "Turn timeout" line).
+   The node writes the wait's start and its end as separate rows, and an end
+   carrying `wait_seq` folds into the start's card the way a result folds
+   into its call: the label says it ended, in the warn tone only where that
+   is news (the background task limit, an engine that never continued), the
+   first line says how long it waited, and the end's short summary follows
+   under it, carrying the end's own seq for a search to land on. An end
+   whose start is not on the page stands alone in the same words until
+   paging back brings the start in. Rows from before carry no `wait_seq`
+   and read as they always did. */
+const BACKGROUND_WAIT_WARN = new Set(["limit", "engine did not continue", "timeout"]);
+function backgroundWaitEndTone(d) {
+  return d.subtype === "background_wait_stopped" && BACKGROUND_WAIT_WARN.has(String(d.reason || "")) ?
+    "warn" : "";
+}
+function backgroundWaitEndNode(d) {
+  if (d.subtype === "background_wait_stopped" && d.reason === "timeout")
+    return taskUpdateNode("Turn timed out", "warn", String(d.text || ""), "interruption-update");
+  if (Number(d.wait_seq) > 0 || (d.subtype === "background_wait_stopped" && d.reason))
+    return taskUpdateNode("Background wait ended", backgroundWaitEndTone(d), String(d.text || ""),
+      "background-wait-update ended");
+  return taskUpdateNode(d.subtype === "interrupted" ? "Interrupted" : "Background wait stopped",
+    "warn", String(d.text || ""), "interruption-update");
+}
+function endBackgroundWaitInto(card, d, seq) {
+  const label = card.querySelector(".task-update-label");
+  const tone = backgroundWaitEndTone(d);
+  if (label) {
+    label.textContent = "Background wait ended";
+    label.className = "task-update-label state-word" + (tone ? " " + tone : "");
+  }
+  card.classList.add("ended");
+  const first = card.querySelector(".task-update-text");
+  const waited = Number(d.waited);
+  if (first && Number.isFinite(waited) && /^Waiting for /.test(card._waitText || "")) {
+    first.textContent = "";
+    linkifyInto(first, card._waitText.replace(/^Waiting for /, `Waited ${hostDuration(waited)} for `));
+  }
+  const line = linkifyInto(el("div", "task-update-text task-update-end"),
+    String(d.summary || d.text || ""));
+  line.dataset.seq = String(seq);
+  card.appendChild(line);
+}
+
 /* What a running background task is, in the list the chat head's chip
    opens: its kind's word and the tool whose glyph its call's card wears.
    An engine's task type this table does not know is still listed, as a
@@ -23222,6 +23267,10 @@ class SessionView {
     this.toolCards = {};
     this.toolClockEndSeq = 0; // retain known turn endings across history windows
     this.backgroundTaskUpdates = new Map();
+    /* waits on background work by their start's seq, and ends whose start
+       is not on the page yet (see endBackgroundWaitInto) */
+    this.waitCards = new Map();
+    this.waitEnds = new Map();
     /* the head list's stop: the row asking before it stops (one at a time),
        and the tasks whose stop is on its way */
     this.backgroundArmed = null;
@@ -25341,6 +25390,8 @@ class SessionView {
     this.inner.innerHTML = "";
     this.toolCards = {};
     this.backgroundTaskUpdates = new Map();
+    this.waitCards = new Map();
+    this.waitEnds = new Map();
     this.orphanResults = new Map();
     this.asideCards = {};
     this.switchLines = [];
@@ -25688,7 +25739,10 @@ class SessionView {
             const card = this.toolCards[d.tool_use_id];
             if (card) { attachBackgroundTaskUpdate(card, update); return null; }
           }
-          return node;
+          /* A task Puppy stopped as it ended the wait is named by the wait's
+             own card; it joins its call's card if paging back brings one in,
+             and never stands alone beside the wait that says it. */
+          return d.by_puppy ? null : node;
         }
         if (d.subtype === "session_task" || d.subtype === "session_task_refresh" ||
             d.subtype === "session_task_sync") return sessionTaskUpdateNode(d);
@@ -25728,11 +25782,29 @@ class SessionView {
           return toolCardNode({tool: "web_search", input: query ? {query} : undefined}, true);
         }
         if (d.subtype === "config_change") return this.switchLineNode(ev, d, false);
-        if (d.subtype === "background_wait")
-          return taskUpdateNode("Waiting for background tasks", "busy", String(d.text || ""), "background-wait-update");
-        if (d.subtype === "interrupted" || d.subtype === "background_wait_stopped")
-          return taskUpdateNode(d.subtype === "interrupted" ? "Interrupted" : "Background wait stopped",
-            "warn", String(d.text || ""), "interruption-update");
+        if (d.subtype === "background_wait") {
+          const card = taskUpdateNode("Waiting for background tasks", "busy", String(d.text || ""),
+            "background-wait-update");
+          card._waitText = String(d.text || "");
+          const seq = Number(ev.seq);
+          this.waitCards.set(seq, card);
+          /* paging back brings in the start of a wait whose end stood alone */
+          const end = this.waitEnds.get(seq);
+          if (end) {
+            endBackgroundWaitInto(card, end.data, end.seq);
+            end.node.remove();
+            this.waitEnds.delete(seq);
+          }
+          return card;
+        }
+        if (d.subtype === "interrupted" || d.subtype === "background_wait_stopped") {
+          const wait = Number(d.wait_seq);
+          const card = wait > 0 && this.waitCards.get(wait);
+          if (card) { endBackgroundWaitInto(card, d, Number(ev.seq)); return null; }
+          const node = backgroundWaitEndNode(d);
+          if (wait > 0) this.waitEnds.set(wait, {node, data: d, seq: Number(ev.seq)});
+          return node;
+        }
         if (d.subtype === "model_switch") return modelSwitchNode(d, this.tab.bid);
         if (d.subtype === "model_substituted") return modelSubstitutedNode(d, this.tab.bid);
         if (d.subtype === "compact") {

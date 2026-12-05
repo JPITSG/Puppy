@@ -906,6 +906,17 @@ BACKGROUND_CHECK_AGAIN = 600.0
 BACKGROUND_WAIT_POLL = 2.0
 # request ids of Puppy's own checks, apart from the user's side questions
 BACKGROUND_CHECK_PREFIX = "bgcheck-"
+# Ending a wait ends its tasks through the engine's own stop request: closing
+# stdin alone no longer does (probed on claude 2.1.337: the CLI stays alive
+# with its tasks running, where 2.1.287 ended them within seconds), and a
+# SIGKILL of the engine's process group never reaches the commands it runs
+# in sessions of their own, which then live on as orphans. The stops may take
+# WAIT_STOP_TIMEOUT to empty the live set before stdin closes anyway; the
+# engine then has WAIT_EXIT_GRACE to leave, is interrupted (SIGINT, which
+# ends its tasks), and is killed WAIT_EXIT_KILL later.
+WAIT_STOP_TIMEOUT = 10.0
+WAIT_EXIT_GRACE = 10.0
+WAIT_EXIT_KILL = 5.0
 # When a background agent's effort is looked for, in seconds after the
 # previous look: the engine writes it down once the agent first answers.
 TASK_EFFORT_LOOKS = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, 120.0)
@@ -957,6 +968,52 @@ def _background_task_names(tasks) -> str:
     if len(names) > 3:
         shown += " and {} more".format(len(names) - 3)
     return shown
+
+
+def _wait_ended(reason, label, tasks, waited_on, length="") -> tuple:
+    """How a wait on background work ended, as the transcript says it: the
+    row's own sentence, read on its own (search, handoff, an older console),
+    and the short one a console shows under the wait's own row when it folds
+    the two into one card. `tasks` are the ones still running when the wait
+    ended (Puppy stopped them), `waited_on` the ones the wait began with, and
+    `length` the limit in words for "limit" and "timeout"."""
+    label = label or "The engine"
+    one = len(tasks) == 1
+    it = "it" if one else "them"
+    names = _background_task_names(tasks)
+    same = {str(row.get("id") or "") for row in tasks} == \
+        {str(row.get("id") or "") for row in waited_on}
+    if reason == "not needed":
+        return ("{} no longer needed its background task{}, so Puppy stopped {}: {}".format(
+                    label, "" if one else "s", it, names),
+                "{} no longer needed {}, so Puppy stopped {}".format(
+                    label, it if same else names, it))
+    if reason == "limit":
+        if not tasks:
+            return ("Stopped waiting for background tasks after {} (the background "
+                    "task limit)".format(length),
+                    "Ended at the background task limit ({})".format(length))
+        return ("Stopped waiting for background tasks after {} (the background task "
+                "limit); Puppy stopped {}: {}".format(length, it, names),
+                "Puppy stopped {} at the background task limit ({})".format(
+                    it if same else names, length))
+    if reason == "timeout":
+        text = "Stopped the turn after {} (turn timeout)".format(length)
+        if tasks:
+            text += "; Puppy stopped its background task{}: {}".format(
+                "" if one else "s", names)
+        return text, ""
+    started_one = len(waited_on) == 1
+    if reason == "engine did not continue":
+        return ("Background tasks finished but {} did not continue; the turn ends "
+                "with the answer it has".format(label),
+                "{} finished, but {} did not continue".format(
+                    "It" if started_one else "They", label))
+    # "stopped by user": the person stopped the last task from the console
+    return ("The last background task was stopped by user; the turn ends with "
+            "the answer it has",
+            "It was stopped by user" if started_one else
+            "The last of them was stopped by user")
 
 
 def _ago(seconds) -> str:
@@ -2893,10 +2950,23 @@ class SessionHub:
     async def _interrupt_proc(self, proc, driver=None) -> None:
         if self._bg_wait_since is not None or self._turn_result_seen:
             # The model has answered; only background tasks or outstanding
-            # control replies keep the process alive. Stop ends either wait
-            # through EOF rather than interrupting an already completed turn.
+            # control replies keep the process alive. Stop ends the tasks
+            # through the engine's own stop request, then the wait through
+            # EOF, rather than interrupting an already completed turn - and
+            # EOF alone no longer ends them (WAIT_STOP_TIMEOUT), so SIGINT
+            # follows at once for whatever is left.
+            if self._bg_tasks:
+                try:
+                    session = db.get_session(self.id) or {}
+                    if driver is None:
+                        driver = get_driver(session["engine"])
+                    if await self._send_task_stops(driver, session, by_user=True):
+                        await self._tasks_gone(WAIT_STOP_TIMEOUT)
+                except Exception as e:
+                    log.warning("background task stops failed for session %s: %s",
+                                self.id, e)
             self._close_stdin()
-            for delay, sig in ((8, signal.SIGINT), (15, signal.SIGKILL)):
+            for delay, sig in ((1, signal.SIGINT), (1 + WAIT_EXIT_GRACE, signal.SIGKILL)):
                 asyncio.get_event_loop().call_later(delay, self._signal_if_alive, proc, sig)
             return
         try:
@@ -3311,6 +3381,50 @@ class SessionHub:
     def _fail_task_stops(self, reason) -> None:
         for record in list(self._task_stops.values()):
             self._settle_task_stop(record, False, reason)
+
+    async def _send_task_stops(self, driver, session, by_user=False) -> list:
+        """Ask the engine to stop every background task still running, as a
+        wait on them ends: its own stop request per task, the one the
+        console's per-task stop sends. `by_user` says whose stop it is, for
+        the ending's wording. Answers the ids of the requests that went out;
+        the engine reports each task's end before it answers its request
+        (probed on claude 2.1.312), and nothing here waits for either - the
+        turn loop is the one reading."""
+        ctx = self._driver_ctx
+        proc = self.proc
+        if ctx is None or proc is None or proc.returncode is not None or \
+                proc.stdin is None or proc.stdin.is_closing() or \
+                not driver.stop_task_ready(session, ctx):
+            return []
+        sent = []
+        for row in list(self._bg_tasks):
+            task_id = str(row.get("id") or "")
+            if not _TASK_ID_RE.fullmatch(task_id):
+                continue
+            request_id = uuid.uuid4().hex
+            payload = driver.stop_task_payload(session, ctx, task_id, request_id,
+                                               by_user=by_user)
+            if not isinstance(payload, dict):
+                continue
+            try:
+                await self._write_stdin(payload)
+            except (BrokenPipeError, ConnectionError, OSError, RuntimeError) as exc:
+                log.info("background task stop write failed for session %s: %s",
+                         self.id, exc)
+                break
+            sent.append(request_id)
+        return sent
+
+    async def _tasks_gone(self, timeout) -> bool:
+        """Wait, from outside the turn loop, until the engine reports no
+        background task left (or the process is gone), at most `timeout`."""
+        end = time.monotonic() + timeout
+        while self._bg_tasks:
+            proc = self.proc
+            if proc is None or proc.returncode is not None or time.monotonic() >= end:
+                return not self._bg_tasks
+            await asyncio.sleep(0.05)
+        return True
 
     def _close_stdin(self) -> None:
         # Probed on claude 2.1.258: closing stdin ends an unanswered side
@@ -3827,6 +3941,15 @@ class SessionHub:
             bg_kept_at = None      # monotonic time of the pause's last KEEP
             bg_check = None        # the unanswered check: id, pause, tasks, when
             bg_stop = None         # a STOP waiting for the user's own question
+            bg_wait_seq = 0        # the current pause's own transcript row
+            bg_wait_tasks = []     # the tasks that pause began with
+            # A wait being ended: Puppy has asked the engine to stop its tasks
+            # and closes stdin once they are gone (see WAIT_STOP_TIMEOUT).
+            wait_stop = None
+            # Once a wait is ended and stdin closed, when the engine is
+            # interrupted, then killed, if it has not left (monotonic).
+            exit_until = None
+            exit_interrupted = False
             # Independent bounds for replies that can follow the turn result.
             # Neither channel may close stdin while the other is still owed a
             # response. These are durations, so wall-clock changes cannot
@@ -3932,14 +4055,60 @@ class SessionHub:
                     if sq_grace_until is None and steer_grace_until is None:
                         self._close_stdin()
 
-            def end_wait(reason, text) -> None:
-                nonlocal wait_closed, deadline
+            async def end_wait(reason) -> None:
+                """End a wait on background work for `reason`: ask the engine
+                to stop the tasks still running - closing stdin alone no
+                longer does (WAIT_STOP_TIMEOUT) - and finish once the engine
+                reports them gone; at once when there are none, or when the
+                engine cannot be asked."""
+                nonlocal wait_closed, wait_stop
+                if wait_closed:
+                    return
                 wait_closed = reason
-                self._emit("info", {"subtype": "background_wait_stopped",
-                                    "text": text})
+                tasks = [dict(row) for row in self._bg_tasks]
+                sent = await self._send_task_stops(driver, session) if tasks else []
+                if sent:
+                    # finished once every request is answered: the engine
+                    # reports each task's end ahead of its answer
+                    wait_stop = {"reason": reason, "tasks": tasks, "ids": set(sent),
+                                 "until": time.monotonic() + WAIT_STOP_TIMEOUT}
+                    self._bg_note = "stopping {}".format(
+                        "it" if len(tasks) == 1 else "them")
+                    self._publish_background()
+                    self._publish_steering_state(session)
+                    return
+                finish_wait(reason, tasks)
+
+            def finish_wait(reason, tasks) -> None:
+                """The wait's end in the transcript, then stdin closed and the
+                engine given WAIT_EXIT_GRACE to leave. A task still running
+                here would keep it alive on EOF alone, so SIGINT, which ends
+                the engine's tasks, follows at once."""
+                nonlocal wait_stop, exit_until, exit_interrupted
+                wait_stop = None
+                length = _wait_length(bg_limit) if reason == "limit" else \
+                    "{}s".format(int(timeout)) if reason == "timeout" else ""
+                text, summary = _wait_ended(reason, driver.label, tasks,
+                                            bg_wait_tasks, length)
+                data = {"subtype": "background_wait_stopped", "reason": reason,
+                        "text": text}
+                if reason != "timeout" and bg_wait_seq:
+                    # the pause's own row, which a console folds this one into
+                    data.update(wait_seq=bg_wait_seq, summary=summary,
+                                waited=round(max(0.0, time.monotonic() - bg_paused_at), 1))
+                self._emit("info", data)
+                self._bg_note = ""
                 self._close_stdin()
-                # the CLI ends its tasks and exits on EOF within seconds
-                deadline = time.time() + 30
+                now = time.monotonic()
+                if self._bg_tasks:
+                    log.info("session %s: %d background task(s) still running as "
+                             "the wait ends; interrupting the engine", self.id,
+                             len(self._bg_tasks))
+                    self._signal_if_alive(self.proc, signal.SIGINT)
+                    exit_interrupted = True
+                    exit_until = now + WAIT_EXIT_KILL
+                else:
+                    exit_until = now + WAIT_EXIT_GRACE
 
             async def withdraw_check(reason) -> None:
                 """Take back an unanswered check: the pause it asked about is
@@ -4012,9 +4181,7 @@ class SessionHub:
                 now = time.monotonic()
                 if bg_limit and now - bg_paused_at >= bg_limit:
                     await withdraw_check("the wait reached its limit")
-                    end_wait("limit",
-                             "Stopped waiting for background tasks after {}; "
-                             "the engine is ending them".format(_wait_length(bg_limit)))
+                    await end_wait("limit")
                     return
                 live = frozenset(str(row.get("id") or "") for row in self._bg_tasks)
                 if bg_stop is not None:
@@ -4023,13 +4190,7 @@ class SessionHub:
                         bg_stop = None      # the work changed under the answer
                     elif not self._side_questions_pending():
                         bg_stop = None
-                        one = len(self._bg_tasks) == 1
-                        end_wait("not needed",
-                                 "{} no longer needs its background task{}; "
-                                 "ending {}: {}".format(
-                                     driver.label, "" if one else "s",
-                                     "it" if one else "them",
-                                     _background_task_names(self._bg_tasks)))
+                        await end_wait("not needed")
                     return
                 if bg_check is not None:
                     if now - bg_check["asked_at"] >= BACKGROUND_CHECK_TIMEOUT:
@@ -4104,37 +4265,72 @@ class SessionHub:
                         sq_grace_until = None
                 if waiting_for_replies and sq_grace_until is None and steer_grace_until is None:
                     self._close_stdin()
+                if wait_stop is not None and (not wait_stop["ids"] or
+                                              now >= wait_stop["until"]):
+                    # the engine answered every stop, or has not in time
+                    if self._bg_tasks:
+                        log.info("session %s: the engine kept %d background task(s) "
+                                 "after its stop request", self.id, len(self._bg_tasks))
+                    finish_wait(wait_stop["reason"], wait_stop["tasks"])
+                if got_result and exit_until is None and self.proc is not None and \
+                        self.proc.stdin is not None and self.proc.stdin.is_closing():
+                    # The turn has its result and stdin is closed, so the
+                    # engine should be leaving - but one still owning
+                    # background tasks (an error result never waits on them)
+                    # outlives EOF with them, and with no turn timeout nothing
+                    # else would end it: the same exit clock as an ended wait.
+                    if self._bg_tasks:
+                        log.info("session %s: %d background task(s) still running "
+                                 "after the result; interrupting the engine", self.id,
+                                 len(self._bg_tasks))
+                        self._signal_if_alive(self.proc, signal.SIGINT)
+                        exit_interrupted = True
+                        exit_until = now + WAIT_EXIT_KILL
+                    else:
+                        exit_until = now + WAIT_EXIT_GRACE
+                if exit_until is not None and now >= exit_until:
+                    # the turn is over, yet the engine has not left: interrupt
+                    # it (it ends its own tasks on SIGINT), then kill it
+                    if not exit_interrupted:
+                        log.info("session %s: the engine was still running %gs after "
+                                 "its turn ended; interrupting it", self.id, WAIT_EXIT_GRACE)
+                        self._signal_if_alive(self.proc, signal.SIGINT)
+                        exit_interrupted = True
+                        exit_until = now + WAIT_EXIT_KILL
+                    else:
+                        log.warning("session %s: the engine ignored SIGINT after its "
+                                    "turn ended; killing it", self.id)
+                        self._signal_if_alive(self.proc, signal.SIGKILL)
+                        exit_until = float("inf")    # nothing more to send
                 if pending_result is not None and not wait_closed and \
-                        bg_idle_since is not None and \
+                        not self.interrupted and bg_idle_since is not None and \
                         time.time() - bg_idle_since > BACKGROUND_WAKE_GRACE:
                     # every task ended, yet the engine never woke the model
-                    end_wait("engine did not continue",
-                             "Background tasks finished but the engine did not "
-                             "continue; ending the turn")
+                    await end_wait("engine did not continue")
                 await background_check()
                 # only the background task limit bounds a pause after the answer
                 paused = pending_result is not None and not wait_closed and \
                     self._bg_wait_since is not None
                 remaining = deadline - time.time()
-                if remaining <= 0 and not paused:
-                    if pending_result is not None and not wait_closed and \
-                            not held_for_steer:
+                # an ended wait has clocks of its own (exit_until), never the turn's
+                if remaining <= 0 and not paused and not wait_closed:
+                    if pending_result is not None and not held_for_steer:
                         # the model woke for a finished task and worked on
                         # past the turn's limit: end it with the answer it has
-                        end_wait("timeout",
-                                 "Stopped the turn after {}s (turn timeout); "
-                                 "the engine is ending its background "
-                                 "tasks".format(int(timeout)))
+                        await end_wait("timeout")
                         continue
                     self._turn_stopping = True
                     timed_out = True
                     self._publish_steering_state(session)
-                    self._emit("error", {"text": f"Turn timeout after {int(timeout)}s - killed"})
-                    self._signal_if_alive(self.proc, signal.SIGKILL)
+                    self._emit("error", {"text": f"Turn timeout after {int(timeout)}s - stopped"})
+                    # SIGINT first: the engine ends the commands it runs in
+                    # sessions of their own, which a SIGKILL would orphan
+                    self._signal_if_alive(self.proc, signal.SIGINT)
                     break
                 # a quiet wait still looks at its clocks and the queue
-                read_cap = BACKGROUND_WAIT_POLL if paused else min(remaining, 60)
-                for grace_until in (sq_grace_until, steer_grace_until, continue_until):
+                read_cap = BACKGROUND_WAIT_POLL if paused or wait_closed else min(remaining, 60)
+                for grace_until in (sq_grace_until, steer_grace_until, continue_until,
+                                    wait_stop["until"] if wait_stop else None, exit_until):
                     if grace_until is not None:
                         read_cap = min(read_cap, max(0.001, grace_until - time.monotonic()))
                 try:
@@ -4187,6 +4383,11 @@ class SessionHub:
                             self._bg_wait_since = None
                             bg_idle_since = None
                             bg_stop = None
+                            if wait_stop is not None:
+                                # it woke while its tasks were being stopped:
+                                # the turn goes on as any woken one, stdin open
+                                wait_stop = None
+                                wait_closed = ""
                             self._turn_result_seen = False
                             await withdraw_check("the model woke for a finished task")
                             self._bg_note = ""
@@ -4236,10 +4437,11 @@ class SessionHub:
                         self._bg_wait_since = time.time()
                         bg_idle_since = None if tasks else time.time()
                         self._bg_tasks = tasks
-                        self._emit("info", {
+                        bg_wait_tasks = [dict(row) for row in tasks]
+                        bg_wait_seq = self._emit("info", {
                             "subtype": "background_wait",
                             "text": _background_wait_text(tasks),
-                            "tasks": [dict(row) for row in tasks]})
+                            "tasks": [dict(row) for row in tasks]})["seq"]
                         self._publish_background()
                         self._publish_steering_state(session)
                     elif a == "context_checkpoint":
@@ -4288,16 +4490,17 @@ class SessionHub:
                         self._handle_steer_result(act)
                     elif a == "stop_task_result":
                         self._handle_task_stop_result(act)
+                        if wait_stop is not None:
+                            wait_stop["ids"].discard(str(act.get("request_id") or ""))
                         if act.get("ok") and pending_result is not None and \
                                 not wait_closed and self._bg_wait_since is not None and \
-                                not self._bg_tasks:
+                                not self._bg_tasks and not self.interrupted:
                             # the person stopped the last task the answer
                             # waited on, and a stop wakes no model: the turn
-                            # ends here with the answer it has
+                            # ends here with the answer it has (a Stop of the
+                            # whole wait says so itself, as an interruption)
                             await withdraw_check("its last task was stopped")
-                            end_wait("stopped by user",
-                                     "The last background task was stopped by "
-                                     "user; the turn ends with the answer it has")
+                            await end_wait("stopped by user")
                     elif a in ("side_question_result", "side_question_progress") and \
                             str(act.get("request_id") or "").startswith(
                                 BACKGROUND_CHECK_PREFIX):
@@ -4346,23 +4549,40 @@ class SessionHub:
                                     self.id, e)
 
             try:
-                await asyncio.wait_for(self.proc.wait(), timeout=20)
+                await asyncio.wait_for(self.proc.wait(), timeout=8 if timed_out else 20)
             except asyncio.TimeoutError:
-                self._signal_if_alive(self.proc, signal.SIGKILL)
-                await self.proc.wait()
+                # SIGINT before SIGKILL: the engine ends the commands it runs
+                # in sessions of their own, which a SIGKILL would orphan
+                self._signal_if_alive(self.proc, signal.SIGINT)
+                try:
+                    await asyncio.wait_for(self.proc.wait(), timeout=WAIT_EXIT_KILL)
+                except asyncio.TimeoutError:
+                    self._signal_if_alive(self.proc, signal.SIGKILL)
+                    await self.proc.wait()
             stderr_task.cancel()
 
+            if wait_stop is not None:
+                # the engine left before it answered every stop: the wait's
+                # end is still written, once
+                finish_wait(wait_stop["reason"], wait_stop["tasks"])
             if not got_result and pending_result is not None:
                 # The model had answered; only its background tasks kept the
                 # engine alive, and the engine has now left. That answer is
                 # the turn's result.
-                if self.interrupted:
-                    self._emit("info", {
-                        "subtype": "interrupted",
-                        "text": "Stopped waiting for background tasks; the "
-                                "engine ended them"
-                                if self._bg_wait_since is not None else
-                                "Turn interrupted by user"})
+                if self.interrupted and wait_closed:
+                    pass    # the wait's end is written already
+                elif self.interrupted and self._bg_wait_since is not None:
+                    # the person's Stop ended a wait: one more ending of the
+                    # pause's own row, which a console folds it into
+                    data = {"subtype": "interrupted",
+                            "text": "Stopped waiting for background tasks; Stop ended them"}
+                    if bg_wait_seq:
+                        data.update(wait_seq=bg_wait_seq, summary="Stopped by user",
+                                    waited=round(max(0.0, time.monotonic() - bg_paused_at), 1))
+                    self._emit("info", data)
+                elif self.interrupted:
+                    self._emit("info", {"subtype": "interrupted",
+                                        "text": "Turn interrupted by user"})
                 elif held_for_steer:
                     if not timed_out:
                         tail = self.stderr_tail.strip()[-1500:]
@@ -4381,7 +4601,8 @@ class SessionHub:
             if not got_result:
                 if self.interrupted:
                     self._emit("info", {"subtype": "interrupted", "text": "Turn interrupted by user"})
-                else:
+                elif not timed_out:
+                    # (a timeout has said so already: its exit is no news)
                     tail = self.stderr_tail.strip()[-1500:]
                     if driver_base.looks_like_auth_failure(tail):
                         driver_base.note_auth_failure(session["engine"], tail[-400:])

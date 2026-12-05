@@ -361,6 +361,21 @@ still contain a value written before that release.
   person stopped adds `by_user: true` with the text "Stopped by user: …", and
   stopping the last task an answered turn waits on ends the wait at once with
   a `background_wait_stopped` row. No stored format changes.
+- A wait the node ends (the background task limit, a STOP from its check, an
+  engine that never continued, the person's Stop) ends its tasks with the
+  same `stop_task` per task before closing stdin: since claude 2.1.288
+  (probed on 2.1.337) stdin EOF leaves live tasks running. Their `task` rows
+  add `by_puppy: true` ("Stopped by Puppy: …") for the node's own stops. The
+  `background_wait_stopped` row adds `reason` (`limit`, `not needed`,
+  `timeout`, `engine did not continue`, `stopped by user`) and, except for
+  `timeout`, `wait_seq` (its `background_wait` row's seq), `summary` and
+  `waited`; the person's Stop of a wait ends it with an `interrupted` row of
+  the same shape. Consoles fold such a row into the wait's own card; older
+  rows without `wait_seq` read as before. An engine still running 10 s after
+  a wait ended, or owning a task after any final result, gets SIGINT and,
+  5 s later, SIGKILL; a turn timeout sends SIGINT before any SIGKILL and
+  says "Turn timeout after Ns - stopped". All additive; no stored format
+  changes.
 
 This cleanup preserves transaction rollback, interrupted-operation recovery,
 offline retry, historical transcript rendering, and external engine/Chromium

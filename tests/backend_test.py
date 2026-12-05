@@ -312,6 +312,24 @@ def exercise_driver_normalization() -> None:
             "type": "system", "subtype": "task_notification", "task_id": task_id,
             "status": status, "output_file": "", "summary": "watch"}), stop_ctx)[-1]["data"]
         assert "by_user" not in data and data["text"] == text, data
+    # a task Puppy stopped as it ended a wait says so; the person's own stop
+    # of the same task keeps the person's words, whichever came first
+    assert claude.stop_task_payload({}, stop_ctx, "b3", "r3", by_user=False)["request"] == {
+        "subtype": "stop_task", "task_id": "b3"}
+    claude.stop_task_payload({}, stop_ctx, "b4", "r4", by_user=False)
+    claude.stop_task_payload({}, stop_ctx, "b4", "r5")
+    claude.stop_task_payload({}, stop_ctx, "b1", "r6", by_user=False)
+    for task_id, status, flag, text in (
+            ("b3", "stopped", "by_puppy", "Stopped by Puppy: watch"),
+            ("b4", "stopped", "by_user", "Stopped by user: watch"),
+            ("b1", "stopped", "by_user", "Stopped by user: watch"),
+            ("b3", "completed", "", "watch")):
+        data = claude.parse_line(json.dumps({
+            "type": "system", "subtype": "task_notification", "task_id": task_id,
+            "status": status, "output_file": "", "summary": "watch"}), stop_ctx)[-1]["data"]
+        assert data["text"] == text, data
+        assert [key for key in ("by_user", "by_puppy") if data.get(key)] == \
+            ([flag] if flag else []), data
 
     # without a stale report, an early result is still the turn's result
     early_ctx = claude.turn_context({}, True, "x", "early-pin")
@@ -1185,10 +1203,13 @@ async def exercise_claude_background_turn(root, runner, db, config) -> None:
 
     This pins the wait: stdin stays open across the model's answer while a
     task runs, the CLI's own wake-up continues the same turn, one folded result
-    closes it, a stop or the background task limit ends the wait through
-    stdin EOF while the turn timeout leaves it alone, a
-    stale task reported by a resumed process never closes the prompt's turn
-    early, and an error result never waits.
+    closes it, a stop, a STOP from the check or the background task limit ends
+    the wait by stopping its tasks through the engine's own stop request and
+    then closing stdin (since claude 2.1.288 EOF alone leaves them running,
+    probed on 2.1.337), while the turn timeout leaves it alone; a stale task
+    reported by a resumed process never closes the prompt's turn early, and
+    an error result never waits - its engine, left owning a task, is
+    interrupted rather than left running.
     """
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -1198,11 +1219,13 @@ async def exercise_claude_background_turn(root, runner, db, config) -> None:
 import json
 import os
 import select
+import signal
 import sys
 import time
 
 seen = []
 flags = {}
+live = {}    # the background tasks running now, by id
 
 
 def read():
@@ -1233,7 +1256,10 @@ def stdin_eof(timeout):
         if not line:
             return True
         if line.strip():
-            seen.append(json.loads(line))
+            value = json.loads(line)
+            seen.append(value)
+            if is_stop(value):
+                stop_request(value)
 
 
 state = {"prompt": ""}
@@ -1244,6 +1270,55 @@ def finish(code=0):
         handle.write(json.dumps({"argv": sys.argv[1:], "seen": seen,
                                  "flags": flags, "prompt": state["prompt"]}) + "\n")
     raise SystemExit(code)
+
+
+def interrupted(signum, frame):
+    # claude >= 2.1.288 (probed on 2.1.337): SIGINT ends the CLI's background
+    # tasks, with no notice of them, and the CLI exits 0
+    flags["sigint"] = sorted(live) or True
+    live.clear()
+    finish()
+
+
+signal.signal(signal.SIGINT, interrupted)
+
+
+def is_stop(value):
+    request = value.get("request") or {}
+    return value.get("type") == "control_request" and \
+        request.get("subtype") == "stop_task"
+
+
+def stop_request(value):
+    """stop_task as claude 2.1.312 answers it: the kill, the stopped notice and
+    the shrunken set, then a success answer - even for an id it does not know."""
+    task_id = (value.get("request") or {}).get("task_id")
+    flags.setdefault("stops", []).append(task_id)
+    if task_id in live:
+        task = live.pop(task_id)
+        system("task_updated", task_id=task_id, patch={"status": "killed", "end_time": 1})
+        notice = {"task_id": task_id, "status": "stopped", "output_file": "",
+                  "summary": task["description"]}
+        if task_id == "btask1":
+            notice["tool_use_id"] = "toolu_1"
+        system("task_notification", **notice)
+        system("background_tasks_changed", tasks=list(live.values()))
+    send({"type": "control_response", "response": {
+        "subtype": "success", "request_id": value["request_id"], "response": {}}})
+
+
+def ended():
+    """stdin closed. Since claude 2.1.288 (probed on 2.1.337) the CLI no longer
+    ends its background tasks on EOF: it stays with them, sending keep-alives,
+    until they are stopped or it is interrupted."""
+    flags["eof"] = True
+    if live:
+        flags["lingered"] = sorted(live)
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            time.sleep(0.05)
+        flags["outlived"] = True
+    finish()
 
 
 def prior_invocations(prompt):
@@ -1308,6 +1383,7 @@ def answer(rid, text, synthetic=False):
 
 
 def complete_task():
+    live.pop("btask1", None)
     system("background_tasks_changed", tasks=[])
     system("task_updated", task_id="btask1", patch={"status": "completed"})
     system("task_notification", task_id="btask1", tool_use_id="toolu_1",
@@ -1328,8 +1404,8 @@ def continue_after_task():
 def serve_check(mode):
     """A pause the runner checks on with a side question of its own. The
     check is answered as the mode says, a question of the user's a little
-    later; a task that finishes wakes the model as the real CLI does, and
-    stdin EOF ends a task that is still running."""
+    later; a task that finishes wakes the model as the real CLI does, a stop
+    request ends one, and stdin EOF alone leaves one running (ended())."""
     checks = flags.setdefault("checks", [])
     cancels = flags.setdefault("cancels", [])
     users = flags.setdefault("user_questions", [])
@@ -1357,18 +1433,14 @@ def serve_check(mode):
             continue
         line = sys.stdin.readline()
         if not line:
-            flags["eof"] = True
-            if not state["woke"]:
-                # the runner ended the wait: the real CLI kills the task now
-                system("background_tasks_changed", tasks=[])
-                system("task_notification", task_id="btask1",
-                       tool_use_id="toolu_1", status="stopped",
-                       output_file="", summary=TASK["description"])
-            finish()
+            ended()
         if not line.strip():
             continue
         value = json.loads(line)
         seen.append(value)
+        if is_stop(value):
+            stop_request(value)
+            continue
         rid = str(value.get("request_id") or "")
         if value.get("type") == "control_cancel_request":
             cancels.append(rid)
@@ -1492,16 +1564,19 @@ send({"type": "assistant", "uuid": "a-1", "session_id": sid, "message": {
     "model": "claude-fake", "content": [{"type": "text", "text": "first answer"}],
     "usage": usage(10, 2)}})
 if prompt.endswith("error with tasks fake turn"):
+    live["btask1"] = TASK
     system("background_tasks_changed", tasks=[TASK])
     result(1, 100, 0.01, 10, 2, "boom", is_error=True)
     flags["closed_after_error"] = stdin_eof(3)
+    if flags["closed_after_error"]:
+        ended()
     finish()
 if prompt.endswith("taskstop fake turn"):
     # two tasks the person stops one at a time, as claude 2.1.312 does it:
     # the kill, the stopped notice and the shrunken set, then the answer
     watch = {"task_id": "btask2", "task_type": "monitor_ws",
              "description": "fake build watch"}
-    live = {"btask1": TASK, "btask2": watch}
+    live.update({"btask1": TASK, "btask2": watch})
     system("background_tasks_changed", tasks=list(live.values()))
     system("task_started", task_id="btask1", tool_use_id="toolu_1",
            is_backgrounded=True, description=TASK["description"],
@@ -1511,8 +1586,7 @@ if prompt.endswith("taskstop fake turn"):
     while True:
         line = sys.stdin.readline()
         if not line:
-            flags["eof"] = True
-            finish()
+            ended()
         if not line.strip():
             continue
         value = json.loads(line)
@@ -1540,6 +1614,7 @@ if prompt.endswith("plain fake turn") or prompt.endswith("stale wakeup fake turn
         or prompt.endswith("transient auth fake turn"):
     result(1, 100, 0.01, 10, 2, "first answer")
 else:
+    live["btask1"] = TASK
     system("background_tasks_changed", tasks=[TASK])
     system("task_started", task_id="btask1", tool_use_id="toolu_1",
            is_backgrounded=True, description=TASK["description"],
@@ -1551,12 +1626,10 @@ else:
     if prompt.endswith("background fake turn"):
         # "slow background": a wait longer than the test's turn timeout
         if stdin_eof(4 if "slow" in words else 0.5):
-            # the runner gave up on the task: a real CLI would kill it now
+            # the runner gave up on the task, stopping it first
             flags["early_close"] = True
-            system("background_tasks_changed", tasks=[])
-            system("task_notification", task_id="btask1", status="stopped",
-                   output_file="", summary=TASK["description"])
-            finish()
+            ended()
+        live.clear()
         system("background_tasks_changed", tasks=[])
         system("task_updated", task_id="btask1", patch={"status": "completed"})
         system("task_notification", task_id="btask1", tool_use_id="toolu_1",
@@ -1572,6 +1645,9 @@ else:
     else:
         # "stop while waiting" and "timeout while waiting": the task never ends
         flags["eof_while_waiting"] = stdin_eof(15)
+        if flags["eof_while_waiting"]:
+            ended()
+        live.clear()
         system("background_tasks_changed", tasks=[])
         system("task_notification", task_id="btask1", tool_use_id="toolu_1",
                status="stopped", output_file="", summary=TASK["description"])
@@ -1681,7 +1757,8 @@ finish()
                    not message.get("waiting") for message in capture.messages)
         assert last_invocation()["flags"].get("early_close") is not True
 
-        # a stop during the wait ends the tasks through EOF; the answer stands
+        # a stop during the wait stops the tasks, then ends the wait through
+        # EOF; the answer stands, and the end folds into the wait's own row
         capture.messages.clear()
         assert hub.send_message("stop while waiting fake turn") == {"queued": False}
         deadline = time.monotonic() + 20
@@ -1701,20 +1778,27 @@ finish()
         assert hub.snapshot()["background_tasks"]["tasks"][0]["started_at"] == started
         assert snapshot["text"].endswith("Stop ends the wait")
         assert hub.steering_state()["ready"] is False
+        started = time.monotonic()
         await hub.interrupt()
         await finish_turn("stop while waiting fake turn")
+        assert time.monotonic() - started < 5, "Stop ends the wait at once"
         events = turn_events("stop while waiting fake turn")
         assert shape(events) == [
             ("user", ""), ("assistant", ""), ("info", "background_wait"),
             ("info", "task"), ("info", "interrupted"), ("result", "")], shape(events)
-        assert events[3]["data"]["status"] == "stopped"
-        assert events[3]["data"]["tool_use_id"] == "toolu_1"
-        assert events[4]["data"]["text"] == \
-            "Stopped waiting for background tasks; the engine ended them"
+        assert events[3]["data"] == {
+            "subtype": "task", "status": "stopped", "task_id": "btask1", "by_user": True,
+            "tool_use_id": "toolu_1", "text": "Stopped by user: fake background command"}
+        ended = events[4]["data"]
+        assert ended["text"] == "Stopped waiting for background tasks; Stop ended them"
+        assert ended["wait_seq"] == events[2]["seq"] and ended["summary"] == "Stopped by user"
+        assert 0 <= ended["waited"] < 20, ended
         assert events[5]["data"]["ok"] is True
         assert events[5]["data"]["usage"]["input_tokens"] == 10
         assert hub.last_completion_status == "interrupted"
-        assert last_invocation()["flags"]["eof_while_waiting"] is True
+        flags = last_invocation()["flags"]
+        assert flags["eof_while_waiting"] is True and flags["stops"] == ["btask1"], flags
+        assert "lingered" not in flags and "sigint" not in flags, flags
 
         # a task whose call this turn wrote names that call's event, and
         # starts when the call did
@@ -1787,17 +1871,21 @@ finish()
         assert events[7]["data"]["text"] == (
             "The last background task was stopped by user; "
             "the turn ends with the answer it has")
+        assert events[7]["data"]["reason"] == "stopped by user"
+        assert events[7]["data"]["wait_seq"] == events[4]["seq"]
+        assert events[7]["data"]["summary"] == "The last of them was stopped by user"
         assert events[8]["data"]["ok"] is True
         assert hub.last_completion_status == "ok"
         assert last_invocation()["flags"]["stops"] == ["btask2", "btask2", "btask1"]
         assert last_invocation()["flags"]["eof"] is True
+        assert "lingered" not in last_invocation()["flags"]
         assert hub.snapshot()["background_tasks"] == {
             "tasks": [], "waiting": False, "stoppable": False, "text": ""}
         assert await hub.stop_background_task("btask1") == {
             "error": "that background task is no longer running"}
 
         # a wait does not spend the turn timeout: the background task limit
-        # ends it, gracefully instead of killing the engine
+        # ends it, stopping its task, gracefully instead of killing the engine
         from puppy import timeouts
         config.set_value("sessions.turn_timeout", 1)
         timeouts.update({"background_wait_seconds": 3})
@@ -1809,18 +1897,28 @@ finish()
         finally:
             config.set_value("sessions.turn_timeout", original_timeout)
             timeouts.update({"background_wait_seconds": timeouts.BACKGROUND_DEFAULT_SECONDS})
-        assert time.monotonic() - started >= 3
+        assert 3 <= time.monotonic() - started < 8
         events = turn_events("timeout while waiting fake turn")
         assert shape(events) == [
             ("user", ""), ("assistant", ""), ("info", "background_wait"),
-            ("info", "background_wait_stopped"), ("info", "task"),
+            ("info", "task"), ("info", "background_wait_stopped"),
             ("result", "")], shape(events)
-        assert events[3]["data"]["text"] == (
-            "Stopped waiting for background tasks after 3 seconds; "
-            "the engine is ending them")
+        assert events[3]["data"] == {
+            "subtype": "task", "status": "stopped", "task_id": "btask1", "by_puppy": True,
+            "tool_use_id": "toolu_1", "text": "Stopped by Puppy: fake background command"}
+        ended = events[4]["data"]
+        assert ended["text"] == (
+            "Stopped waiting for background tasks after 3 seconds (the background "
+            "task limit); Puppy stopped it: fake background command"), ended
+        assert ended["reason"] == "limit" and ended["wait_seq"] == events[2]["seq"]
+        assert ended["summary"] == "Puppy stopped it at the background task limit (3 seconds)"
+        assert 3 <= ended["waited"] < 8, ended
         assert events[5]["data"]["ok"] is True
         assert hub.last_completion_status == "ok"
-        assert last_invocation()["flags"]["eof_while_waiting"] is True
+        assert not any(event["kind"] == "error" for event in events)
+        flags = last_invocation()["flags"]
+        assert flags["eof_while_waiting"] is True and flags["stops"] == ["btask1"], flags
+        assert "lingered" not in flags and "sigint" not in flags, flags
 
         # nor does a wait the model wakes from spend the turn's own time: a
         # four-second wait under a two-second turn timeout finishes as usual
@@ -1853,15 +1951,22 @@ finish()
         assert invocation["flags"]["early_close"] is False
         assert "--resume" in invocation["argv"]
 
-        # an error result never waits on background work
+        # an error result never waits on background work, and an engine that
+        # outlives EOF with a task (claude >= 2.1.288) is interrupted at once
         capture.messages.clear()
+        started = time.monotonic()
         assert hub.send_message("error with tasks fake turn") == {"queued": False}
         await finish_turn("error with tasks fake turn")
+        assert time.monotonic() - started < 8
         events = turn_events("error with tasks fake turn")
         assert shape(events) == [
             ("user", ""), ("assistant", ""), ("result", "")], shape(events)
         assert events[2]["data"]["ok"] is False
-        assert last_invocation()["flags"]["closed_after_error"] is True
+        flags = last_invocation()["flags"]
+        # (the interruption follows the closed stdin at once, so it may land
+        # before the fake has noted the EOF)
+        assert flags.get("closed_after_error") in (True, None), flags
+        assert flags["sigint"] == ["btask1"] and "outlived" not in flags, flags
         assert hub.last_completion_status == "error"
 
         # No task ending is emitted on this error path. The runner itself must
@@ -2007,6 +2112,25 @@ finish()
         assert runner._wait_length(86400) == "24 hours"
         assert runner._wait_length(5400) == "90 minutes"
         assert runner._wait_length(1.5) == "1.5 seconds"
+        one = [{"id": "b1", "description": "Tail the log"}]
+        two = one + [{"id": "b2", "description": "Watch\nthe build"}]
+        assert runner._wait_ended("not needed", "Claude Code", two, two) == (
+            "Claude Code no longer needed its background tasks, so Puppy stopped "
+            "them: Tail the log; Watch the build",
+            "Claude Code no longer needed them, so Puppy stopped them")
+        assert runner._wait_ended("not needed", "Claude Code", one, two)[1] == \
+            "Claude Code no longer needed Tail the log, so Puppy stopped it"
+        assert runner._wait_ended("limit", "", [], one, "24 hours") == (
+            "Stopped waiting for background tasks after 24 hours (the background "
+            "task limit)", "Ended at the background task limit (24 hours)")
+        assert runner._wait_ended("timeout", "X", one, one, "60s") == (
+            "Stopped the turn after 60s (turn timeout); Puppy stopped its "
+            "background task: Tail the log", "")
+        assert runner._wait_ended("engine did not continue", "Claude Code", [], two) == (
+            "Background tasks finished but Claude Code did not continue; the turn "
+            "ends with the answer it has", "They finished, but Claude Code did not continue")
+        assert runner._wait_ended("stopped by user", "Claude Code", [], one)[1] == \
+            "It was stopped by user"
         assert driver.background_guidance.startswith("Background tasks still running")
 
         original_check = (runner.BACKGROUND_CHECK_AFTER, runner.BACKGROUND_CHECK_TIMEOUT,
@@ -2020,7 +2144,7 @@ finish()
         woke_shape = [("user", ""), ("assistant", ""), waiting_row,
                       ("info", "task"), ("assistant", ""), ("result", "")]
         ended_shape = [("user", ""), ("assistant", ""), waiting_row,
-                       ("info", "background_wait_stopped"), ("info", "task"),
+                       ("info", "task"), ("info", "background_wait_stopped"),
                        ("result", "")]
 
         def check_of(prompt):
@@ -2047,14 +2171,22 @@ finish()
             await finish_turn("check stop fake turn")
             events = turn_events("check stop fake turn")
             assert shape(events) == ended_shape, shape(events)
-            assert events[3]["data"]["text"] == (
-                "Claude Code no longer needs its background task; ending it: "
-                "fake background command")
-            assert events[4]["data"]["status"] == "stopped"
+            assert events[3]["data"]["status"] == "stopped"
+            assert events[3]["data"]["by_puppy"] is True
+            assert events[3]["data"]["text"] == "Stopped by Puppy: fake background command"
+            assert events[4]["data"]["text"] == (
+                "Claude Code no longer needed its background task, so Puppy stopped "
+                "it: fake background command")
+            assert events[4]["data"]["summary"] == \
+                "Claude Code no longer needed it, so Puppy stopped it"
+            assert events[4]["data"]["reason"] == "not needed"
+            assert events[4]["data"]["wait_seq"] == events[2]["seq"]
             assert events[5]["data"]["ok"] is True
             assert hub.last_completion_status == "ok"
+            assert not any(event["kind"] == "error" for event in events)
             flags, checks = check_of("check stop fake turn")
             assert flags["eof"] is True and len(checks) == 1
+            assert flags["stops"] == ["btask1"] and "lingered" not in flags, flags
             assert checks[0]["id"].startswith("puppy-sq:bgcheck-")
             assert checks[0]["history"] is False
             assert "ended your turn a moment ago" in checks[0]["question"]
@@ -2160,9 +2292,10 @@ finish()
                 await finish_turn(prompt)
                 events = turn_events(prompt)
                 assert shape(events) == ended_shape, (mode, shape(events))
-                assert events[3]["data"]["text"] == (
-                    "Stopped waiting for background tasks after 2 seconds; "
-                    "the engine is ending them"), mode
+                assert events[4]["data"]["text"] == (
+                    "Stopped waiting for background tasks after 2 seconds (the "
+                    "background task limit); Puppy stopped it: fake background "
+                    "command"), mode
                 assert events[5]["data"]["ok"] is True
                 assert hub.last_completion_status == "ok"
                 assert len(check_of(prompt)[1]) == 1, mode
@@ -2194,8 +2327,8 @@ finish()
             events = turn_events("check deferred fake turn")
             assert shape(events) == [
                 ("user", ""), ("assistant", ""), waiting_row, ("side_question", ""),
-                ("side_question_result", ""), ("info", "background_wait_stopped"),
-                ("info", "task"), ("result", "")], shape(events)
+                ("side_question_result", ""), ("info", "task"),
+                ("info", "background_wait_stopped"), ("result", "")], shape(events)
             assert events[4]["data"]["text"] == "the user's own answer"
             flags, checks = check_of("check deferred fake turn")
             assert len(checks) == 1 and checks[0]["user_pending"] is False

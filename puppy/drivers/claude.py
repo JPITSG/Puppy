@@ -578,11 +578,12 @@ def _task_row(item) -> dict:
             "description": str(item.get("description") or "")[:200]}
 
 
-def _task_notice(ev, by_user=False) -> str:
+def _task_notice(ev, by_user=False, by_puppy=False) -> str:
     status = str(ev.get("status") or "")
     summary = str(ev.get("summary") or "").strip()
-    if by_user:
-        return "Stopped by user: {}".format(
+    if by_user or by_puppy:
+        return "Stopped by {}: {}".format(
+            "user" if by_user else "Puppy",
             summary or ev.get("task_id") or "unknown task")
     if status == "completed" and summary:
         return summary
@@ -1202,12 +1203,18 @@ class ClaudeDriver(Driver):
         # fork, so it is never offered one.
         return bool(ctx.get("control_ready")) and not ctx.get("tool")
 
-    def stop_task_payload(self, session, ctx, task_id, request_id):
+    def stop_task_payload(self, session, ctx, task_id, request_id, by_user=True):
         # One task of the live set, by the CLI's own id. The id is kept so its
-        # ending reads as the person's stop rather than the engine's.
+        # ending reads as the person's stop (or Puppy's, ending a wait)
+        # rather than the engine's.
         if not self.stop_task_ready(session, ctx):
             return None
-        ctx.setdefault("user_stops", set()).add(str(task_id))
+        task_id = str(task_id)
+        if by_user:
+            ctx.setdefault("user_stops", set()).add(task_id)
+            (ctx.get("puppy_stops") or set()).discard(task_id)
+        elif task_id not in (ctx.get("user_stops") or ()):
+            ctx.setdefault("puppy_stops", set()).add(task_id)
         return {"type": "control_request",
                 "request_id": _ID_STOP_PREFIX + request_id,
                 "request": {"subtype": "stop_task", "task_id": str(task_id)}}
@@ -1344,15 +1351,21 @@ class ClaudeDriver(Driver):
                 if ev.get("skip_transcript") or ev.get("ambient"):
                     return acts
                 task_id = str(ev.get("task_id") or "")
-                # a task the person stopped from the console says so
-                by_user = task_id in (ctx.get("user_stops") or ()) and \
-                    ev.get("status") in _TASK_ENDED and ev.get("status") != "completed"
+                # a task the person stopped from the console says so, and
+                # one Puppy stopped as it ended the wait on it
+                stopped = ev.get("status") in _TASK_ENDED and \
+                    ev.get("status") != "completed"
+                by_user = stopped and task_id in (ctx.get("user_stops") or ())
+                by_puppy = stopped and not by_user and \
+                    task_id in (ctx.get("puppy_stops") or ())
                 data = {
                     "subtype": "task", "status": str(ev.get("status") or ""),
                     "task_id": task_id,
-                    "text": _task_notice(ev, by_user)}
+                    "text": _task_notice(ev, by_user, by_puppy)}
                 if by_user:
                     data["by_user"] = True
+                elif by_puppy:
+                    data["by_puppy"] = True
                 # Native provenance, when supplied: never guess a tool from
                 # its command or task description. Some notices have no tool.
                 if ev.get("tool_use_id"):

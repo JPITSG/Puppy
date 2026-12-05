@@ -28,6 +28,7 @@ vm.runInContext([
   between("function displayValue(", "function toolIconNode("),
   between("function toolStateInto(", "/* A side question"),
   between("/* Task endings stay visible", "const ATTACHMENT_PREVIEW_TYPES"),
+  between("function hostDuration(", "/* Compact enough for a sidebar row"),
   "class View {",
   between("  findEventNode(seq)", "  /* Dividers mark"),
   between("  buildEventNode(ev)", "  /* live streaming bubble */"),
@@ -42,6 +43,8 @@ function view() {
   const v = new context.View();
   v.toolCards = {};
   v.backgroundTaskUpdates = new Map();
+  v.waitCards = new Map();
+  v.waitEnds = new Map();
   v.orphanResults = new Map();
   v.inner = document.createElement("div");
   document.body.appendChild(v.inner);
@@ -221,6 +224,101 @@ const part = (row, name) => row.querySelector(".task-update-" + name);
   history.renderEvent(tool("one"), false);
   assert.equal(moved.parentNode, history.toolCards.one);
   assert.ok(moved.classList.contains("open"), "the reader's choice survives the move");
+}
+{
+  // One wait on background work is one card: its end folds into the wait's
+  // own row, says how long it waited and how it ended - in the warn tone only
+  // where that is news - and a search lands on the end inside it.
+  const wait = (seq, text = "Waiting for 1 background task: tail the log") =>
+    ({seq, kind: "info", data: {subtype: "background_wait", text, tasks: []}});
+  const ended = (seq, waitSeq, reason, summary, subtype = "background_wait_stopped") =>
+    ({seq, kind: "info", data: {subtype, reason, text: `the whole sentence (${reason})`,
+      ...(waitSeq ? {wait_seq: waitSeq, summary, waited: 754} : {})}});
+  const label = node => node.querySelector(".task-update-label");
+  const lines = node => Array.from(node.querySelectorAll(".task-update-text"))
+    .map(line => line.textContent);
+  const tone = node => ["ok", "warn", "bad", "busy"].filter(t => label(node).classList.contains(t));
+  for (const [reason, subtype, summary, tones] of [
+    ["not needed", "background_wait_stopped", "Claude Code no longer needed it, so Puppy stopped it", []],
+    ["stopped by user", "background_wait_stopped", "It was stopped by user", []],
+    [undefined, "interrupted", "Stopped by user", []],
+    ["limit", "background_wait_stopped", "Puppy stopped it at the background task limit (24 hours)", ["warn"]],
+    ["engine did not continue", "background_wait_stopped", "It finished, but Claude Code did not continue", ["warn"]],
+  ]) {
+    const v = view();
+    v.renderEvent(wait(4), true);
+    const card = v.inner.children[0];
+    assert.equal(label(card).textContent, "Waiting for background tasks");
+    assert.deepEqual(tone(card), ["busy"]);
+    v.renderEvent(ended(6, 4, reason, summary, subtype), true);
+    assert.equal(v.inner.children.length, 1, `${reason}: the end folds into the wait`);
+    assert.equal(label(card).textContent, "Background wait ended");
+    assert.deepEqual(tone(card), tones, reason);
+    assert.ok(card.classList.contains("ended"));
+    assert.deepEqual(lines(card), ["Waited 12m 34s for 1 background task: tail the log", summary]);
+    const landing = v.findEventNode(6);
+    assert.equal(landing.parentNode, card, "a search lands on the end inside the card");
+    assert.equal(landing.textContent, summary);
+    assert.equal(v.findEventNode(4), card);
+  }
+
+  // A wait the model woke from has no end: it stays as it was.
+  const woke = view();
+  woke.renderEvent(wait(4), true);
+  woke.renderEvent(notice("completed", undefined, 5), true);
+  assert.equal(label(woke.inner.querySelector(".background-wait-update")).textContent,
+    "Waiting for background tasks");
+
+  // An end whose wait is not on the page stands alone in the same words, until
+  // paging back brings the wait in, which takes it into its card.
+  const paged = view();
+  paged.renderEvent(ended(6, 4, "limit", "Puppy stopped it at the background task limit (24 hours)"), false);
+  const alone = paged.inner.children[0];
+  assert.equal(label(alone).textContent, "Background wait ended");
+  assert.deepEqual(tone(alone), ["warn"]);
+  assert.deepEqual(lines(alone), ["the whole sentence (limit)"]);
+  const card = paged.buildEventNode(wait(4, "Waiting for 2 background tasks: a, b"));
+  assert.equal(alone.parentNode, null, "the lone end leaves the page");
+  assert.deepEqual(lines(card), ["Waited 12m 34s for 2 background tasks: a, b",
+    "Puppy stopped it at the background task limit (24 hours)"]);
+  assert.equal(paged.waitEnds.size, 0);
+
+  // A turn timeout stands on its own; rows from before the fold read as ever.
+  for (const [data, text, tones] of [
+    [{subtype: "background_wait_stopped", reason: "timeout", text: "Stopped the turn after 60s (turn timeout)"},
+      "Turn timed out", ["warn"]],
+    [{subtype: "background_wait_stopped", text: "Stopped waiting for background tasks after 24 hours; the engine is ending them"},
+      "Background wait stopped", ["warn"]],
+    [{subtype: "interrupted", text: "Stopped waiting for background tasks; the engine ended them"},
+      "Interrupted", ["warn"]],
+  ]) {
+    const v = view();
+    v.renderEvent(wait(4), true);
+    v.renderEvent({seq: 6, kind: "info", data}, true);
+    assert.equal(v.inner.children.length, 2, text);
+    const row = v.inner.children[1];
+    assert.equal(label(row).textContent, text);
+    assert.deepEqual(tone(row), tones, text);
+    assert.equal(label(v.inner.children[0]).textContent, "Waiting for background tasks");
+  }
+
+  // A task Puppy stopped as it ended the wait joins its call's card, and
+  // never stands alone beside the wait that names it.
+  const puppy = (seq, id) => ({seq, kind: "info", data: {
+    subtype: "task", task_id: "task-example", status: "stopped", by_puppy: true,
+    ...(id ? {tool_use_id: id} : {}), text: "Stopped by Puppy: tail the log"}});
+  const stopped = view();
+  [tool("one"), result("one"), wait(3), puppy(4, "one"), puppy(5)]
+    .forEach(ev => stopped.renderEvent(ev, true));
+  assert.equal(stopped.inner.children.length, 2, "the call's card and the wait's");
+  assert.equal(stopped.toolCards.one.querySelector(".background-task .task-update-text").textContent,
+    "Stopped by Puppy: tail the log");
+  const later = view();
+  later.renderEvent(puppy(4, "one"), false);
+  assert.equal(later.inner.children.length, 0);
+  later.renderEvent(tool("one", 1), false);
+  assert.ok(later.toolCards.one.querySelector(".background-task"), "paging back brings it in");
+  console.log("PASS: a wait's end folds into the wait's card (how long it waited, how it ended, warn only for the limit or a silent engine, a search landing on the end), stands alone until paging back brings the wait, a turn timeout and older rows read as ever, and a task Puppy stopped joins its call instead of standing alone");
 }
 (async () => {
   // A search lands on the words inside, so landing shows them - and a landing

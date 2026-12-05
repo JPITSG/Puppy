@@ -370,19 +370,32 @@ Claude's `run_in_background` commands, Monitor waits and backgrounded agents
 are tasks of the CLI process itself. When the model answers while such tasks
 are still running, the node keeps that process alive instead of ending the
 turn: the CLI wakes the model on its own when a task ends and the answer
-continues within the same turn, whereas closing its stdin would kill the
-tasks. The session stays `running` for the whole wait (bounded by
-`sessions.turn_timeout`). A persisted `info` event with subtype
-`background_wait` (`tasks: [{id, type, description}]`) marks the pause, an
-`info` event with subtype `task` (`status`, `task_id`) records each task that
-ends. When the CLI supplies its originating `tool_use_id`, that provenance is
-retained on the task event so consoles can attach the update to its tool card;
-no association is inferred when the native ID is absent.
-`background_wait_stopped` records a wait the node ended itself. One
-`result` closes the turn, with `usage` and `num_turns` summed over every
-wake-up and an additive `wakeups` count. Stopping the turn during the wait
-closes the engine's stdin so it ends its tasks gracefully; the answer given
-so far becomes the result and the completion status is `interrupted`.
+continues within the same turn. The session stays `running` for the whole
+wait (bounded by the background task limit, never the turn timeout). A
+persisted `info` event with subtype `background_wait`
+(`tasks: [{id, type, description}]`) marks the pause, an `info` event with
+subtype `task` (`status`, `task_id`) records each task that ends. When the CLI
+supplies its originating `tool_use_id`, that provenance is retained on the
+task event so consoles can attach the update to its tool card; no association
+is inferred when the native ID is absent.
+`background_wait_stopped` (`reason`: `limit`, `not needed`, `timeout`,
+`engine did not continue` or `stopped by user`) records a wait the node ended
+itself; except for `timeout` it adds `wait_seq` (the `background_wait` row it
+ends), a short `summary` and `waited` seconds, which consoles use to fold the
+two rows into one card. One `result` closes the turn, with `usage` and
+`num_turns` summed over every wake-up and an additive `wakeups` count.
+
+Ending a wait ends its tasks through the CLI's own `stop_task` request per
+task, then closes stdin: since claude 2.1.288 (probed on 2.1.337) stdin EOF no
+longer ends live background tasks, and a SIGKILL of the engine's process group
+never reaches the commands it runs in sessions of their own. The `task` rows
+of tasks the node stopped carry `by_puppy: true` ("Stopped by Puppy: …"); an
+engine still running 10 s after the wait ended, or owning a task after any
+final result, is sent SIGINT (which ends its tasks) and SIGKILL 5 s later.
+Stopping the turn during the wait stops the tasks the same way, as the
+person's (`by_user`); the answer given so far becomes the result, an
+`interrupted` row of the same folding shape records it and the completion
+status is `interrupted`.
 
 Session sockets receive an additive `background_tasks` message
 (`{tasks, waiting, text}`) whenever the live set changes or a wait starts or
