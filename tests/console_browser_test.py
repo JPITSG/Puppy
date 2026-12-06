@@ -4394,6 +4394,104 @@ async def side_question_wrap_checks(instance, capture=False):
     print("PASS: long identifiers wrap inside side-question questions and answers without horizontal overflow on desktop and phones in both themes", flush=True)
 
 
+async def side_question_state_checks(instance, capture=False):
+    """A waiting side question's state word ends with the turn status's own
+    animated dots (asking, answering, retrying), which really animate, keep
+    the word's width and stop with reduced motion; the answer's word is
+    plain."""
+    make = r"""(() => {
+        if (window.asideStateCard) asideStateCard.remove();
+        window.asideStateCard=asideCardNode({question:'just curious, could I get a status report?',request_id:'aside-dots'});
+        demoView.asideCards['aside-dots']=asideStateCard;
+        demoView.inner.appendChild(asideStateCard);
+        asideStateCard.scrollIntoView({block:'end'});
+        return true;
+    })()"""
+    read = r"""(() => {
+        const state=asideStateCard.querySelector('.aside-state');
+        const head=asideStateCard.querySelector('.aside-head').getBoundingClientRect();
+        const box=state.getBoundingClientRect();
+        const after=getComputedStyle(state,'::after');
+        return {text:state.textContent, label:state.getAttribute('aria-label'),
+            live:state.classList.contains('prompt-status-label'),
+            content:after.content, animation:after.animationName, clip:after.clipPath,
+            width:box.width, right:box.right, headRight:head.right,
+            oneLine:box.height<=parseFloat(getComputedStyle(state).lineHeight)+1};
+    })()"""
+    try:
+        for width, height, name in [(1440, 900, "desktop"), (390, 844, "phone")]:
+            await instance.call("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": height, "deviceScaleFactor": 1,
+                "mobile": width < 900}, session=instance.page_session)
+            await asyncio.sleep(.35)
+            for theme in ("dark", "light"):
+                await evaluate(instance, "applyTheme(%s); true" % json.dumps(theme))
+                await evaluate(instance, make)
+                asking = await evaluate(instance, read)
+                assert asking["live"] and asking["text"] == "asking" and asking["label"] == "asking…", asking
+                assert asking["content"] == '"..."' and asking["animation"] == "prompt-status-dots", asking
+                assert asking["right"] <= asking["headRight"] + .5 and asking["oneLine"], asking
+                # the dots step through one, two and three while the word holds its width
+                clips, widths = set(), set()
+                for _ in range(9):
+                    sample = await evaluate(instance, read)
+                    clips.add(sample["clip"])
+                    widths.add(round(sample["width"], 2))
+                    await asyncio.sleep(.15)
+                assert len(clips) >= 2 and len(widths) == 1, (clips, widths)
+                await evaluate(instance, "demoView.noteAskProgress({request_id:'aside-dots',status:'started'}); true")
+                answering = await evaluate(instance, read)
+                assert answering["live"] and answering["text"] == "answering", answering
+                assert answering["label"] == "answering…" and answering["animation"] == "prompt-status-dots", answering
+                assert answering["right"] <= answering["headRight"] + .5 and answering["oneLine"], answering
+                if capture:
+                    shot = await instance.call("Page.captureScreenshot", {"format": "png"},
+                                               session=instance.page_session)
+                    (BASE / "data" / ("side-question-dots-" + name + "-" + theme + ".png")).write_bytes(
+                        base64.b64decode(shot["data"]))
+                await evaluate(instance, "demoView.noteAskProgress({request_id:'aside-dots',status:'api_retry',attempt:2,max_retries:10}); true")
+                retrying = await evaluate(instance, read)
+                assert retrying["text"] == "retrying 2/10" and retrying["label"] == "retrying 2/10…", retrying
+                assert retrying["animation"] == "prompt-status-dots", retrying
+                await evaluate(instance, "demoView.noteAskProgress({request_id:'aside-dots',status:'started'}); true")
+        await instance.call("Emulation.setEmulatedMedia", {"features": [
+            {"name": "prefers-reduced-motion", "value": "reduce"}]}, session=instance.page_session)
+        still = await evaluate(instance, read)
+        assert still["animation"] == "none" and still["content"] == '"..."', still
+        await instance.call("Emulation.setEmulatedMedia", {"features": []}, session=instance.page_session)
+        await evaluate(instance, "fillAsideAnswer(asideStateCard,{ok:true,text:'All good.'}); "
+                       "delete demoView.asideCards['aside-dots']; true")
+        answered = await evaluate(instance, read)
+        assert not answered["live"] and answered["text"] == "answered" and answered["label"] is None, answered
+        assert answered["content"] in ("none", "normal") and answered["animation"] == "none", answered
+        # a late progress frame for an answered question changes nothing
+        await evaluate(instance, "demoView.noteAskProgress({request_id:'aside-dots',status:'started'}); true")
+        assert (await evaluate(instance, read))["text"] == "answered"
+        for result, word in [({"ok": False, "cancelled": True}, "cancelled"),
+                             ({"ok": False, "error": "No answer"}, "unanswered"),
+                             ({"ok": True, "synthetic": True, "text": "API error"}, "no answer")]:
+            settled = await evaluate(instance, r"""(() => {
+                const card=asideCardNode({question:'q'}); demoView.inner.appendChild(card);
+                fillAsideAnswer(card,%s);
+                const state=card.querySelector('.aside-state');
+                const out={text:state.textContent, live:state.classList.contains('prompt-status-label'),
+                    animation:getComputedStyle(state,'::after').animationName};
+                card.remove(); return out;
+            })()""" % json.dumps(result))
+            assert settled == {"text": word, "live": False, "animation": "none"}, (word, settled)
+    finally:
+        await instance.call("Emulation.setEmulatedMedia", {"features": []}, session=instance.page_session)
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+            session=instance.page_session)
+        await evaluate(instance, "window.asideStateCard && asideStateCard.remove(); delete window.asideStateCard; "
+                       "delete demoView.asideCards['aside-dots']; applyTheme('dark'); true")
+    print("PASS: a waiting side question's asking, answering and retrying words end with the status line's own "
+          "animated dots, stepping while the word keeps its width inside the card's head, still under reduced "
+          "motion, and every answered, unanswered, cancelled or placeholder word is plain, on desktop and phone "
+          "in both themes", flush=True)
+
+
 async def status_color_checks(instance, capture=False):
     await evaluate(instance, "window.statusTestLinks=state.workspaceLinks; true")
     try:
@@ -8539,6 +8637,7 @@ async def checks(a, b, hub, capture=False):
     await new_session_choices_checks(a, capture)
     await reply_image_checks(a, capture)
     await side_question_wrap_checks(a, capture)
+    await side_question_state_checks(a, capture)
     await question_scroll_checks(a, capture)
     await status_color_checks(a, capture)
     await identity_pill_checks(a, capture)
@@ -12232,6 +12331,10 @@ async def main(args):
             if args.question_scroll_only:
                 await question_scroll_checks(instances[0], args.screenshots)
                 return
+            if args.side_question_only:
+                await side_question_wrap_checks(instances[0], args.screenshots)
+                await side_question_state_checks(instances[0], args.screenshots)
+                return
             if args.prompt_gutter_only:
                 await prompt_gutter_checks(instances[0])
                 return
@@ -12345,6 +12448,7 @@ if __name__ == "__main__":
     parser.add_argument("--task-tab-spacing-only", action="store_true")
     parser.add_argument("--token-usage-only", action="store_true")
     parser.add_argument("--question-scroll-only", action="store_true")
+    parser.add_argument("--side-question-only", action="store_true")
     parser.add_argument("--image-viewer-only", action="store_true")
     parser.add_argument("--image-original-only", action="store_true")
     parser.add_argument("--shared-files-only", action="store_true")

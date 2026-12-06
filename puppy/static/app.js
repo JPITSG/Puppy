@@ -18187,10 +18187,19 @@ function asideCardNode(d) {
   head.appendChild(askActionIcon(11));
   head.appendChild(el("span", "aside-title",
     Number(d.index) > 0 ? "Side question · follow-up" : "Side question"));
-  head.appendChild(el("span", "aside-state", "asking…"));
+  /* Waiting, the state is a live status like the turn's own: the shared
+     animated dots, settled into a plain word once the answer is in. */
+  head.appendChild(promptStatusLabel("asking…", "aside-state"));
   n.appendChild(head);
   n.appendChild(el("div", "aside-q", d.question || ""));
   return n;
+}
+
+function settleAsideState(state, text) {
+  if (!state) return;
+  state.classList.remove("prompt-status-label");
+  state.removeAttribute("aria-label");
+  state.textContent = text;
 }
 
 function fillAsideAnswer(card, d) {
@@ -18202,7 +18211,7 @@ function fillAsideAnswer(card, d) {
        reached for a tool it was not given. Shown, but marked: it is not an
        answer, and the node never threads it into a follow-up. */
     card.classList.toggle("synthetic", !!d.synthetic);
-    if (state) state.textContent = d.synthetic ? "no answer" : "answered";
+    settleAsideState(state, d.synthetic ? "no answer" : "answered");
     const box = el("div", "md");
     box.innerHTML = md(d.text || "");
     decorateMarkdownLinks(box);
@@ -18216,7 +18225,7 @@ function fillAsideAnswer(card, d) {
     if (d.text) body.appendChild(asideAnswerCopyButton(d.text));
   } else {
     card.classList.add(d.cancelled ? "warn" : "bad");
-    if (state) state.textContent = d.cancelled ? "cancelled" : "unanswered";
+    settleAsideState(state, d.cancelled ? "cancelled" : "unanswered");
     body.appendChild(el("div", d.cancelled ? "aside-note" : "aside-err",
       d.error || "The question was not answered"));
   }
@@ -24934,10 +24943,10 @@ class SessionView {
     if (d.status === "api_retry") {
       const attempt = Number(d.attempt) || 0;
       const max = Number(d.max_retries) || 0;
-      state.textContent = attempt && max ?
-        `retrying ${attempt}/${max}…` : "retrying…";
+      updatePromptStatusLabel(state, attempt && max ?
+        `retrying ${attempt}/${max}…` : "retrying…");
     } else if (d.status === "started") {
-      state.textContent = "answering…";
+      updatePromptStatusLabel(state, "answering…");
     }
   }
 
