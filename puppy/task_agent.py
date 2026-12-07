@@ -770,11 +770,15 @@ async def _new_task(main_id, caller, turn_id, params):
         key = "agent-" + hashlib.sha256("\0".join((turn_id, name, prompt)).encode()).hexdigest()[:32]
     # unnamed, it asks for a generated title, which the node settles quietly
     # when titles are off
+    # Beside another turn working in the project, a dirty work tree does not
+    # refuse the agent: the task starts from Main's last commit and the
+    # answer says what it does not hold.
     args = dict(choices, prompt=prompt, name=name, request_id=key, engine=engine,
-                auto_apply=auto, auto_title=not name.strip())
+                auto_apply=auto, auto_title=not name.strip(), leave_uncommitted=True)
+    started = {}
     try:
         payload = await session_tasks.durable_workspace_operation(
-            session_tasks.create(main_id, args, caller=caller), main_id,
+            session_tasks.create(main_id, args, caller=caller, started=started), main_id,
             report=(main_id, "creating a task", 0))
     except (session_tasks.TaskError, OSError) as exc:
         raise TaskAgentError(str(exc))
@@ -782,6 +786,14 @@ async def _new_task(main_id, caller, turn_id, params):
     text = "Created task {}; it is starting with {}.".format(
         _label(sid, db.get_session(sid)), " ".join(part for part in (
             driver.key, choices.get("model") or "", choices.get("effort") or "") if part))
+    if started:
+        count = started["left_out"]
+        text += (" Another turn was working in this project, so the task's copy starts from "
+                 "Main's last commit {} ({}), without the {} uncommitted change{}{} in Main's "
+                 "work tree: the task cannot see them, and its changes are applied beside "
+                 "them.").format(started["commit"], json.dumps(started["subject"], ensure_ascii=False),
+                                 count, "" if count == 1 else "s",
+                                 " (" + started["kinds"] + ")" if started["kinds"] else "")
     if auto:
         text += (" It applies to Main when done: once it finishes and Main is idle, Puppy "
                  "applies it, then folds it into Main and closes it.")

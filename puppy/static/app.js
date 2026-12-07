@@ -6475,6 +6475,11 @@ function nodeHasCapability(bid, capability) {
 function backendSupportsTaskAutoApply(bid) {
   return nodeHasCapability(bid, "session-task-auto-apply");
 }
+/* A task that may start from Main's last commit without its uncommitted
+   changes while a turn works in the project. */
+function backendSupportsTaskFromCommit(bid) {
+  return nodeHasCapability(bid, "session-task-from-commit");
+}
 
 /* "Enable tasks" sits beside "Show status bar" in both session menus. The node
    refuses to turn Tasks off while task conversations exist, and that refusal
@@ -18377,6 +18382,8 @@ function sessionTaskUpdateNode(d) {
     ["Conflict resolution started in task", "busy"], ["Task refreshed from Main", "ok"],
     ["Task changes applied automatically", "ok"], ["Resolving conflicts with Main in task", "busy"],
     ["Task not applied automatically", "warn"],
+    /* in the task's own conversation: Main's uncommitted changes it lacks */
+    ["Started from Main's last commit", "warn"],
     /* how an operation ended after the task tool that started it had
        stopped waiting for it */
     ["Task operation finished", "ok"], ["Task operation did not finish", "bad"]];
@@ -21805,6 +21812,12 @@ async function modalNewTask(workspace) {
   const requestId = globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : `task-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   m.querySelector("#nt-cancel").onclick = close;
   composer.focus();
+  /* Beside a turn working in Main's project, a work tree with uncommitted
+     changes is refused with what it holds and the last commit. The task may
+     then start from that commit without them: asked each time, with Cancel
+     first, never a silent fallback - the refusal stays on the form when the
+     answer is no. Once chosen, the dialog's further attempts keep it. */
+  let leaveUncommitted = false;
   start.onclick = async () => {
     if (start.disabled) return;
     const blocker = composer.sendBlocker();
@@ -21815,9 +21828,11 @@ async function modalNewTask(workspace) {
     if (!prompt) { composer.focus(); return; }
     const body = { name: nameInp.value, prompt, request_id: requestId,
       ...choices(), auto_title: titleChoice.wanted(),
-      ...(autoApply ? { auto_apply: autoApply.checked } : {}) };
+      ...(autoApply ? { auto_apply: autoApply.checked } : {}),
+      ...(leaveUncommitted ? { leave_uncommitted: true } : {}) };
     preparing = true; syncBusy();
     error.classList.add("hidden");
+    let offer = null;
     try {
       submitted = true;
       const data = await api(bid, `sessions/${sid}/tasks`, { method: "POST", body, operation: "Preparing task", cancelClose: cancelCreation });
@@ -21826,9 +21841,38 @@ async function modalNewTask(workspace) {
       if (!list.some(s => s.id === data.session.id)) list.push(data.session);
       if (!m.isConnected) { renderSidebar(); return; }
       close(); workspace.openTask(data.session.id); renderSidebar();
-    } catch (err) { if (err.cancelled) return; error.textContent = err.message; error.classList.remove("hidden"); }
+    } catch (err) {
+      if (err.cancelled) return;
+      error.textContent = err.message; error.classList.remove("hidden");
+      const details = err.status === 409 && err.data && err.data.uncommitted;
+      if (details && typeof details === "object" && !leaveUncommitted &&
+          backendSupportsTaskFromCommit(bid)) offer = details;
+    }
     finally { preparing = false; if (m.isConnected) syncBusy(); }
+    if (offer && m.isConnected && await offerTaskFromCommit(offer) && m.isConnected && !start.disabled) {
+      leaveUncommitted = true;
+      start.onclick();
+    }
   };
+}
+
+/* The offer a refused task makes while Main works with uncommitted changes:
+   the node's count, kinds and branch, and the commit the task would start
+   from as the dialog's subject. Resolves whether to start from it. */
+function offerTaskFromCommit(details) {
+  const changes = Math.max(0, Number(details.changes) || 0);
+  const kinds = sessionGitKindsText(details);
+  const branch = typeof details.branch === "string" && details.branch ? ` on ${details.branch}` : "";
+  const commit = typeof details.commit === "string" ? details.commit : "";
+  const subject = typeof details.subject === "string" ? details.subject.trim() : "";
+  return modalConfirm("Start from the last commit?",
+    `Main is working and has ${changes} uncommitted change${changes === 1 ? "" : "s"}${branch}` +
+    `${kinds ? `: ${kinds}` : ""}. The task can start from the last commit without them.` +
+    "\n\nThey stay in Main untouched, but the task cannot see them, and its changes are " +
+    "applied beside them. If the task needs that work, wait until Main is idle or the changes " +
+    "are committed.",
+    { subject: [commit, subject].filter(Boolean).join(" · "), confirmLabel: "Start from last commit",
+      cancelFirst: true });
 }
 const LOOP_MAX_ITERATIONS = 100;
 function modalNewLoop(bid, sid, onStarted = null) {
@@ -34531,7 +34575,8 @@ function modalCopyHtml(text) {
    title's first word is only the fallback), and red is opt-in - `destructive`
    marks what cannot be undone, so the solid red button keeps meaning exactly
    that. Focus starts on Cancel for a destructive confirm and on the action
-   for an ordinary one, so Enter does the safe thing in both. */
+   for an ordinary one, so Enter does the safe thing in both; `cancelFirst`
+   puts it on Cancel for an ordinary choice that deserves a second thought. */
 function modalConfirm(title, text, options = {}) {
   return new Promise((resolve) => {
     const confirmLabel = typeof options.confirmLabel === "string" && options.confirmLabel.trim() ?
@@ -34554,7 +34599,7 @@ function modalConfirm(title, text, options = {}) {
     });
     m.querySelector("#mc-no").onclick = () => finish(false);
     m.querySelector("#mc-yes").onclick = () => finish(true);
-    m.querySelector(destructive ? "#mc-no" : "#mc-yes").focus();
+    m.querySelector(destructive || options.cancelFirst === true ? "#mc-no" : "#mc-yes").focus();
   });
 }
 

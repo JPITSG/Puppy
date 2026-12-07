@@ -767,10 +767,17 @@ conversation with its own engine choice, queue, approvals and Stop control,
 working in an independent Git clone of Main's project that starts from Main's
 current files, uncommitted changes included. Run several at once on different
 features. A task can start while Main or another session is working in the
-project as long as Git reports no uncommitted changes there; unpushed commits
-do not matter. It then starts from the last commit, never from files the
-running turn may be writing. With uncommitted changes, creation is refused
-until the project is idle or the changes are committed. New tasks initially
+project: it then starts from the last commit, never from files the running
+turn may be writing, and unpushed commits do not matter. With no uncommitted
+changes that commit is all of Main's files. With uncommitted changes, **Start
+task** asks first: **Start from last commit** (Cancel is focused) starts the
+task from that commit without them, naming the commit, how many changes it
+leaves out and of what kind. They stay in Main untouched; the task cannot see
+them, its changes are applied beside them (a change to the same lines is a
+conflict, never an overwrite), and both conversations note what its copy
+lacks. Cancel keeps the refusal, so the task can wait until Main is idle or
+the changes are committed. A task Main's agent creates starts from the last
+commit in that case and its answer says so. New tasks initially
 select Main's engine and use that backend's saved model, effort and
 permission defaults. Adjust these choices before starting.
 An unnamed task is named from its prompt's first line, or by a model when

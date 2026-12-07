@@ -123,6 +123,16 @@ values mean engine default. All choices are validated against that node's select
 engine and model before allocating a task copy. The first turn uses those
 choices without editing Main.
 
+Nodes advertising `session-task-from-commit` answer a creation refused because
+a turn works in Main's project while its work tree holds uncommitted changes
+with a 409 carrying `uncommitted` (`changes`, `branch`, `staged`, `unstaged`,
+`untracked`, `conflicts`, and the `commit` short hash and `subject` of the last
+commit), and accept an optional boolean `leave_uncommitted` on
+`POST /api/sessions/{sid}/tasks`: the task then starts from that commit
+without those changes, which stay in Main untouched, and both conversations
+get a `session_task` row saying what the copy lacks. An idle project is still
+copied whole, and a repository with no commit is still refused.
+
 Nodes advertising `session-task-attachments` accept attachment marker lines in a
 task `prompt` that name files staged under Main (`data/uploads/<main sid>/…`,
 as the console's prompt box writes them). Before the first turn the node copies

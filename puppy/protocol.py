@@ -333,6 +333,10 @@ BASE_CAPABILITIES = (
     "session-tasks",
     # Task creation accepts explicit engine/model/effort/permission choices.
     "session-task-config",
+    # Beside a turn working in the project, a dirty work tree's refusal names
+    # the changes and the last commit (409 ``uncommitted``), and task creation
+    # accepts ``leave_uncommitted`` to start from that commit without them.
+    "session-task-from-commit",
     # Task creation copies the files a prompt's attachment marker lines stage
     # under Main into the task's own upload storage and rewrites their paths.
     "session-task-attachments",

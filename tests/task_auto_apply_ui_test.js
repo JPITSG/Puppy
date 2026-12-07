@@ -140,6 +140,14 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resol
     conflicts: ["a.txt"] }), ["Main merged into this task", "warn", "3 files updated, 1 conflicting · a.txt"]);
   assert.deepEqual(row({ subtype: "session_task_sync", text: "Main merged into this task: 1 file updated",
     conflicts: [] }), ["Main merged into this task", "ok", "1 file updated"]);
+  /* a task started from Main's last commit says so in its own conversation,
+     and Main's row names the commit after the task */
+  assert.deepEqual(row({ subtype: "session_task", task_id: 51, text: "Started from Main's last commit: " +
+    "abc1234 Second commit · Main's 3 uncommitted changes are not in this copy" }),
+    ["Started from Main's last commit", "warn", "abc1234 Second commit · Main's 3 uncommitted changes are not in this copy"]);
+  assert.deepEqual(row({ subtype: "session_task", task_id: 51,
+    text: "Task started: Docs · from the last commit abc1234, without Main's 3 uncommitted changes" }),
+    ["Task started", "busy", "Docs · from the last commit abc1234, without Main's 3 uncommitted changes"]);
   /* how an operation ended once the tool call that started it stopped waiting */
   assert.deepEqual(row({ subtype: "session_task", text: "Task operation finished: merging Main into this task" }),
     ["Task operation finished", "ok", "merging Main into this task"]);

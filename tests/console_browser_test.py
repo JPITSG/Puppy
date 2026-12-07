@@ -35,6 +35,10 @@ from puppy import auth, backends, browser, config, db, host_metrics, notices, ru
 from puppy import web as webui
 from puppy.drivers import all_drivers, get_driver
 
+# Git's own discovery, for the lanes that work in a real scratch repository
+# while the demo's invented projects are answered from DEMO_GIT.
+REAL_GIT_INSPECT = session_git.inspect
+
 
 async def engines(*args, **kwargs):
     observed = time.time()
@@ -5936,6 +5940,175 @@ async def task_tools_checks(instance, capture=False):
     print("PASS: Apply to Main when done in real layout on a desktop and a phone in both themes: the tab's mark, "
           "its Resolving state and the sheet's line, the menu's switch turned off by a real click, the New task "
           "dialog's choice, Main's task mentions and Settings' Task guidance", flush=True)
+
+
+async def task_from_commit_checks(instance, capture=False):
+    """A task started beside a turn working in Main's project while Main
+    holds uncommitted changes, in real layout on a desktop and a phone in
+    both themes: a real press on Start task brings the node's refusal and,
+    over the New task dialog, the offer naming the changes, the branch and
+    the commit, focus on Cancel and the action a plain primary on one line;
+    Cancel leaves the refusal on the form, Escape takes the offer away
+    alone, and Start from last commit starts the task from that commit over
+    the node's own route - Main's files untouched, the copy without them and
+    the task's conversation saying so in the warn tone."""
+    project = ROOT / "from-commit-example"
+    project.mkdir()
+    session_tasks._git(project, "init", "--quiet", "--initial-branch=main")
+    (project / "example.txt").write_text("Original example\n")
+    session_tasks._git(project, "add", "-A")
+    session_tasks._git(project, "commit", "-qm", "Example baseline")
+    head = session_tasks._git(project, "log", "-1", "--format=%h").decode().strip()
+    parent = db.create_session("Commit example", "codex", str(project), "", "", "", "workspace-write")
+    peer = db.create_session("Working beside", "codex", str(project), "", "", "", "workspace-write")
+    runner.hub(peer).status = "running"
+    (project / "example.txt").write_text("Main's work in progress\n")
+    (project / "draft.txt").write_text("Draft\n")
+    runner.broadcast_sessions()
+    workspace = "state.views['s:0:%d']" % parent
+    created = []
+    offer = "[...document.querySelectorAll('.modal')].find(m=>m.querySelector('#mc-yes'))"
+    refusal = ("Main or another session is using this project and it has uncommitted changes; "
+               "try again when it is idle, or once they are committed")
+
+    def start(hub, prompt):
+        hub.status = "running"
+        hub._active_prompt_text = prompt
+        db.add_event(hub.id, "user", {"text": prompt})
+        created.append(hub.id)
+
+    def inspect(cwd, listing=False):
+        mine = os.path.commonpath([str(project), str(cwd)]) == str(project)
+        return REAL_GIT_INSPECT(cwd, listing=listing) if mine else demo_git(cwd, listing)
+
+    async def click(selector):
+        # a phone's dialog scrolls; hit testing may lag the scroll a frame
+        await until(instance, "!!(%s)" % selector)
+        await evaluate(instance, "(%s).scrollIntoView({block:'nearest'}); true" % selector)
+        await until(instance, """(() => {const n=%s; if(!n) return false; const r=n.getBoundingClientRect();
+            return r.width>0 && n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()""" % selector)
+        point = await evaluate(instance, """(() => {const r=(%s).getBoundingClientRect();
+            return {x:r.x+r.width/2, y:r.y+r.height/2};})()""" % selector)
+        for kind in ("mousePressed", "mouseReleased"):
+            await instance.call("Input.dispatchMouseEvent", dict(point, type=kind, button="left", clickCount=1),
+                                session=instance.page_session)
+
+    async def key(name, code):
+        for kind in ("keyDown", "keyUp"):
+            await instance.call("Input.dispatchKeyEvent", {"type": kind, "key": name, "code": name,
+                                "windowsVirtualKeyCode": code}, session=instance.page_session)
+
+    async def ask():
+        await click("document.querySelector('.new-task-modal #nt-start')")
+        await until(instance, "!!(%s) && !document.querySelector('.new-task-modal')?.getAttribute('aria-busy')"
+                              "?.includes('true')" % offer)
+
+    try:
+        with patch.object(runner.SessionHub, "_start_turn", start), \
+                patch.object(session_git, "inspect", inspect):
+            stack = [patch.object(driver, "refresh_model_options", new=AsyncMock()) for driver in all_drivers()]
+            for item in stack:
+                item.start()
+            try:
+                await until(instance, "!!findSessionMeta(0,%d)" % parent)
+                for width, height, mobile, scale in ((1440, 900, False, 1), (390, 844, True, 2)):
+                    await instance.call("Emulation.setDeviceMetricsOverride", {
+                        "width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile},
+                        session=instance.page_session)
+                    for theme in ("dark", "light"):
+                        where = "{} {}".format(width, theme)
+                        before = len(created)
+                        await evaluate(instance, "applyTheme(%s); closeDrawer && closeDrawer(); "
+                                       "openSessionTab(0,%d,findSessionMeta(0,%d)); modalNewTask(%s); true"
+                                       % (json.dumps(theme), parent, parent, workspace))
+                        await until(instance, "!!document.querySelector('.new-task-modal #nt-start:not([disabled])')")
+                        await evaluate(instance, "document.querySelector('#nt-prompt').focus(); true")
+                        await instance.call("Input.insertText", {"text": "Tidy the example at " + where},
+                                            session=instance.page_session)
+                        await ask()
+                        seen = await evaluate(instance, """(() => {
+                            const m = %s, frame = m.getBoundingClientRect();
+                            const yes = m.querySelector('#mc-yes'), no = m.querySelector('#mc-no');
+                            const a = yes.getBoundingClientRect(), b = no.getBoundingClientRect();
+                            const dialogs = [...document.querySelectorAll('.modal')];
+                            return {title: m.querySelector('h2').textContent,
+                                    subject: m.querySelector('.modal-subject').textContent,
+                                    copy: [...m.querySelectorAll('.modal-copy:not(.modal-subject)')].map(p => p.textContent),
+                                    top: dialogs.at(-1) === m, behind: !!document.querySelector('.new-task-modal'),
+                                    focus: document.activeElement === no,
+                                    order: b.right <= a.left, primary: yes.classList.contains('btn-pri') &&
+                                        !yes.classList.contains('btn-danger'),
+                                    label: yes.textContent, oneLine: Math.abs(a.height - b.height) < .5,
+                                    inside: frame.left >= 0 && frame.right <= innerWidth && frame.top >= 0 &&
+                                        frame.bottom <= innerHeight && a.right <= frame.right && b.left >= frame.left,
+                                    overflow: m.scrollWidth > m.clientWidth + 1}; })()""" % offer)
+                        assert seen["title"] == "Start from the last commit?", (where, seen)
+                        assert seen["subject"] == head + " · Example baseline", (where, seen)
+                        assert seen["copy"][0] == ("Main is working and has 2 uncommitted changes on main: "
+                                                   "1 unstaged, 1 untracked. The task can start from the last "
+                                                   "commit without them."), (where, seen)
+                        assert seen["copy"][1].startswith("They stay in Main untouched"), (where, seen)
+                        assert seen["top"] and seen["behind"] and seen["focus"] and seen["order"], (where, seen)
+                        assert seen["primary"] and seen["label"] == "Start from last commit", (where, seen)
+                        assert seen["oneLine"] and seen["inside"] and not seen["overflow"], (where, seen)
+                        if capture:
+                            shot = await instance.call("Page.captureScreenshot", {"format": "png"},
+                                                       session=instance.page_session)
+                            (BASE / "data" / "task-from-commit-{}-{}.png".format(width, theme)).write_bytes(
+                                base64.b64decode(shot["data"]))
+                        # Cancel: the refusal stays on the form, nothing started
+                        await click(offer + ".querySelector('#mc-no')")
+                        await until(instance, "!(%s)" % offer)
+                        form = await evaluate(instance, """(() => { const e = document.querySelector('.new-task-modal .form-error');
+                            return {text: e.textContent, shown: !e.classList.contains('hidden'),
+                                    ready: !document.querySelector('#nt-start').disabled}; })()""")
+                        assert form == {"text": refusal, "shown": True, "ready": True}, (where, form)
+                        # Escape answers the offer alone, the dialog stays
+                        await ask()
+                        await key("Escape", 27)
+                        await until(instance, "!(%s)" % offer)
+                        assert await evaluate(instance, "!!document.querySelector('.new-task-modal')"), where
+                        assert len(created) == before, (where, created)
+                        # Start from last commit: the task starts from that commit
+                        await ask()
+                        await click(offer + ".querySelector('#mc-yes')")
+                        await until(instance, "!document.querySelector('.new-task-modal') && !(%s)" % offer)
+                        await until(instance, "%s.selected===%d" % (workspace, created[-1])
+                                    if len(created) > before else "false")
+                        tid = created[-1]
+                        copy = Path(db.get_session(tid)["cwd"])
+                        assert (copy / "example.txt").read_text() == "Original example\n", where
+                        assert not (copy / "draft.txt").exists(), where
+                        assert (project / "example.txt").read_text() == "Main's work in progress\n", where
+                        assert (project / "draft.txt").exists(), where
+                        await until(instance, "!!%s.activeView().root.querySelector('.session-task-update .warn')" % workspace)
+                        row = await evaluate(instance, """(() => { const n = %s.activeView().root.querySelector('.session-task-update');
+                            return {label: n.querySelector('.task-update-label').textContent,
+                                    tone: n.querySelector('.task-update-label').classList.contains('warn'),
+                                    text: n.querySelector('.task-update-text').textContent}; })()""" % workspace)
+                        assert row == {"label": "Started from Main's last commit", "tone": True,
+                                       "text": head + " Example baseline · Main's 2 uncommitted changes are "
+                                       "not in this copy"}, (where, row)
+            finally:
+                for item in stack:
+                    item.stop()
+    finally:
+        runner.hub(peer).status = "idle"
+        for sid in created + [peer, parent]:
+            session = db.get_session(sid)
+            if session and sid in created:
+                runner.hub(sid).status = "idle"
+                workspaces.remove_temporary(session)
+            runner.drop_hub(sid)
+            db.delete_session(sid)
+        runner.broadcast_sessions()
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+    print("PASS: beside a turn working in Main with uncommitted changes, a real press on Start task brings the "
+          "node's refusal and, over the New task dialog, the offer naming the changes, the branch and the "
+          "commit with Cancel focused; Cancel keeps the refusal on the form, Escape answers the offer alone, "
+          "and Start from last commit starts the task from that commit with Main untouched and the task's "
+          "conversation saying so, on a desktop and a phone in both themes", flush=True)
 
 
 async def task_refresh_checks(instance):
@@ -12322,6 +12495,9 @@ async def main(args):
             if args.task_tools_only:
                 await task_tools_checks(instances[0], args.screenshots)
                 return
+            if args.task_from_commit_only:
+                await task_from_commit_checks(instances[0], args.screenshots)
+                return
             if args.task_tab_spacing_only:
                 await task_tab_spacing_checks(instances[0], explore=True)
                 return
@@ -12396,6 +12572,7 @@ async def main(args):
             await avif_attachment_checks(instances[0])
             await composer_resize_checks(instances[0])
             await task_tools_checks(instances[0])
+            await task_from_commit_checks(instances[0])
             await task_tab_spacing_checks(instances[0])
             await checks(*instances, runner.hub(sid), args.screenshots)
             await browser_cursor_checks(instances[0])
@@ -12445,6 +12622,7 @@ if __name__ == "__main__":
     parser.add_argument("--tool-clock-only", action="store_true")
     parser.add_argument("--task-refresh-only", action="store_true")
     parser.add_argument("--task-tools-only", action="store_true")
+    parser.add_argument("--task-from-commit-only", action="store_true")
     parser.add_argument("--task-tab-spacing-only", action="store_true")
     parser.add_argument("--token-usage-only", action="store_true")
     parser.add_argument("--question-scroll-only", action="store_true")

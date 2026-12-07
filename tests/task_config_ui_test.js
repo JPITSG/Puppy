@@ -48,7 +48,10 @@ const workspace = { tab: { bid: 7, sid: 10 }, selected: 99,
   taskViews: new Map([[10, main], [99, { session: { engine: "second" } }]]),
   openTask(id) { this.opened = id; } };
 let dialog, requests = [], fail = false, hold = null, catalogHold = null;
-const fetches = [], toasts = [];
+/* `dirty` is a Main working with uncommitted changes: the node refuses as
+   it does, naming them, unless the request leaves them out */
+let dirty = null, answer = false;
+const fetches = [], toasts = [], confirms = [];
 const ENGINE_POLL_TIMEOUT = 60000;
 async function api(bid, route, options = {}) {
   requests.push({ bid, route, ...options });
@@ -56,7 +59,18 @@ async function api(bid, route, options = {}) {
   if (options.method === "DELETE") return { ok: true };
   if (hold) await hold;
   if (fail) throw new Error("Reply lost");
+  if (dirty && !(options.body && options.body.leave_uncommitted === true)) {
+    throw Object.assign(new Error("Main or another session is using this project and it has " +
+      "uncommitted changes; try again when it is idle, or once they are committed"),
+      { status: 409, data: { error: "refused", uncommitted: dirty } });
+  }
   return { session: { id: 50, ...options.body } };
+}
+/* the confirm itself is the console's own (modalConfirm); here what it is
+   asked, and the answer the test gives */
+async function modalConfirm(title, text, options = {}) {
+  confirms.push({ title, text, options, over: dialog.m.isConnected });
+  return answer;
 }
 function rememberEnginePayload(bid, data) {
   state.engCache[bid] = data.engines;
@@ -85,6 +99,7 @@ const context = vm.createContext({
   AbortController, setTimeout, clearTimeout, getComputedStyle: () => ({}),
   fetch: (url, init) => new Promise(resolve => fetches.push({ url, init, resolve })),
   refreshChoiceSelect, provSpec, renderSidebar, enginePayloadListeners, state, sessionsFor, modal, api,
+  modalConfirm,
   rememberEnginePayload, ENGINE_POLL_TIMEOUT,
   /* the generated-title choice has its own suite (titles_ui_test); here it
      is offered nowhere */
@@ -114,6 +129,8 @@ vm.runInContext([
   between("const ATTACHMENT_PREVIEW_TYPES", "/* Resolve the configuration at the queue tail"),
   between("function nodeHasCapability(", "/* \"Enable tasks\""),
   between("async function modalNewTask(", "/* The review sheet:"),
+  between("const SESSION_GIT_KINDS", "/* The branch a record names"),
+  between("function sessionGitKindsText(", "/* Why an orange mark"),
 ].join("\n"), context);
 const { Composer } = vm.runInContext("({ Composer })", context);
 /* the spelling tally is the checker's own (spellcheck_ui_test.js); here only
@@ -410,6 +427,80 @@ const deletes = from => requests.slice(from).filter(r => r.method === "DELETE").
   }
   capabilities.pop();
 
+  /* Beside a turn working in Main with uncommitted changes, the node's
+     refusal offers a start from the last commit: never on a node without the
+     choice, asked with Cancel first over the dialog, declined it stays on the
+     form, accepted the same request goes again with the choice, and any other
+     refusal asks nothing */
+  const refusal = "Main or another session is using this project and it has uncommitted changes; " +
+    "try again when it is idle, or once they are committed";
+  dirty = { changes: 3, branch: "main", staged: 1, unstaged: 1, untracked: 1, conflicts: 0,
+    commit: "abc1234", subject: "Second commit" };
+  requests = [];
+  n = await open();
+  n["#nt-prompt"].value = "Beside the turn";
+  await n["#nt-start"].onclick();
+  assert.equal(confirms.length, 0, "a node without the choice offers nothing");
+  assert.equal(n[".form-error"].textContent, refusal);
+  assert.equal("leave_uncommitted" in requests.at(-1).body, false);
+  dialog.close();
+  capabilities.push("session-task-from-commit");
+  requests = [];
+  n = await open();
+  n["#nt-prompt"].value = "Beside the turn";
+  answer = false;
+  await n["#nt-start"].onclick();
+  await settle();
+  assert.equal(requests.length, 1, "a declined offer sends nothing more");
+  assert.equal(confirms.length, 1);
+  const asked = confirms[0];
+  assert.equal(asked.title, "Start from the last commit?");
+  assert.equal(asked.over, true, "asked over the dialog");
+  assert.equal(asked.text, "Main is working and has 3 uncommitted changes on main: 1 staged, " +
+    "1 unstaged, 1 untracked. The task can start from the last commit without them.\n\nThey stay " +
+    "in Main untouched, but the task cannot see them, and its changes are applied beside them. If " +
+    "the task needs that work, wait until Main is idle or the changes are committed.");
+  assert.deepEqual({ ...asked.options }, { subject: "abc1234 · Second commit",
+    confirmLabel: "Start from last commit", cancelFirst: true });
+  assert.equal(dialog.m.isConnected, true);
+  assert.equal(n[".form-error"].textContent, refusal, "declined, the refusal stays on the form");
+  assert.equal(n[".form-error"].classList.contains("hidden"), false);
+  assert.equal(n["#nt-start"].disabled, false);
+  assert.equal(n["#nt-prompt"].readOnly, false);
+  answer = true;
+  await n["#nt-start"].onclick();
+  await settle();
+  assert.equal(confirms.length, 2, "asked again on the next press");
+  assert.equal(requests.length, 3);
+  assert.equal(requests[1].body.leave_uncommitted, undefined);
+  assert.equal(requests[2].body.leave_uncommitted, true, "accepted, the same request goes with the choice");
+  assert.equal(requests[2].body.request_id, requests[0].body.request_id, "one identity for the dialog");
+  assert.equal(requests[2].body.prompt, "Beside the turn");
+  assert.equal(dialog.m.isConnected, false, "the task started");
+  assert.equal(workspace.opened, 50);
+  // one word for one change, no kinds when the node names none
+  dirty = { changes: 1, commit: "def5678", subject: "" };
+  answer = false;
+  n = await open();
+  n["#nt-prompt"].value = "One change";
+  await n["#nt-start"].onclick();
+  await settle();
+  assert.ok(confirms.at(-1).text.startsWith("Main is working and has 1 uncommitted change. The task"),
+    confirms.at(-1).text);
+  assert.equal(confirms.at(-1).options.subject, "def5678");
+  dialog.close();
+  // a lost reply, or a refusal naming nothing, asks nothing
+  const before = confirms.length;
+  n = await open();
+  n["#nt-prompt"].value = "Lost";
+  fail = true;
+  await n["#nt-start"].onclick();
+  fail = false; dirty = null;
+  assert.equal(confirms.length, before);
+  assert.equal(n[".form-error"].textContent, "Reply lost");
+  dialog.close();
+  capabilities.pop();
+
   // a task is a copy of Main's folder: with it gone none can start, and the
   // dialog says why rather than failing on the node
   context.findSessionMeta = (bid, sid) => sid === 10 ? { id: 10, cwd_available: false } : null;
@@ -421,5 +512,5 @@ const deletes = from => requests.slice(from).filter(r => r.method === "DELETE").
   dialog.close();
   context.findSessionMeta = () => null;
 
-  console.log("PASS: task modal engine defaults, engine/model dependencies, catalog refresh and delayed initialization, provisional catalogs, custom/retired choices, local/remote nodes, retry lifecycle, its shared prompt box (Enter, attachments, discard on cancel), Apply to Main when done offered only where the node runs it, and no task started from a folder that is gone");
+  console.log("PASS: task modal engine defaults, engine/model dependencies, catalog refresh and delayed initialization, provisional catalogs, custom/retired choices, local/remote nodes, retry lifecycle, its shared prompt box (Enter, attachments, discard on cancel), Apply to Main when done offered only where the node runs it, a start from the last commit offered (Cancel first) when a working Main holds uncommitted changes, and no task started from a folder that is gone");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -209,10 +209,39 @@ untracked, the task starts from the last commit. Only this local state counts;
 whether a remote holds the commit makes no difference. Git checks that commit
 out into the clone itself, so a file the running turn is writing is never read;
 only an ignored root AGENTS.md or CLAUDE.md is copied from Main, and the
-checkout is held to the same file, size and symlink limits. Uncommitted changes
-or a repository Git could not read keep the refusal, which names the cause. An
-idle project is still copied from its working files, uncommitted changes
+checkout is held to the same file, size and symlink limits. A repository Git
+could not read, or one with no commit, keeps the refusal, which names the cause.
+An idle project is still copied from its working files, uncommitted changes
 included, and no look is taken for it.
+
+With uncommitted changes the last commit is not what Main holds, so the task
+starts from it only when asked to. The refusal (409) carries `uncommitted`:
+the look's `changes`, `branch`, `staged`, `unstaged`, `untracked` and
+`conflicts`, and the `commit` (short hash) and `subject` it would start from.
+On backends advertising `session-task-from-commit` the **New task** dialog
+turns that into an offer over itself - **Start from the last commit?**, naming
+the changes, their kinds and branch, and the commit, with Cancel focused - and
+**Start from last commit** sends the same request again with
+`leave_uncommitted: true`; Cancel leaves the refusal on the form. The task
+then starts exactly as it does from a clean project, from the commit the
+clone checked out: none of Main's uncommitted work is read, and its working
+files and index are never written. Main's `session_task` row reads `Task started: <name> · from
+the last commit <hash>, without Main's <n> uncommitted changes`, the task's
+own conversation opens with a `session_task` row `Started from Main's last
+commit: <hash> <subject> · Main's <n> uncommitted changes are not in this
+copy`, and its first-turn excerpts open with a note telling its agent what
+the copy lacks and not to recreate work it cannot find. Should Main commit
+while the copy is made, that newer commit is named and what Main still holds
+is counted again; nothing is noted when that commit took everything. An idle
+project with `leave_uncommitted` is copied whole as usual. The changes left
+out reach the task only once Main is idle - through **Refresh from Main** while
+the task has no changes of its own, or its agent's `sync_main`; an apply writes the task's changes beside them, and a change to the same lines
+is an apply conflict (with **Resolve conflicts**, a follow-up for the task)
+or a merge round under **Apply to Main when done**, never an overwrite.
+`new_task` from Main's agent always passes `leave_uncommitted` and its answer
+names the commit and the changes left out. No persisted shape changed: the
+note lives in the task record's existing `context` text and in transcript
+rows.
 
 ## Apply to Main when done
 

@@ -438,6 +438,7 @@ async def toggle_api(app, parent, child):
         assert 'session-task-conflict-resolution' in app['puppy_capabilities']
         assert 'session-task-refresh' in app['puppy_capabilities']
         assert 'session-task-fold' in app['puppy_capabilities']
+        assert 'session-task-from-commit' in app['puppy_capabilities']
         await configured_creation_api(client, parent)
         await resolution_api(client, parent)
         await remove_api(client, app, parent)
@@ -683,6 +684,151 @@ async def creation_progress():
     print("PASS: a new task's preparation says each step, git's clone in its own figures, and a failed clone its reason alone")
 
 
+async def leave_uncommitted_creation():
+    """Beside a working turn, a dirty work tree's refusal names its changes
+    and the last commit; with leave_uncommitted the task starts from that
+    commit without them. Main's work stays untouched, both conversations say
+    what the copy lacks, the task's first guidance tells its agent, a commit
+    Main makes while the copy is prepared is the one named, and the task's
+    changes apply to Main beside the changes it never saw."""
+    project = committed_project('leave-project')
+    (project / 'b.txt').write_text('committed b\n')
+    tasks._git(project, 'add', '-A')
+    tasks._git(project, 'commit', '-qm', 'Second commit')
+    branch = tasks._git(project, 'symbolic-ref', '--short', 'HEAD').decode().strip()
+    short = lambda: tasks._git(project, 'log', '-1', '--format=%h').decode().strip()
+    parent = db.create_session('Leave project', 'codex', str(project), '', '', '#e0784f', 'workspace-write')
+    hub, created = runner.hub(parent), []
+    copy_project = tasks._copy_project
+
+    async def create(key, **extra):
+        started = {}
+        row = await tasks.create(parent, dict({'prompt': 'Task ' + key, 'request_id': key}, **extra),
+                                 started=started)
+        created.append(row['id'])
+        return row['id'], Path(row['cwd']), started
+
+    def main_row(tid):
+        rows = [row for row in db.get_events(parent, limit=50)
+                if row['kind'] == 'info' and row['data'].get('task_id') == tid]
+        return rows[-1]['data']['text']
+
+    try:
+        with patch.object(runner.SessionHub, '_start_turn', start):
+            hub.status = 'running'
+            (project / 'a.txt').write_text('uncommitted a\n')
+            (project / 'staged.txt').write_text('staged\n')
+            tasks._git(project, 'add', 'staged.txt')
+            (project / 'new.txt').write_text('untracked\n')
+            first = short()
+            # the refusal names what Main holds and where the task would start
+            try:
+                await tasks.create(parent, {'prompt': 'Task dirty', 'request_id': 'dirty'})
+            except tasks.UncommittedChanges as error:
+                assert error.details == {'changes': 3, 'branch': branch, 'staged': 1, 'unstaged': 1,
+                                         'untracked': 1, 'conflicts': 0, 'commit': first,
+                                         'subject': 'Second commit'}, error.details
+                assert 'it has uncommitted changes; try again when it is idle, or once they are ' \
+                    'committed' in str(error)
+            else:
+                raise AssertionError('a dirty project beside a turn was not refused')
+            await rejected(create('bad', leave_uncommitted='yes'), 'leave_uncommitted must be true or false')
+            assert not created and not tasks._busy_roots
+            tid, copy, started = await create('leave', leave_uncommitted=True)
+            assert (copy / 'a.txt').read_text() == 'committed a\n'
+            assert (copy / 'b.txt').read_text() == 'committed b\n'
+            assert not (copy / 'staged.txt').exists() and not (copy / 'new.txt').exists()
+            assert tasks._git(copy, 'status', '--porcelain') == b''
+            # Main's work is exactly as it was
+            assert (project / 'a.txt').read_text() == 'uncommitted a\n' and (project / 'new.txt').exists()
+            assert tasks._git(project, 'diff', '--cached', '--name-only') == b'staged.txt\n'
+            assert started == {'commit': first, 'subject': 'Second commit', 'left_out': 3,
+                               'kinds': '1 staged, 1 unstaged, 1 untracked'}, started
+            # both conversations say so, the task's ahead of its prompt
+            rows = db.get_events(tid, limit=10)
+            assert [row['kind'] for row in rows] == ['info', 'user'], rows
+            assert rows[0]['data'] == {'subtype': 'session_task', 'task_id': tid, 'text':
+                "Started from Main's last commit: " + first + " Second commit · Main's 3 uncommitted "
+                "changes are not in this copy"}, rows[0]['data']
+            assert main_row(tid).endswith(' · from the last commit ' + first +
+                                          ", without Main's 3 uncommitted changes"), main_row(tid)
+            note = ("This copy starts from Main's last commit " + first + ' ("Second commit"), not from '
+                    "Main's working files: a turn was working in Main, whose work tree held 3 "
+                    "uncommitted changes (1 staged, 1 unstaged, 1 untracked) that are not in this copy.")
+            assert tasks.record(tid)['context'].startswith(note), tasks.record(tid)['context']
+            assert note in tasks.guidance(tid, first_turn=True) and note not in tasks.guidance(tid)
+            # the context keeps within its bound however long Main's history
+            db.add_event(parent, 'assistant', {'text': 'x' * 30000})
+            long_id, _, _ = await create('long', leave_uncommitted=True)
+            context = tasks.record(long_id)['context']
+            assert context.startswith(note) and len(context) <= 24000 and context.endswith('x' * 100)
+            # Main committing while the copy is made: that commit is named,
+            # and what Main still holds is counted again
+            def committing(root, path, committed=False):
+                tasks._git(project, 'commit', '-qm', 'Committed meanwhile')
+                return copy_project(root, path, committed)
+            with patch.object(tasks, '_copy_project', committing):
+                meanwhile, copy, started = await create('meanwhile', leave_uncommitted=True)
+            assert started == {'commit': short(), 'subject': 'Committed meanwhile', 'left_out': 2,
+                               'kinds': '1 unstaged, 1 untracked'}, started
+            assert short() != first and (copy / 'staged.txt').read_text() == 'staged\n'
+            # ... and nothing is named when that commit took everything
+            (project / 'a.txt').write_text('committed a\n')
+            (project / 'new.txt').unlink()
+            (project / 'third.txt').write_text('third\n')
+            tasks._git(project, 'add', 'third.txt')
+            with patch.object(tasks, '_copy_project', committing):
+                whole, copy, started = await create('whole', leave_uncommitted=True)
+            assert started == {} and (copy / 'third.txt').exists()
+            assert [row['kind'] for row in db.get_events(whole, limit=10)] == ['user']
+            assert main_row(whole) == 'Task started: Task whole'
+            # an idle project is copied as it stands, the choice notwithstanding
+            hub.status = 'idle'
+            (project / 'a.txt').write_text('uncommitted again\n')
+            idle, copy, started = await create('idle', leave_uncommitted=True)
+            assert started == {} and (copy / 'a.txt').read_text() == 'uncommitted again\n'
+            assert [row['kind'] for row in db.get_events(idle, limit=10)] == ['user']
+            # the task's changes apply beside the work it never saw; a change
+            # to the same lines is a conflict, never an overwrite
+            finish(tid)
+            (Path(db.get_session(tid)['cwd']) / 'b.txt').write_text('task b\n')
+            review = await tasks.review(parent, tid)
+            await tasks.review(parent, tid, review['token'])
+            assert (project / 'b.txt').read_text() == 'task b\n'
+            assert (project / 'a.txt').read_text() == 'uncommitted again\n'
+            finish(long_id)
+            (Path(db.get_session(long_id)['cwd']) / 'a.txt').write_text('task a\n')
+            review = await tasks.review(parent, long_id)
+            await rejected(tasks.review(parent, long_id, review['token']), 'a.txt')
+            assert (project / 'a.txt').read_text() == 'uncommitted again\n'
+            # no commit at all is nothing to start from
+            hub.status = 'running'
+            unborn = ROOT / 'leave-unborn'
+            unborn.mkdir()
+            tasks._git(unborn, 'init', '--quiet')
+            (unborn / 'a.txt').write_text('never committed\n')
+            lonely = db.create_session('Unborn', 'codex', str(unborn), '', '', '#e0784f', 'workspace-write')
+            runner.hub(lonely).status = 'running'
+            try:
+                await rejected(tasks.create(lonely, {'prompt': 'Unborn', 'request_id': 'unborn',
+                                                     'leave_uncommitted': True}),
+                               'it has uncommitted changes but no commit to start from')
+            finally:
+                runner.hub(lonely).status = 'idle'
+                runner.drop_hub(lonely)
+                db.delete_session(lonely)
+            assert not tasks._busy_roots
+    finally:
+        hub.status, hub.queue = 'idle', []
+        drop_tasks(created)
+        runner.drop_hub(parent)
+        db.delete_session(parent)
+    print('PASS: beside a working turn a dirty project\'s refusal names its changes and last commit, and a '
+          'task may start from that commit without them: Main untouched, both conversations and the '
+          'task\'s first guidance told, a racing commit named and counted again, an idle project still '
+          'copied whole, the task\'s changes applied beside the work it never saw, no commit refused')
+
+
 async def busy_main_creation():
     """A turn working in the project, or waiting in its queue, no longer
     blocks a new task while git says the work tree has no uncommitted
@@ -836,12 +982,31 @@ async def busy_creation_api(client, app):
             response = await client.post(route, json={'prompt': 'Beside a dirty turn', 'request_id': 'busy-dirty'})
             data = await response.json()
             assert response.status == 409 and 'it has uncommitted changes;' in data['error'], data
+            # the refusal names the changes and the commit the console may offer
+            head = tasks._git(project, 'log', '-1', '--format=%h').decode().strip()
+            details = data['uncommitted']
+            assert details['changes'] == 1 and details['unstaged'] == 1 and details['commit'] == head
+            assert details['subject'] == 'Initial', data
+            for value in ('true', 1, None, []):
+                response = await client.post(route, json={'prompt': 'Beside a dirty turn', 'request_id':
+                                                          'busy-dirty', 'leave_uncommitted': value})
+                data = await response.json()
+                assert response.status == 409 and 'leave_uncommitted must be true or false' in data['error']
+                assert 'uncommitted' not in data
+            response = await client.post(route, json={'prompt': 'Beside a dirty turn', 'request_id': 'busy-dirty',
+                                                      'leave_uncommitted': True})
+            data = await response.json()
+            assert response.status == 200, data
+            created.append(data['session']['id'])
+            assert (Path(data['session']['cwd']) / 'a.txt').read_text() == 'committed a\n'
+            assert (project / 'a.txt').read_text() == 'uncommitted\n'
     finally:
         runner.hub(parent).status = 'idle'
         drop_tasks(created)
         runner.drop_hub(parent)
         db.delete_session(parent)
-    print('PASS: ' + app['puppy_role'] + ' route starts a task beside a running Main from a clean project')
+    print('PASS: ' + app['puppy_role'] + ' route starts a task beside a running Main from a clean project, '
+          'and from a dirty one\'s last commit once asked')
 
 
 async def configured_creation_api(client, parent):
@@ -1290,6 +1455,7 @@ async def main():
     await conflict_resolution()
     await creation_progress()
     await busy_main_creation()
+    await leave_uncommitted_creation()
     # Match developing Puppy through itself: its private data/workspaces and
     # independent task repositories are physically inside Main's project.
     project = ROOT / 'project'

@@ -537,6 +537,24 @@ async def bridge_main():
         assert "Created task #" in text and "applies to main when done" in text.lower()
         again = await call("new_task", prompt="Write the docs", name="Docs", apply_when_done=True)
         assert again.split(";")[0] == text.split(";")[0], "a repeat finds the same task"
+        # beside another turn in the project and uncommitted work, the task
+        # starts from Main's last commit and the answer says what it lacks
+        peer = db.create_session("Peer", "codex", str(path), "", "", "#e0784f", "workspace-write")
+        runner.hub(peer).status = "running"
+        (path / "draft.txt").write_text("draft\n")
+        try:
+            head, subject = tasks._git(path, "log", "-1", "--format=%h%x00%s").decode().strip().split("\0")
+            beside = await call("new_task", prompt="Beside the peer", name="Beside")
+            assert ("Another turn was working in this project, so the task's copy starts from Main's "
+                    "last commit {} ({}), without the 1 uncommitted change (1 untracked) in Main's "
+                    "work tree: the task cannot see them").format(head, json.dumps(subject)) in beside, beside
+        finally:
+            runner.hub(peer).status = "idle"
+            runner.drop_hub(peer)
+            db.delete_session(peer)
+            (path / "draft.txt").unlink()
+    beside_id = task_agent._resolve(parent, ["Beside"])[0]
+    assert not (Path(db.get_session(beside_id)["cwd"]) / "draft.txt").exists()
     docs = task_agent._resolve(parent, ["Docs"])[0]
     assert tasks.auto_record(docs) is not None
     # send, stop
@@ -580,13 +598,16 @@ async def bridge_main():
     # Tasks off for the session: the tools say so
     finish(docs)
     await tasks.durable_workspace_operation(tasks.remove(parent, docs, True), parent)
+    finish(beside_id)
+    await tasks.durable_workspace_operation(tasks.remove(parent, beside_id, True), parent)
     await tasks.set_enabled(parent, False)
     await rejected(call("tasks"), "turned off")
     await tasks.set_enabled(parent, True)
     runner.hub(parent)._active_turn_id = "another"
     await rejected(call("tasks"), "no longer running")
     runner.hub(parent).status = "idle"
-    print("PASS: Main's tools list, name, read, create (choices refused with their values), send, "
+    print("PASS: Main's tools list, name, read, create (choices refused with their values; beside "
+          "another turn from Main's last commit, saying what it lacks), send, "
           "stop, wait (until folded, applying beside the wait), apply when done and remove")
 
 

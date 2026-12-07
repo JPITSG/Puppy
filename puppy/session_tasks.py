@@ -64,6 +64,8 @@ MAX_PATCH = 64 * 1024 * 1024
 # checked out from its last commit.
 COPY_FILES = 50000
 COPY_BYTES = 512 * 1024 * 1024
+# The longest commit subject a start from the last commit names.
+SUBJECT_LIMIT = 200
 # Project notes a copy keeps even when the project ignores them.
 NOTES = ("AGENTS.md", "CLAUDE.md")
 BUSY_PROJECT = "Main or another session is using this project"
@@ -101,6 +103,16 @@ class TaskError(ValueError):
 
 class ProjectBusy(TaskError):
     """Main, or another session in its project, is working: retry when idle."""
+
+
+class UncommittedChanges(TaskError):
+    """Main is working and its work tree holds uncommitted changes, so its
+    last commit is not what Main holds. ``details`` names the changes and
+    that commit, for the console to offer a start from it without them."""
+
+    def __init__(self, message, details):
+        super().__init__(message)
+        self.details = details
 
 
 class GitError(TaskError):
@@ -679,28 +691,66 @@ def _idle_project(root, exclude=0, relied=None):
         raise ProjectBusy(BUSY_PROJECT + "; try again when it is idle")
 
 
-async def _from_commit(parent, root, exclude=0):
-    """Whether a new task starts from the project's last commit rather than
-    a copy of its working files. An idle project is copied as it stands. A
-    turn working in the project, or waiting in its queue, may be writing
-    those files, so a task starts beside it only when a fresh look says the
-    work tree has no uncommitted changes. Only that local state counts:
-    the last commit is then all of Main's files, pushed or not, and the copy
-    is git's own checkout of it, which no edit in flight can tear. The look
-    also brings the sidebar's Git mark up to date, so the two agree.
-    ``exclude`` is a turn blocked on the very call that asks: it edits
-    nothing while the copy is read."""
+async def _from_commit(parent, root, exclude=0, leave_out=False):
+    """Where a new task starts: None for an idle project, which is copied as
+    it stands, else the fresh look at the repository whose last commit it
+    starts from. A turn working in the project, or waiting in its queue, may
+    be writing those files, so the copy beside it is git's own checkout of
+    the last commit, which no edit in flight can tear. Only the local state
+    counts: with no uncommitted changes that commit is all of Main's files,
+    pushed or not. With uncommitted changes it is not, so the task starts
+    from it only with ``leave_out`` - the user's choice once offered, or
+    Main's agent, told so in the tool's answer - and the look then carries
+    ``commit``/``subject``; otherwise the refusal names the changes and the
+    commit. The look also brings the sidebar's Git mark up to date, so the
+    two agree. ``exclude`` is a turn blocked on the very call that asks: it
+    edits nothing while the copy is read."""
     if not _project_busy(root, exclude):
-        return False
+        return None
     operations.report("Checking Main for uncommitted changes")
     git = await session_git.refresh(parent, fresh=True) or {}
     if git.get("repo") is not True or git.get("error") or type(git.get("changes")) is not int:
         raise TaskError(BUSY_PROJECT + "; try again when it is idle · Git could not check it "
                         "for uncommitted changes" + (": " + git["error"] if git.get("error") else ""))
-    if git["changes"]:
-        raise TaskError(BUSY_PROJECT + " and it has uncommitted changes; try again when it "
-                        "is idle, or once they are committed")
-    return True
+    if not git["changes"]:
+        return git
+    head = await operations.to_thread(_last_commit, root)
+    if head is None:
+        raise TaskError(BUSY_PROJECT + " and it has uncommitted changes but no commit to start "
+                        "from; try again when it is idle")
+    if not leave_out:
+        details = {key: git.get(key) for key in ("changes",) + session_git.DETAIL_KEYS}
+        details.update(commit=head["commit"], subject=head["subject"])
+        raise UncommittedChanges(BUSY_PROJECT + " and it has uncommitted changes; try again when "
+                                 "it is idle, or once they are committed", details)
+    return dict(git, **head)
+
+
+def _last_commit(root, revision="HEAD"):
+    """The commit a revision names - ``oid``, the short ``commit`` and its
+    ``subject`` - or None when there is none: an unborn branch, or a HEAD
+    git cannot read."""
+    result = _git_run(root, "log", "-1", "--format=%H%x00%h%x00%s", revision, "--")
+    fields = result.stdout.decode("utf-8", "replace").strip("\n").split("\0", 2)
+    if result.returncode or len(fields) != 3 or not fields[0]:
+        return None
+    return {"oid": fields[0], "commit": fields[1], "subject": fields[2][:SUBJECT_LIMIT]}
+
+
+def _uncommitted_kinds(git):
+    """The kinds of uncommitted change a Git look counted, in the console's
+    words for them: "1 staged, 2 untracked"."""
+    words = {"staged": "staged", "unstaged": "unstaged", "untracked": "untracked"}
+    parts = []
+    for key in ("staged", "unstaged", "untracked", "conflicts"):
+        count = git.get(key)
+        if type(count) is int and count > 0:
+            parts.append("{} {}".format(count, words.get(key) or ("conflict" if count == 1 else "conflicts")))
+    return ", ".join(parts)
+
+
+def _changes_text(count):
+    return "{} uncommitted change{}".format(count, "" if count == 1 else "s")
 
 
 def overlaps_busy(root):
@@ -1664,7 +1714,7 @@ async def sync_main(parent_id, sid):
             raise TaskError("Main and the task must use independent working copies")
         async with _own_copy(task_root):
             _, tree, _ = await operations.to_thread(_changes, task, value)
-            committed = await _from_commit(parent, root)
+            committed = await _from_commit(parent, root) is not None
             if committed:
                 main = await operations.to_thread(_sync_snapshot, root, task, True)
             else:
@@ -2143,10 +2193,13 @@ async def _auto_worker(app):
             log.exception("applying finished tasks failed")
 
 
-async def create(parent_id, args, caller=0):
+async def create(parent_id, args, caller=0, started=None):
     """Create a task conversation. ``caller`` is Main's own running turn
     when its agent asks through the task tools: blocked on that call, it
-    edits nothing, so it never counts as working in the project."""
+    edits nothing, so it never counts as working in the project. A
+    ``started`` dict is given the commit, subject, count and kinds of what
+    the copy left out when it started from Main's last commit without
+    Main's uncommitted changes."""
     from puppy import runner
     parent = db.get_session(parent_id)
     if parent is None or record(parent_id):
@@ -2162,6 +2215,11 @@ async def create(parent_id, args, caller=0):
     auto_apply = args.get("auto_apply", False)
     if type(auto_apply) is not bool:
         raise TaskError("auto_apply must be true or false")
+    # Beside a working turn, start from Main's last commit even though Main
+    # holds uncommitted changes, which the task then does not have.
+    leave_out = args.get("leave_uncommitted", False)
+    if type(leave_out) is not bool:
+        raise TaskError("leave_uncommitted must be true or false")
     # As written in Main's dialog: its attachment marker lines name files staged
     # under Main, which the task adopts into its own storage below.
     original = prompt.strip()
@@ -2209,21 +2267,46 @@ async def create(parent_id, args, caller=0):
             raise TaskError(str(exc))
         operations.report("Checking Main's repository")
         root = await _main_root(parent)
-        committed = await _from_commit(parent, root, caller)
+        look = await _from_commit(parent, root, caller, leave_out)
         if overlaps_busy(root):
             raise TaskError("The project is preparing or applying another task")
         _busy_roots.add(root)
         path, sid = "", None
         try:
             path = workspaces.create_temporary()
-            base = await operations.to_thread(_copy_project, root, path, committed)
+            base = await operations.to_thread(_copy_project, root, path, look is not None)
+            # What the copy left out, and the commit it holds instead: the
+            # starting point's parent. Should Main have committed while the
+            # copy was made, what it still holds is counted again.
+            start = None
+            if look is not None and look["changes"]:
+                start = await operations.to_thread(_last_commit, path, base + "^") or look
+                if start["oid"] != look["oid"]:
+                    again = await session_git.refresh(parent, fresh=True) or {}
+                    if type(again.get("changes")) is int and not again.get("error"):
+                        look = dict(again, **start)
+                    if not look["changes"]:
+                        start = None
             operations.report("Starting the task's conversation")
             rows = db.get_events(parent_id, limit=40)
-            context = "\n\n".join("{}: {}".format(row["kind"], row["data"].get("text", ""))
-                                    for row in rows if row["kind"] in ("user", "assistant"))[-22000:]
+            notes = []
             relative = os.path.relpath(parent["cwd"], root)
             if relative != ".":
-                context = "Main's project directory is the subdirectory: " + relative + "\n" + context
+                notes.append("Main's project directory is the subdirectory: " + relative)
+            if start:
+                kinds = _uncommitted_kinds(look)
+                notes.append(
+                    "This copy starts from Main's last commit {} ({}), not from Main's working "
+                    "files: a turn was working in Main, whose work tree held {}{} that are not in "
+                    "this copy. If the request depends on work you cannot find here, it may be "
+                    "among them: say so rather than recreating it. Your changes are applied to "
+                    "Main beside them.".format(start["commit"], json.dumps(start["subject"], ensure_ascii=False),
+                                               _changes_text(look["changes"]),
+                                               " (" + kinds + ")" if kinds else ""))
+            context = "\n\n".join("{}: {}".format(row["kind"], row["data"].get("text", ""))
+                                    for row in rows if row["kind"] in ("user", "assistant"))
+            room = max(0, min(22000, 23800 - sum(len(note) + 1 for note in notes)))
+            context = "\n".join(notes + [context[-room:] if room else ""]).rstrip("\n")
             if runner._draining:
                 raise TaskError("Puppy is shutting down; retry after the restart")
             sid = db.create_session(name.strip() or db.auto_session_name(original), engine, path,
@@ -2250,11 +2333,22 @@ async def create(parent_id, args, caller=0):
             # title is asked for here rather than by the first prompt
             if auto_title and not name.strip():
                 session_titles.request(sid, original, db.get_session(sid)["name"])
+            if start:
+                # the task's own record of what it does not hold, ahead of its prompt
+                runner.hub(sid)._emit("info", {"subtype": "session_task", "task_id": sid,
+                    "text": "Started from Main's last commit: {} {} · Main's {} {} not in this "
+                            "copy".format(start["commit"], start["subject"], _changes_text(look["changes"]),
+                                          "is" if look["changes"] == 1 else "are")})
             result = runner.hub(sid).send_message(prompt)
             if result.get("error"):
                 raise TaskError(result["error"])
             runner.hub(parent_id)._emit("info", {"subtype": "session_task", "task_id": sid,
-                "text": "Task started: " + db.get_session(sid)["name"]})
+                "text": "Task started: " + db.get_session(sid)["name"] + (
+                    " · from the last commit {}, without Main's {}".format(
+                        start["commit"], _changes_text(look["changes"])) if start else "")})
+            if started is not None and start:
+                started.update(commit=start["commit"], subject=start["subject"], left_out=look["changes"],
+                               kinds=_uncommitted_kinds(look))
             # Main's copies served only this dialog; whatever Main's own draft,
             # queue or transcript still names is kept by the same rule as a
             # cancelled queued prompt.
@@ -2505,6 +2599,9 @@ async def h_tasks(request):
             return web.json_response(await durable_workspace_operation(review(sid, int(request.match_info["tid"]),
                                                            expected, resolve_conflicts), sid))
         return web.json_response({"session": await durable_workspace_operation(create(sid, args), sid)})
+    except UncommittedChanges as exc:
+        # the console may offer a start from the commit it names
+        return web.json_response({"error": str(exc), "uncommitted": exc.details}, status=409)
     except (TaskError, OSError, subprocess.SubprocessError) as exc:
         return web.json_response({"error": str(exc)}, status=409)
 
