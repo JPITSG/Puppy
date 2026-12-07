@@ -152,7 +152,8 @@ textarea::-webkit-scrollbar-track,.md pre::-webkit-scrollbar-track,
 .mention-pop::-webkit-scrollbar-track,.approval.question::-webkit-scrollbar-track{margin:var(--r-md)}
 /* the prompt list's and the background task list's rows reach the float's
    rounded foot, not its head */
-.prompt-list-rows::-webkit-scrollbar-track,.background-task-rows::-webkit-scrollbar-track{margin:0 0 var(--r-md)}
+.prompt-list-rows::-webkit-scrollbar-track,.background-task-rows::-webkit-scrollbar-track,
+.search-pick-rows::-webkit-scrollbar-track{margin:0 0 var(--r-md)}
 .modal::-webkit-scrollbar-track{margin:var(--r-lg)}
 /* where a vertical and a horizontal bar meet: the browser's default there is
    an opaque square that ignores the theme */
@@ -3277,11 +3278,49 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
   transition:background var(--t-base) var(--ease),border-color var(--t-base) var(--ease),color var(--t-base) var(--ease);
 }
 .search-chip-label{min-width:0;overflow:hidden;text-overflow:ellipsis;max-width:150px}
-@media (hover:hover){.search-chip:not(:disabled):hover{color:var(--txt);border-color:var(--line3)}}
+@media (hover:hover){.search-chip:not(:disabled):not(.following):hover{color:var(--txt);border-color:var(--line3)}}
+/* with sessions chosen a backend chip only says whether it holds one */
+.search-chip.following{cursor:default}
 .search-chip.on{color:var(--acc2);border-color:var(--acc-line-soft);background:var(--acc-dim)}
 /* Keep an unavailable backend's dot at the same strength as every status mark. */
 .search-chip:disabled{cursor:not-allowed}
 .search-chip:disabled .search-chip-label{opacity:.45}
+/* A chosen session: the on chip's face, its session's dot, and a cross of
+   its own at the end; the dashed chip after them opens the pick list. */
+.search-pick{
+  display:inline-flex;align-items:center;gap:6px;height:24px;min-width:0;max-width:220px;padding:0 2px 0 9px;
+  border-radius:99px;border:1px solid var(--acc-line-soft);background:var(--acc-dim);color:var(--acc2);
+  font:var(--fs-xs) var(--sans);white-space:nowrap;
+}
+.search-pick .sess-dot,.search-pick-row .sess-dot{width:var(--dot-sm);height:var(--dot-sm)}
+.search-pick-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.search-pick-x{
+  appearance:none;flex:none;width:20px;height:20px;padding:0;border:0;border-radius:50%;
+  display:grid;place-items:center;background:none;color:inherit;cursor:pointer;opacity:.7;
+  transition:background var(--t-fast) var(--ease),opacity var(--t-fast) var(--ease);
+}
+@media (hover:hover){.search-pick-x:hover{background:var(--hov-strong);opacity:1}}
+.search-pick-x:focus-visible{outline:2px solid var(--acc);outline-offset:-2px;opacity:1}
+.search-chip.search-pick-add{border-style:dashed;gap:5px;padding-left:8px}
+.search-chip.search-pick-add.open{color:var(--acc2);border-color:var(--acc-line)}
+/* The pick list: one of the shared floats with a filter at its head and the
+   sessions under their backends, a tick at each row's end for those chosen. */
+.choice-menu.search-pick-menu{
+  width:min(340px,calc(100vw - 16px));max-width:none;max-height:min(372px,calc(100dvh - 16px));
+  padding:5px 0 0;display:flex;flex-direction:column;overflow:hidden;
+}
+.search-pick-menu input.search-pick-filter{flex:none;width:auto;height:var(--btn-h-sm);margin:0 5px 4px;font-size:var(--fs-md)}
+.search-pick-rows{flex:1;min-height:0;overflow-y:auto;padding:0 5px 5px;overscroll-behavior:contain}
+.search-pick-group{
+  display:flex;align-items:center;gap:7px;padding:9px 11px 4px;
+  font-size:var(--fs-2xs);text-transform:uppercase;letter-spacing:.09em;color:var(--txt3);
+}
+.search-pick-group:first-child{padding-top:5px}
+.search-pick-node{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search-pick-note{flex:none;margin-left:auto;text-transform:none;letter-spacing:0}
+.search-pick-row{min-height:30px}
+.search-pick-row .pill{flex:none}
+.search-pick-when{flex:none;color:var(--txt3);font:var(--fs-2xs) var(--mono);white-space:nowrap}
 /* Changing a segment must not change its intrinsic width. The shared segment
    control bolds its active choice; these filters already have a strong fill
    and colour state, so keep their type weight constant. */

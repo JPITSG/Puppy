@@ -104,6 +104,9 @@ HL_START = "\x01"
 HL_END = "\x02"
 CANDIDATE_CAP = 400
 MAX_GROUP_SESSIONS = 50
+# the most sessions one search may be held to (the console's chosen sessions
+# and their tasks), short enough for any request line
+MAX_SESSION_FILTER = 500
 DEFAULT_GROUP_SESSIONS = 24
 MAX_PER_SESSION = 10
 DEFAULT_PER_SESSION = 4
@@ -780,9 +783,18 @@ def _elapsed(started) -> int:
 def query_index(query, kinds=None, after=None, before=None, session_id=None,
                 order="relevance", limit=DEFAULT_PAGE, offset=0,
                 max_sessions=DEFAULT_GROUP_SESSIONS,
-                per_session=DEFAULT_PER_SESSION, job=None):
-    """Execute one search and shape the response payload (sans HTTP)."""
+                per_session=DEFAULT_PER_SESSION, job=None, session_ids=None):
+    """Execute one search and shape the response payload (sans HTTP).
+
+    ``session_ids`` holds the grouped answer to those sessions alone (the
+    console's chosen sessions); ``session_id`` is one session's own page."""
     started = time.monotonic()
+    if session_ids is not None:
+        session_ids = sorted({int(value) for value in session_ids})
+        if not session_ids:
+            match_expression(query)     # an unusable query is refused all the same
+            return {"ok": True, "partial": not _ready, "total": 0, "session_total": 0,
+                    "sessions": [], "truncated": False, "elapsed_ms": _elapsed(started)}
     if session_id is not None:
         page = query_sessions(query, [session_id], kinds=kinds, after=after, before=before,
                               order=order, limit=limit, offset=offset, job=job)
@@ -792,7 +804,7 @@ def query_index(query, kinds=None, after=None, before=None, session_id=None,
     sessions = {}        # id -> the session and the rows of it that are shown
     overflow = False
     with _reading(job) as reading:
-        expression, counts = _collect(reading, query, kinds, after, before, None)
+        expression, counts = _collect(reading, query, kinds, after, before, session_ids)
         rows = _ranked(reading, order, CANDIDATE_CAP)
         for row in rows:
             session_id = int(row["session_id"])
@@ -1009,6 +1021,17 @@ async def h_search(request: web.Request):
     if order not in ("relevance", "recent"):
         return _bad("search order must be relevance or recent")
     numbers = {}
+    session_ids = None
+    raw_sids = request.query.get("sids")
+    if raw_sids is not None:
+        if request.query.get("sid") is not None:
+            return _bad("sid and sids cannot be combined")
+        parts = raw_sids.split(",")
+        if not raw_sids or len(parts) > MAX_SESSION_FILTER or not all(
+                part.isdigit() and part.isascii() and len(part) <= 18 and int(part) >= 1
+                for part in parts):
+            return _bad("invalid search parameter: sids")
+        session_ids = sorted({int(part) for part in parts})
     for name, default, low, high in (
             ("after", None, 0, None), ("before", None, 0, None),
             ("sid", None, 1, None), ("limit", DEFAULT_PAGE, 1, MAX_PAGE),
@@ -1032,7 +1055,7 @@ async def h_search(request: web.Request):
             before=numbers["before"], session_id=numbers["sid"], order=order,
             limit=numbers["limit"], offset=numbers["offset"],
             max_sessions=numbers["sessions"], per_session=numbers["per"],
-            wait=PEOPLE_WAIT))
+            session_ids=session_ids, wait=PEOPLE_WAIT))
     except ValueError as exc:
         return _bad(str(exc))
     except SearchTimeoutError as exc:

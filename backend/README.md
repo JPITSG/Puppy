@@ -1238,14 +1238,18 @@ deleted and rebuilt from the events table), never snapshotted, and a restored
 backup triggers a full re-derivation. Queries support implicit AND, quoted
 phrases, `-` exclusion, `OR`, kind/time/session filters, relevance or recency
 order, and grouped-by-session or per-session paginated responses with
-control-character-delimited snippet highlights. Words match from their start,
+control-character-delimited snippet highlights. Nodes advertising the
+additive `session-search-sessions` capability also take `sids`, a comma list
+of up to 500 session ids, which holds a grouped search to those sessions in
+one pass (it cannot be combined with `sid`); the console sends a chosen
+session together with its tasks. Words match from their start,
 one- and two-letter words only whole. A search runs in threads and on read-only
 connections of its own for at most 8 seconds, a few at a time, and stops when
 its caller has gone; one that is stopped or finds no place answers `503` with the
 reason and `Retry-After`. Agents' searches and consoles' have separate places,
 and one session's run one at a time. A controller fans one query
 out to itself and its online capable nodes and merges results; offline or
-offline or search-incapable nodes contribute nothing, so no transcript is mirrored for
+search-incapable nodes contribute nothing, so no transcript is mirrored for
 search. Opening a hit lands on that exact message: nodes advertising the
 additive `session-event-window` capability accept an `after_seq` cursor on
 `GET /api/sessions/{sid}/events` (oldest first), so the console loads a

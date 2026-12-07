@@ -330,6 +330,41 @@ def test_one_pass(ids):
     print("one pass ok")
 
 
+def test_held_to_sessions(ids):
+    """The grouped answer held to chosen sessions: those sessions and no
+    other, each with the total it has in the whole answer."""
+    totals = {sid: page["total"] for sid, page in search.query_sessions("common", ids).items()}
+    chosen = [ids[3], ids[11], ids[11], ids[20], 10 ** 9]
+    held = search.query_index("common", session_ids=chosen, max_sessions=50, per_session=3)
+    got = {group["session"]["id"]: group for group in held["sessions"]}
+    assert set(got) == {ids[3], ids[11], ids[20]}, sorted(got)
+    assert held["session_total"] == 3 and held["total"] == sum(totals[sid] for sid in got)
+    for sid, group in got.items():
+        assert group["total"] == totals[sid] and len(group["matches"]) == 3
+    # a word only one of them holds, and one only another session holds
+    assert [group["session"]["id"] for group in search.query_index(
+        "unique11", session_ids=chosen)["sessions"]] == [ids[11]]
+    nothing = search.query_index("unique5", session_ids=chosen)
+    assert nothing["total"] == 0 and nothing["sessions"] == [] and nothing["session_total"] == 0
+    assert search.query_index("unique5", session_ids=[ids[5]])["total"] == 1
+    # kinds, time and order still apply inside them
+    users = search.query_index("common", session_ids=[ids[3]], kinds=["user"])
+    assert users["total"] == 10, users["total"]
+    recent = search.query_index("common", session_ids=[ids[3]], order="recent", per_session=40)
+    stamps = [row["ts"] for row in recent["sessions"][0]["matches"]]
+    assert stamps == sorted(stamps, reverse=True)
+    # none chosen is an empty answer, and an unusable query is refused all the same
+    empty = search.query_index("common", session_ids=[])
+    assert empty["sessions"] == [] and empty["total"] == 0
+    try:
+        search.query_index("--", session_ids=[])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unusable query must be refused")
+    print("held to sessions ok")
+
+
 def test_short_words(ids):
     """One- and two-letter words are whole words."""
     sid = ids[0]
@@ -638,6 +673,27 @@ async def exercise_http():
                 assert response.status == 200, data
                 assert data["ok"] and data["total"] == 1, data
                 assert data["sessions"][0]["session"]["name"] == "Listener title"
+                holder = data["sessions"][0]["session"]["id"]
+            assert protocol.SEARCH_SESSIONS_CAPABILITY in ping["capabilities"]
+
+            # held to chosen sessions: the one holding the word, or others
+            for sids, total in ((str(holder), 1), ("{},{}".format(holder + 1000, holder), 1),
+                                (str(holder + 1000), 0)):
+                async with client.get(url + "/api/search?q=singleton&sids=" + sids,
+                                      headers=headers) as response:
+                    data = await response.json()
+                    assert response.status == 200 and data["total"] == total, (sids, data)
+                    assert len(data["sessions"]) == total
+            for tail in ("q=x&sids=", "q=x&sids=0", "q=x&sids=a", "q=x&sids=1,,2",
+                         "q=x&sids=-1", "q=x&sids=1.5", "q=x&sids=%EF%BC%91",
+                         "q=x&sids=1&sid=1", "q=x&sids=" + "9" * 19,
+                         "q=x&sids=" + ",".join(str(n) for n in range(1, 502))):
+                async with client.get(url + "/api/search?" + tail,
+                                      headers=headers) as response:
+                    assert response.status == 400, (tail[:40], response.status)
+            async with client.get(url + "/api/search?q=x&sids=" + ",".join(
+                    str(n) for n in range(1, 501)), headers=headers) as response:
+                assert response.status == 200, response.status
 
             for tail in ("q=", "q=x&kinds=bogus", "q=x&order=upside",
                          "q=x&sid=0", "q=x&limit=0", "q=x&per=99",
@@ -665,6 +721,7 @@ def main():
     test_plan()
     ids = seed_history()
     test_one_pass(ids)
+    test_held_to_sessions(ids)
     test_short_words(ids)
     test_limits(ids)
     test_beside_the_writer(ids)

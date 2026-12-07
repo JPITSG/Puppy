@@ -6699,6 +6699,206 @@ async def folder_pause_checks(instance, sid):
           "queue waiting - on a desktop and a phone in both themes, and all of it back with the folder", flush=True)
 
 
+async def search_sessions_checks(instance, capture=False):
+    """The Search tab's Sessions row in real layout over the node's own route.
+    A real click on Add session opens the pick list below its chip, inside
+    the window, every session the sidebar lists (never a task) under its
+    backend; typing filters it, a real click on a row ticks it with the caret
+    kept in the filter and the list kept open, and the results on display are
+    searched again at once, held to the chosen sessions - a chosen Main with
+    its tasks - with the query box saying what it searches. Escape clears the
+    filter, then closes the list with focus back on its chip. The chips sit
+    on the row's one line at the chips' height on a desktop and a phone in
+    both themes. Back and Forward step through the choices without asking
+    the node again; a chip's cross and All sessions take them away."""
+    view = "state.views.search"
+    named = {row["name"]: row["id"] for row in db.list_sessions()}
+    garden, api, harbor = named["Garden planner"], named["API cleanup"], named["Harbor dashboard"]
+    tasks = sorted(named[name] for name in ("Card spacing", "Phone navigation"))
+    added = [db.add_event(garden, "user", {"text": "Plant the lighthouse bed along the fence."})["seq"],
+             db.add_event(api, "user", {"text": "Rename the lighthouse endpoint and keep the old one."})["seq"],
+             db.add_event(tasks[0], "assistant", {"text": "The lighthouse card keeps its spacing."})["seq"]]
+    search.reconcile()
+    shots = os.environ.get("SEARCH_PICK_SHOT")
+
+    async def settled():
+        await until(instance, "!%s.searchController && !navigation.pending && !navigation.scheduled" % view)
+
+    async def travel(delta, condition):
+        await evaluate(instance, "history.go(%d); true" % delta)
+        await until(instance, condition + " && !navigation.pending && !navigation.scheduled")
+
+    async def click(expression):
+        spot = await evaluate(instance, "(() => { const r = (%s).getBoundingClientRect();"
+                              " return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()" % expression)
+        await instance.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": spot["x"], "y": spot["y"]},
+                            session=instance.page_session)
+        for kind in ("mousePressed", "mouseReleased"):
+            await instance.call("Input.dispatchMouseEvent", {"type": kind, "x": spot["x"], "y": spot["y"],
+                                                             "button": "left", "clickCount": 1},
+                                session=instance.page_session)
+
+    async def escape():
+        for kind in ("keyDown", "keyUp"):
+            await instance.call("Input.dispatchKeyEvent", {"type": kind, "key": "Escape", "code": "Escape",
+                                                           "windowsVirtualKeyCode": 27}, session=instance.page_session)
+
+    menu, add = "document.querySelector('.search-pick-menu')", "%s.addChip" % view
+    row = lambda name: "[...%s.querySelectorAll('.search-pick-row')].find(r => r.querySelector('.choice-option-label')" \
+                       ".textContent === %s)" % (menu, json.dumps(name))
+    found = """(() => ({
+        hits: [...document.querySelectorAll('.search-results .sh-name')].map(n => n.textContent).sort(),
+        placeholder: %s.input.placeholder, label: %s.input.getAttribute('aria-label'),
+        picks: [...%s.sessionsBox.querySelectorAll('.search-pick-label')].map(n => n.textContent),
+        asked: navPicks.length,
+    }))()""" % (view, view, view)
+
+    async def expect(hits, placeholder, picks, asked):
+        answer = await evaluate(instance, found)
+        assert answer == {"hits": sorted(hits), "placeholder": placeholder, "label": placeholder,
+                          "picks": picks, "asked": asked}, answer
+
+    measure = """(() => {
+        const rect = n => n.getBoundingClientRect(), panel = %s, chip = %s;
+        const box = %s.sessionsBox, chips = [...box.children].map(rect);
+        const picks = [...box.querySelectorAll('.search-pick')].map(p => {
+            const x = rect(p.querySelector('.search-pick-x')), r = rect(p);
+            return {height: r.height, xMid: x.top + x.height / 2 - (r.top + r.height / 2), xRight: r.right - x.right,
+                cut: p.querySelector('.search-pick-label').scrollWidth > p.querySelector('.search-pick-label').clientWidth};
+        });
+        const m = rect(panel), c = rect(chip), rows = panel.querySelector('.search-pick-rows');
+        const items = [...panel.querySelectorAll('.search-pick-row')].map(r => {
+            const label = r.querySelector('.choice-option-label'), when = r.querySelector('.search-pick-when');
+            return {height: rect(r).height, line: Math.abs(rect(label).top - rect(when).top) < 4,
+                after: rect(when).left >= rect(label).right};
+        });
+        return {chips: chips.map(r => r.height), lines: new Set(chips.map(r => Math.round(r.top))).size, picks,
+            menu: {left: m.left, right: m.right, top: m.top, bottom: m.bottom}, chip: {bottom: c.bottom, top: c.top, left: c.left},
+            width: innerWidth, height: innerHeight, items,
+            fits: rows.scrollWidth <= rows.clientWidth, groups: panel.querySelectorAll('.search-pick-group').length};
+    })()""" % (menu, add, view)
+
+    try:
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+        await evaluate(instance, "for (const item of [...modalStack].reverse()) item.close(); closeAllMenus(); true")
+        await evaluate(instance, "openSearchTab(); true")
+        await until(instance, "state.active === 'search' && !!%s" % view)
+        await evaluate(instance, """window.navPickApi = api; window.navPicks = [];
+            api = (bid, path, opts) => { if (path.startsWith('search?')) {
+                const params = new URLSearchParams(path.slice(7));
+                navPicks.push({q: params.get('q'), sids: params.get('sids')}); }
+              return navPickApi(bid, path, opts); }; true""")
+        assert await evaluate(instance, "%s.input.placeholder" % view) == "Search all session history"
+        await evaluate(instance, "%s.presetQuery('lighthouse'); true" % view)
+        await settled()
+        await expect(["Garden planner", "API cleanup", "Card spacing"], "Search all session history", [], 1)
+        assert await evaluate(instance, "navPicks[0].sids") is None
+
+        # the list: below its chip, every sidebar session and no task
+        await click(add)
+        await until(instance, "!!%s" % menu)
+        listed = await evaluate(instance, "[...%s.querySelectorAll('.search-pick-row .choice-option-label')].map(n => n.textContent)" % menu)
+        assert sorted(listed) == sorted(["Harbor dashboard", "Release checklist", "Garden planner", "API cleanup",
+                                         "Weekend notes"]) and listed[0] == "Harbor dashboard", listed
+        assert await evaluate(instance, "%s.getAttribute('aria-expanded') === 'true' && %s.classList.contains('open')" % (add, add))
+
+        # typing filters it; a real click ticks a row, keeps the caret and the
+        # list, and searches the results' query again held to that session
+        await click("%s.querySelector('.search-pick-filter')" % menu)
+        await instance.call("Input.insertText", {"text": "api"}, session=instance.page_session)
+        await until(instance, "%s.querySelectorAll('.search-pick-row').length === 1" % menu)
+        await click(row("API cleanup"))
+        await settled()
+        await expect(["API cleanup"], "Search API cleanup", ["API cleanup"], 2)
+        assert await evaluate(instance, "navPicks[1]") == {"q": "lighthouse", "sids": str(api)}
+        assert await evaluate(instance, "!!%s && document.activeElement === %s.querySelector('.search-pick-filter')"
+                                        " && %s.getAttribute('aria-selected') === 'true'" % (menu, menu, row("API cleanup")))
+
+        # Escape clears the filter and keeps the list; a chosen Main brings
+        # its tasks along
+        await escape()
+        assert await evaluate(instance, "!!%s && %s.querySelector('.search-pick-filter').value === ''"
+                                        " && %s.querySelectorAll('.search-pick-row').length === 5" % (menu, menu, menu))
+        await click(row("Harbor dashboard"))
+        await settled()
+        await expect(["API cleanup", "Card spacing"], "Search 2 chosen sessions", ["API cleanup", "Harbor dashboard"], 3)
+        assert await evaluate(instance, "navPicks[2].sids") == ",".join(str(n) for n in [api, harbor] + tasks)
+        # Escape on the empty filter closes the list, focus back on its chip
+        await escape()
+        await until(instance, "!%s && document.activeElement === %s" % (menu, add))
+        assert await evaluate(instance, "%s.getAttribute('aria-expanded') === 'false' && !%s.classList.contains('open')" % (add, add))
+
+        # in real layout on a desktop and a phone, in both themes
+        for phone in (False, True):
+            await instance.call("Emulation.setDeviceMetricsOverride", {
+                "width": 390 if phone else 1440, "height": 844 if phone else 900,
+                "deviceScaleFactor": 2 if phone else 1, "mobile": phone}, session=instance.page_session)
+            for theme in ("dark", "light"):
+                await evaluate(instance, "applyTheme(%s); closeDrawer(); closeAllMenus(); %s.closePickMenu(); "
+                                         "%s.scrollIntoView({block: 'nearest'}); true" % (json.dumps(theme), view, add))
+                await asyncio.sleep(.4)
+                hit = await evaluate(instance, "(() => { const r = %s.getBoundingClientRect(), n = document.elementFromPoint("
+                                               "r.left + r.width / 2, r.top + r.height / 2); return %s.contains(n) || "
+                                               "(n && (n.className + ' ' + n.tagName + ' ' + (n.id || ''))); })()" % (add, add))
+                assert hit is True, hit
+                await click(add)
+                await until(instance, "!!%s" % menu)
+                # the float's own fade in done
+                await until(instance, "!%s.getAnimations().length" % menu)
+                m = await evaluate(instance, measure)
+                where = ("phone" if phone else "desktop", theme, m)
+                assert all(abs(h - 24) < .5 for h in m["chips"]) and (phone or m["lines"] == 1), where
+                assert all(abs(p["xMid"]) < .75 and 1.5 <= p["xRight"] <= 3.5 and not p["cut"] for p in m["picks"]), where
+                assert m["menu"]["left"] >= 7.5 and m["menu"]["right"] <= m["width"] - 7.5, where
+                assert m["menu"]["top"] >= m["chip"]["bottom"] and m["menu"]["bottom"] <= m["height"], where
+                assert m["groups"] == 1 and len(m["items"]) == 5 and m["fits"], where
+                assert all(i["height"] >= 30 and i["line"] and i["after"] for i in m["items"]), where
+                if shots:
+                    os.makedirs(shots, exist_ok=True)
+                    shot = await instance.call("Page.captureScreenshot", {"format": "png"}, session=instance.page_session)
+                    with open(os.path.join(shots, "%s-%s.png" % ("phone" if phone else "desktop", theme)), "wb") as out:
+                        out.write(base64.b64decode(shot["data"]))
+                await escape()
+                await until(instance, "!%s" % menu)
+        await evaluate(instance, "applyTheme('dark'); true")
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+
+        # Back and Forward step through the choices without asking again
+        await travel(-1, "%s.picked.length === 1" % view)
+        await expect(["API cleanup"], "Search API cleanup", ["API cleanup"], 3)
+        await travel(-1, "%s.picked.length === 0" % view)
+        await expect(["Garden planner", "API cleanup", "Card spacing"], "Search all session history", [], 3)
+        await travel(1, "%s.picked.length === 1" % view)
+        await travel(1, "%s.picked.length === 2" % view)
+        await expect(["API cleanup", "Card spacing"], "Search 2 chosen sessions", ["API cleanup", "Harbor dashboard"], 3)
+
+        # a chip's cross takes its session out, All sessions takes them all
+        await click("%s.sessionsBox.querySelector('.search-pick-x')" % view)
+        await settled()
+        await expect(["Card spacing"], "Search Harbor dashboard", ["Harbor dashboard"], 4)
+        assert await evaluate(instance, "navPicks[3].sids") == ",".join(str(n) for n in [harbor] + tasks)
+        await click("%s.allChip" % view)
+        await settled()
+        await expect(["Garden planner", "API cleanup", "Card spacing"], "Search all session history", [], 5)
+        assert await evaluate(instance, "navPicks[4].sids") is None
+        assert await evaluate(instance, "%s.allChip.getAttribute('aria-pressed')" % view) == "true"
+    finally:
+        await evaluate(instance, "if (window.navPickApi) api = navPickApi; closeAllMenus();"
+                                 " if (state.views.search) state.views.search.closePickMenu(); closeTab('search');"
+                                 " applyTheme('dark'); true")
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+        for sid, seq in zip((garden, api, tasks[0]), added):
+            db.execute("DELETE FROM events WHERE session_id=? AND seq=?", (sid, seq))
+        search.reconcile()
+    print("PASS: Search's chosen sessions: the pick list under its chip by real clicks, filtered, ticked with the caret"
+          " kept, results searched again held to the chosen sessions and a Main's tasks over the node's own route, the"
+          " query box saying what it searches, Escape, Back and Forward, the cross and All sessions, on a desktop and a"
+          " phone in both themes", flush=True)
+
+
 async def side_search_checks(instance):
     """What the sidebar's quick search looks in, in real layout. A real click
     in the box slides the three choices out inside its border, above the
@@ -8785,6 +8985,7 @@ async def checks(a, b, hub, capture=False):
     await background_count_checks(a, b, hub)
     await queue_drag_checks(a, b, hub)
     await side_search_checks(a)
+    await search_sessions_checks(a)
     await folder_pause_checks(a, hub.id)
     await git_mark_checks(a, b)
     await git_sheet_checks(a)
@@ -12471,6 +12672,9 @@ async def main(args):
             if args.side_search_only:
                 await side_search_checks(instances[0])
                 return
+            if args.search_sessions_only:
+                await search_sessions_checks(instances[0])
+                return
             if args.rdp_only:
                 await rdp_checks(instances[0])
                 return
@@ -12607,6 +12811,7 @@ if __name__ == "__main__":
     parser.add_argument("--browser-drag-only", action="store_true")
     parser.add_argument("--queue-drag-only", action="store_true")
     parser.add_argument("--side-search-only", action="store_true")
+    parser.add_argument("--search-sessions-only", action="store_true")
     parser.add_argument("--rdp-only", action="store_true")
     parser.add_argument("--folder-pause-only", action="store_true")
     parser.add_argument("--avif-only", action="store_true")

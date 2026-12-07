@@ -3519,6 +3519,7 @@ async def exercise_node(url: str, token: str, expected_version: str,
         assert "session-turns-view" in ping["capabilities"]
         assert "session-background-task-stop" in ping["capabilities"]
         assert "session-search" in ping["capabilities"]
+        assert "session-search-sessions" in ping["capabilities"]
         assert "session-event-window" in ping["capabilities"]
         assert "session-tools" in ping["capabilities"]
         assert "session-fast-mode" in ping["capabilities"]

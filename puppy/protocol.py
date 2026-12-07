@@ -158,6 +158,9 @@ SPAWN_REPLY_CAPABILITY = "spawn-reply"
 # GET /api/search searches this node's full transcript history through a
 # rebuildable FTS index. Consoles query online, search-capable nodes only.
 SEARCH_CAPABILITY = "session-search"
+# The same route takes sids=<id,id,...> (at most 500): the grouped answer held
+# to those sessions, for a console searching the sessions its user chose.
+SEARCH_SESSIONS_CAPABILITY = "session-search-sessions"
 # GET /api/sessions/{sid}/events accepts after_seq and returns subsequent
 # events oldest first, supporting bounded windows around search hits.
 SESSION_EVENT_WINDOW_CAPABILITY = "session-event-window"
@@ -425,6 +428,7 @@ BASE_CAPABILITIES = (
     SPAWN_OWNER_LEASE_CAPABILITY,
     SPAWN_REPLY_CAPABILITY,
     SEARCH_CAPABILITY,
+    SEARCH_SESSIONS_CAPABILITY,
     SESSION_EVENT_WINDOW_CAPABILITY,
     SESSION_PROMPT_HISTORY_CAPABILITY,
     SESSION_PROMPT_HISTORY_ASKS_CAPABILITY,

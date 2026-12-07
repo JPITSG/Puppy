@@ -1204,7 +1204,14 @@ prompts, replies, thinking, tool activity and system notes, with phrases,
 and grouped results. Words match from their start; words of one or two letters
 match only whole. Once a search has run, changing a backend, kind, time or
 sort filter searches again at once for the same query; the query box searches
-only when you press Enter or Search. Opening a hit lands on that exact message
+only when you press Enter or Search. The Sessions row narrows a search to the
+sessions you choose: **Add session** opens a list of every session by backend,
+with a filter at its head, and each one you tick becomes a chip with its own ×
+(**All sessions** puts everything back). A chosen session's tasks are searched
+with it, and the backend chips then follow the sessions chosen. The query box
+says what a search will cover: all session history, one backend, one session
+by name, or how many sessions are chosen. Chosen sessions stay in this page's
+history but are not kept across a reload. Opening a hit lands on that exact message
 with a window of history around it. A search that takes longer than 8 seconds
 is stopped and says so, and the searches agents run never take the places kept
 for yours. See [worker threads](docs/worker-pools.md).
@@ -1722,7 +1729,7 @@ python3 tests/backup_schedule_test.py # daily backups, rotation, downloads, reco
 node tests/backup_schedule_ui_test.js # backup settings and the archive limit, status polling and edits
 python3 tests/search_test.py         # the search index, query language, limits, lanes and cancellation
 python3 tests/workers_test.py        # thread pools: who uses which, lanes, stuck pools, the watchdog
-node tests/search_ui_test.js         # the Search tab's results, Show all pages and their cancellation
+node tests/search_ui_test.js         # the Search tab's results, Show all pages, chosen sessions and cancellation
 python3 tests/spawn_test.py          # spawned agents and their optional replies against a stub engine
 python3 tests/session_titles_test.py # generated titles: the record, the job and both runtimes' routes
 node tests/titles_ui_test.js         # the Session titles card and the dialogs' title choice

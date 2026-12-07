@@ -10,7 +10,13 @@
    for the results' own query and leaves the box's draft alone, while a
    filter before the first search, a choice already made, the last kind, a
    reachability repaint and typing ask nothing. A backend that refused the
-   search says why, and "No matches" is said only when one has searched. */
+   search says why, and "No matches" is said only when one has searched.
+   Then the chosen sessions: the Sessions row's chips, the pick list (its
+   backends, rows, filter, keys, ticks that keep it open, greyed rows on a
+   backend that is offline or cannot hold a search to its sessions), the
+   backends following the picks, each backend asked only for its own chosen
+   sessions and their tasks, the query box saying what it will search, and
+   the picks in the search's own history destination. */
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -32,7 +38,9 @@ const state = {
   backends: [{ id: 7, name: "Peer", capabilities: ["session-search"] },
              { id: 8, name: "Asleep", capabilities: ["session-search"] }],
   remoteOk: { 7: true, 8: false },
+  sessions: [], remoteSessions: {},
 };
+const sessionsFor = bid => bid ? (state.remoteSessions[bid] || []) : state.sessions;
 /* Every request is held until the test answers it, the way a backend
    answers in its own time, and honours the signal the way api() does: an
    abort rejects at once with a cancelled error. */
@@ -57,10 +65,27 @@ const context = vm.createContext({
   sessionLocationTitle: session => session.cwd || "",
   fmtStamp: ts => "t" + ts,
   openSessionLocation: (bid, sid, session, seq) => opened.push({ bid, sid, seq }),
+  sessionsFor, findSessionMeta: (bid, sid) => sessionsFor(bid).find(s => s.id === sid),
+  sortNodeGroups: nodes => nodes, scheduledRunHidden: () => false,
+  plusIcon: () => el("svg", "plus"), xIcon: () => el("svg", "x"),
+  choiceSvg: kind => el("svg", "choice-" + kind), focusOnShow: () => true,
+  positionAnchoredMenu: () => ({ top: 0, left: 0 }),
+  /* the shared floats' door: every .dyn float goes, saying whether the
+     anchor's own was among them */
+  closeAllMenus: anchor => {
+    let was = false;
+    for (const menu of document.querySelectorAll(".dyn")) {
+      if (anchor && menu._anchor === anchor) was = true;
+      menu.remove();
+    }
+    return was;
+  },
 });
 vm.runInContext([
   "let navigationSearchSequence = 0;",
   between("function toastText(", "/* The console's one tone vocabulary"),
+  between("function choiceOptionNode(", "function closeChoiceMenu("),
+  between("function mergeSidebarRows(", "function renderSidebar("),
   between("const SEARCH_KIND_CHIPS =", "class SettingsView {"),
   "Object.assign(globalThis, { SearchView, SEARCH_PER_SESSION, SEARCH_PAGE, SEARCH_KIND_CHIPS });",
 ].join("\n"), context);
@@ -282,7 +307,7 @@ async function main() {
   assert.equal(live.goButton.textContent, "Cancel");
   assert.equal(stops, marker + 1, "a filter search is a destination of its own");
   assert.equal(JSON.stringify(live.navigationQuery), JSON.stringify({ query: "dashboard",
-    kinds: kindsExcept("tool").split(","), time: "any", order: "relevance", excluded: [] }));
+    kinds: kindsExcept("tool").split(","), time: "any", order: "relevance", excluded: [], picked: [] }));
   await answer();
   assert.equal(live.resultsBox.querySelectorAll(".search-hit").length, 1, "the results are replaced");
   assert.equal(live.lastCore.kinds, kindsExcept("tool"), "pages take the new filters");
@@ -422,7 +447,229 @@ async function main() {
   live.destroy();
   assert.deepEqual(toasts, []);
 
-  console.log("PASS: search results, the Show all button, its pages and continuations, a failed page's notice and label, pages cancelled by a new search or a closed tab but not by Back, and the filters that search again once results are up - never the draft in the box");
+  /* ---- chosen sessions ---- */
+  state.sessions = [
+    { id: 1, name: "Console polish", color: "#111111", updated_at: 100, order_at: 50, cwd: "/p/console" },
+    { id: 2, name: "Backup scheduler", color: "#222222", updated_at: 90, order_at: 40, cwd: "/p/backups" },
+    { id: 3, name: "Old notes", color: "#333333", updated_at: 10, order_at: 60, archived: true, cwd: "/p/notes" },
+    { id: 4, name: "Console polish task", task: { parent: 1 }, cwd: "/tmp/copy" },
+    { id: 9, name: "Pinned plan", color: "#999999", updated_at: 5, pinned: true, cwd: "/p/plan" },
+  ];
+  state.remoteSessions = {
+    7: [{ id: 5, name: "Garden sensors", color: "#444444", updated_at: 95, order_at: 45, cwd: "/srv/garden" }],
+    8: [{ id: 6, name: "Trail map", color: "#555555", updated_at: 80, order_at: 30, cwd: "/c/trail" }],
+  };
+  state.backends[0].capabilities = ["session-search", "session-search-sessions"];
+  const scoped = new SearchView({ id: "search", type: "search" });
+  document.body.appendChild(scoped.root);
+  const pickChips = () => scoped.sessionsBox.querySelectorAll(".search-pick");
+  const pickNames = () => pickChips().map(chip => chip.querySelector(".search-pick-label").textContent);
+  const menuPanel = () => document.querySelector(".search-pick-menu");
+  const pickRow = name => menuPanel().querySelectorAll(".search-pick-row").find(row =>
+    row.querySelector(".choice-option-label").textContent === name);
+  const groupNames = () => menuPanel().querySelectorAll(".search-pick-group").map(head =>
+    head.querySelector(".search-pick-node").textContent);
+  const scopedNode = name => [...scoped.nodesBox.children].find(chip =>
+    chip.querySelector(".search-chip-label").textContent === name);
+  const key = (name, init = {}) => new FakeEvent("keydown", { key: name, bubbles: true, ...init });
+
+  /* Nothing chosen: every session, said by the box and the row's chip. */
+  assert.equal(scoped.sessionsBox.children[0], scoped.allChip);
+  assert.equal(scoped.sessionsBox.children[1], scoped.addChip);
+  assert.ok(scoped.allChip.classList.contains("on"));
+  assert.equal(scoped.allChip.getAttribute("aria-pressed"), "true");
+  assert.equal(scoped.input.placeholder, "Search all session history");
+  assert.equal(scoped.input.getAttribute("aria-label"), "Search all session history");
+
+  /* The list: every backend's sessions in the sidebar's order (pins first,
+     archived last), tasks and nothing of their own, a stamp per row, an
+     offline backend's rows greyed. */
+  scoped.addChip.click();
+  assert.ok(menuPanel(), "the chip opens the pick list");
+  assert.equal(scoped.addChip.getAttribute("aria-expanded"), "true");
+  assert.equal(document.activeElement, scoped.pickMenu.filter, "the filter takes the keys");
+  assert.deepEqual(groupNames(), ["Studio", "Peer", "Asleep"]);
+  const studioRows = () => menuPanel().querySelectorAll(".search-pick-row")
+    .filter(row => row._key.startsWith("0:")).map(row => row.querySelector(".choice-option-label").textContent);
+  assert.deepEqual(studioRows(), ["Pinned plan", "Console polish", "Backup scheduler", "Old notes"],
+    "pins first, then recency, archived last, and no task");
+  assert.ok(pickRow("Old notes").querySelector(".pill"), "an archived session says so");
+  assert.equal(pickRow("Console polish").querySelector(".search-pick-when").textContent, "t100");
+  const asleepHead = menuPanel().querySelectorAll(".search-pick-group")[2];
+  assert.equal(asleepHead.querySelector(".search-pick-note").textContent, "offline");
+  assert.equal(pickRow("Trail map").disabled, true, "an offline backend's sessions cannot be chosen");
+  assert.equal(pickRow("Garden sensors").disabled, false);
+
+  /* A tick keeps the list open, marks its row and puts a chip in the row;
+     before any search it asks nothing. */
+  pickRow("Console polish").click();
+  assert.deepEqual([...scoped.picked], ["0:1"]);
+  assert.ok(menuPanel(), "a tick keeps the list open for the next");
+  assert.equal(pickRow("Console polish").getAttribute("aria-selected"), "true");
+  assert.ok(pickRow("Console polish").querySelector(".choice-check"), "the chosen row carries its tick");
+  assert.deepEqual(pickNames(), ["Console polish"]);
+  assert.equal(pickChips()[0].querySelector(".sess-dot").style.color, "#111111");
+  assert.equal(scoped.allChip.classList.contains("on"), false);
+  assert.equal(scoped.input.placeholder, "Search Console polish");
+  assert.equal(scoped.input.getAttribute("aria-label"), "Search Console polish");
+  assert.equal(requests.length, 0, "a pick before the first search asks nothing");
+
+  /* The filter narrows by name or folder; Enter ticks the lit row;
+     Escape clears the filter, then closes the list. */
+  const filter = scoped.pickMenu.filter;
+  filter.value = "garden";
+  filter.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+  assert.deepEqual(groupNames(), ["Peer"]);
+  filter.dispatchEvent(key("Enter"));
+  assert.deepEqual([...scoped.picked], ["0:1", "7:5"]);
+  assert.equal(scoped.input.placeholder, "Search 2 chosen sessions");
+  filter.value = "/p/back";
+  filter.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+  assert.deepEqual(studioRows(), ["Backup scheduler"], "a folder finds its session");
+  filter.value = "nothing like it";
+  filter.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+  assert.equal(menuPanel().querySelector(".choice-empty").textContent, "No session matches");
+  filter.dispatchEvent(key("Escape"));
+  assert.equal(filter.value, "", "Escape clears the filter first");
+  assert.ok(menuPanel());
+  /* the keys walk the rows that can be chosen, skipping the greyed ones */
+  filter.dispatchEvent(key("ArrowDown"));
+  assert.equal(scoped.pickMenu.active, "0:1");
+  for (let i = 0; i < 6; i++) filter.dispatchEvent(key("ArrowDown"));
+  assert.equal(scoped.pickMenu.active, "7:5", "the last row that can be chosen");
+  filter.dispatchEvent(key("Escape"));
+  assert.equal(menuPanel(), null, "a second Escape closes the list");
+  assert.equal(scoped.addChip.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, scoped.addChip, "focus goes back to the chip");
+
+  /* The chip toggles its list, and a list the shared floats took away is
+     known to be gone. */
+  scoped.addChip.click();
+  assert.ok(menuPanel());
+  scoped.addChip.click();
+  assert.equal(menuPanel(), null, "a press on the open list's chip closes it");
+  scoped.addChip.click();
+  context.closeAllMenus(null);
+  assert.equal(scoped.livePickMenu(), null);
+  assert.equal(scoped.addChip.getAttribute("aria-expanded"), "false");
+
+  /* With sessions chosen the backends follow them and cannot be pressed. */
+  assert.ok(scopedNode("Studio").classList.contains("following"));
+  assert.ok(scopedNode("Studio").classList.contains("on"));
+  assert.ok(scopedNode("Peer").classList.contains("on"));
+  assert.equal(scopedNode("Studio").getAttribute("aria-disabled"), "true");
+  assert.equal(scopedNode("Studio").title, "Follows the chosen sessions");
+  assert.equal(scopedNode("Asleep").disabled, true);
+  scopedNode("Studio").click();
+  assert.deepEqual([...scoped.excludedNodes], [], "a following chip changes nothing");
+
+  /* A search asks only the backends holding a chosen session, each for its
+     own of them, a Main's tasks with it. */
+  scoped.input.value = "retention";
+  let scopedSearch = scoped.runSearch();
+  await settle();
+  let asked = requests.splice(0);
+  assert.deepEqual(asked.map(request => request.bid).sort(), [0, 7]);
+  assert.equal(asked.find(request => request.bid === 0).params.get("sids"), "1,4");
+  assert.equal(asked.find(request => request.bid === 7).params.get("sids"), "5");
+  for (const request of asked) {
+    assert.equal(request.params.has("sid"), false, "the grouped answer, not one session's page");
+    assert.equal(request.params.get("per"), String(SEARCH_PER_SESSION));
+  }
+  for (const request of asked) request.resolve(request.bid ?
+    { total: 2, session_total: 1, sessions: [group(5, 2)] } :
+    { total: 3, session_total: 1, sessions: [group(1, 3)] });
+  await scopedSearch;
+  assert.match(scoped.statusBox.textContent, /5 matches in 2 sessions · searched 2 backends/);
+  assert.equal(scoped.lastCore.sids, undefined, "a page asks by its own session, whatever was chosen");
+  assert.deepEqual([...scoped.navigationQuery.picked], ["0:1", "7:5"], "the picks belong to the destination");
+
+  /* A chip's cross takes its session out and searches again at once. */
+  marker = stops;
+  pickChips()[0].querySelector(".search-pick-x").click();
+  await settle();
+  assert.deepEqual([...scoped.picked], ["7:5"]);
+  assert.deepEqual(pickNames(), ["Garden sensors"]);
+  assert.equal(scoped.input.placeholder, "Search Garden sensors");
+  asked = requests.splice(0);
+  assert.deepEqual(asked.map(request => [request.bid, request.params.get("sids")]), [[7, "5"]]);
+  assert.equal(stops, marker + 1);
+  for (const request of asked) request.resolve(empty);
+  await settle();
+
+  /* A renamed session renames its chip; one its backend no longer lists
+     keeps the name it had. */
+  state.remoteSessions[7][0].name = "Garden probes";
+  scoped.syncSessions();
+  assert.deepEqual(pickNames(), ["Garden probes"]);
+  state.remoteSessions[7] = [];
+  scoped.syncSessions();
+  assert.deepEqual(pickNames(), ["Garden probes"]);
+  state.remoteSessions[7] = [{ id: 5, name: "Garden sensors", color: "#444444", updated_at: 95, order_at: 45, cwd: "/srv/garden" }];
+  scoped.syncSessions();
+
+  /* A backend that cannot hold a search to its sessions offers them greyed,
+     a chosen one still able to come out, and is not searched. */
+  state.backends[0].capabilities = ["session-search"];
+  scoped.picked = ["0:2", "7:5"];
+  scoped.renderSessionChips(); scoped.renderNodeChips();
+  scoped.addChip.click();
+  const peerHead = menuPanel().querySelectorAll(".search-pick-group")[1];
+  assert.equal(peerHead.querySelector(".search-pick-note").textContent, "needs a Puppy upgrade");
+  assert.equal(pickRow("Garden sensors").disabled, false, "a chosen row can still be taken out");
+  context.closeAllMenus(null);
+  assert.equal(scopedNode("Peer").disabled, true);
+  scopedSearch = scoped.runSearch();
+  await settle();
+  asked = requests.splice(0);
+  assert.deepEqual(asked.map(request => [request.bid, request.params.get("sids")]), [[0, "2"]]);
+  for (const request of asked) request.resolve(empty);
+  await scopedSearch;
+  assert.match(scoped.statusBox.textContent, /1 backend skipped \(needs a Puppy upgrade\)/);
+  scoped.picked = ["7:5"];
+  scoped.renderSessionChips(); scoped.renderNodeChips();
+  await scoped.runSearch();
+  assert.equal(requests.length, 0);
+  assert.equal(scoped.statusBox.textContent, "None of the chosen sessions can be searched now");
+  state.backends[0].capabilities = ["session-search", "session-search-sessions"];
+
+  /* All sessions clears the picks and searches everywhere again; the
+     backend choices made before come back. */
+  scoped.picked = ["0:1"];
+  scoped.excludedNodes = new Set([7]);
+  scoped.renderSessionChips(); scoped.renderNodeChips();
+  assert.equal(scopedNode("Peer").classList.contains("following"), true);
+  scoped.allChip.click();
+  await settle();
+  assert.deepEqual([...scoped.picked], []);
+  asked = requests.splice(0);
+  assert.deepEqual(asked.map(request => request.bid), [0], "Peer stays left out as it was");
+  assert.equal(asked[0].params.has("sids"), false);
+  assert.equal(scoped.input.placeholder, "Search session history on Studio");
+  for (const request of asked) request.resolve(empty);
+  await settle();
+  assert.equal(scopedNode("Peer").classList.contains("following"), false);
+  scopedNode("Peer").click();
+  await settle();
+  for (const request of requests.splice(0)) request.resolve(empty);
+  await settle();
+  assert.equal(scoped.input.placeholder, "Search all session history");
+  scopedNode("Studio").click();
+  scopedNode("Peer").click();
+  await settle();
+  for (const request of requests.splice(0)) request.resolve(empty);
+  await settle();
+  assert.equal(scoped.input.placeholder, "Search session history", "nothing to search says no place");
+  scopedNode("Studio").click();
+  await settle();
+  for (const request of requests.splice(0)) request.resolve(empty);
+  await settle();
+  scoped.addChip.click();
+  scoped.destroy();
+  assert.equal(menuPanel(), null, "a closed tab takes its list with it");
+  assert.deepEqual(toasts, []);
+
+  console.log("PASS: search results, the Show all button, its pages and continuations, a failed page's notice and label, pages cancelled by a new search or a closed tab but not by Back, the filters that search again once results are up - never the draft in the box - and the chosen sessions: chips, the pick list, following backends, each backend held to its own sessions and their tasks, and a query box that says what it searches");
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

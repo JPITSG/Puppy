@@ -239,6 +239,8 @@ function engineCatalog(fast = false) {
 
   const search = Object.create(SearchView.prototype);
   search.nodesBox = mount(el("div")); search.excludedNodes = new Set([7]);
+  search.picked = []; search.pickedNames = new Map(); search.input = el("input");
+  search.sessionsBox = mount(el("div")); search.allChip = el("button"); search.addChip = el("button");
   state.views.search = search;
   update(); assert.equal(button(search.nodesBox, "Peer").disabled, true);
   state.remoteOk[7] = true; update();
