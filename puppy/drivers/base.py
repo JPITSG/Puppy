@@ -56,7 +56,8 @@ Normalized transcript event kinds (persisted):
                  (input_tokens plus any cache_read/cache_creation keys, so a
                  driver whose input already counts cached tokens must not
                  also emit those keys - it names that cached part
-                 cached_input_tokens, a subset of input_tokens), total output
+                 cached_input_tokens and cache_write_input_tokens, disjoint
+                 subsets of input_tokens), total output
                  tokens (including any reasoning_output_tokens subset) and
                  clock time for every engine. model_usage (optional) breaks
                  the turn down by model, {model: {the same usage keys}},
@@ -1035,6 +1036,10 @@ class Driver:
     def parse_line(self, line: str, ctx: dict) -> list:
         """One stdout line -> list of actions. ctx is a per-turn scratch dict."""
         raise NotImplementedError
+
+    async def final_usage(self, ctx: dict) -> dict:
+        """Usage fields available independently of a terminal protocol result."""
+        return {}
 
     def approval_payload(self, request_id: str, behavior: str, original_input: dict,
                          message: str = "", updated_permissions=None,

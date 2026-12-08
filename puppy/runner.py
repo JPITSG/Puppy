@@ -3673,6 +3673,8 @@ class SessionHub:
         text = "" if tool else \
             str(retry_fields.get("text") or "") if retry_fields else item
         got_result = False
+        end_event = None       # closing event for a run without a result row
+        reported_usage = None
         # a tool turn owns no prompt text; a retry's prompt is already there
         user_event_persisted = bool(tool) or retry_fields is not None
         user_seq = int(retry_fields.get("user_seq") or 0) if retry_fields else 0
@@ -4010,13 +4012,15 @@ class SessionHub:
                     retry_delay = ENGINE_RETRY_DELAYS[
                         min(attempt, len(ENGINE_RETRY_DELAYS)) - 1]
                     self._block_status = "error"
-                    self._emit("info", {
+                    retry_event = self._emit("info", {
                         "subtype": "engine_retry",
                         "text": "The engine reported a transient failure; "
                                 "retrying in {}s (attempt {} of {})".format(
                                     int(round(retry_delay)), attempt + 1,
                                     ENGINE_MAX_ATTEMPTS),
                         "attempt": attempt + 1, "delay": int(round(retry_delay))})
+                    if data.get("usage"):
+                        token_usage.record_turn(session, retry_event, data)
                     if driver.uses_stdin_stream:
                         self._close_stdin()
                     return
@@ -4322,7 +4326,7 @@ class SessionHub:
                     self._turn_stopping = True
                     timed_out = True
                     self._publish_steering_state(session)
-                    self._emit("error", {"text": f"Turn timeout after {int(timeout)}s - stopped"})
+                    end_event = self._emit("error", {"text": f"Turn timeout after {int(timeout)}s - stopped"})
                     # SIGINT first: the engine ends the commands it runs in
                     # sessions of their own, which a SIGKILL would orphan
                     self._signal_if_alive(self.proc, signal.SIGINT)
@@ -4525,6 +4529,8 @@ class SessionHub:
                             "info": info, "notice": act.get("notice")}))
                     elif a == "result":
                         self._turn_result_seen = True
+                        reported_usage = dict(act["data"])
+                        reported_usage.update(await driver.final_usage(ctx))
                         if self.interrupted and act["data"].get("stop_reason") in \
                                 ("cancelled", "canceled"):
                             # A persistent JSONL service still needs EOF before
@@ -4537,7 +4543,7 @@ class SessionHub:
                         pending_result = None
                         held_for_steer = False
                         continue_until = None
-                        settle_result(act["data"])
+                        settle_result(reported_usage)
 
                 self._publish_steering_state(session)
 
@@ -4600,19 +4606,20 @@ class SessionHub:
                 settle_result(pending_result)
             if not got_result:
                 if self.interrupted:
-                    self._emit("info", {"subtype": "interrupted", "text": "Turn interrupted by user"})
+                    end_event = self._emit("info", {"subtype": "interrupted", "text": "Turn interrupted by user"})
                 elif not timed_out:
                     # (a timeout has said so already: its exit is no news)
                     tail = self.stderr_tail.strip()[-1500:]
                     if driver_base.looks_like_auth_failure(tail):
                         driver_base.note_auth_failure(session["engine"], tail[-400:])
-                    self._emit("error", {"text": "Engine exited without a result"
-                                                 + (f" (exit {self.proc.returncode})" if self.proc.returncode else "")
-                                                 + (f"\n{tail}" if tail else "")})
+                    end_event = self._emit("error", {
+                        "text": "Engine exited without a result"
+                                + (f" (exit {self.proc.returncode})" if self.proc.returncode else "")
+                                + (f"\n{tail}" if tail else "")})
         except Exception as e:
             log.exception("turn failed for session %s", self.id)
             try:
-                self._emit("error", {"text": f"Internal error: {e}"})
+                end_event = self._emit("error", {"text": f"Internal error: {e}"})
             except Exception:
                 pass
         finally:
@@ -4633,6 +4640,17 @@ class SessionHub:
                     await self.proc.wait()
             if stderr_task is not None:
                 stderr_task.cancel()
+            if engine_ran and not got_result:
+                # Stop, timeout and EOF keep their usual transcript endings.
+                # Completed model requests still belong in the ledger.
+                try:
+                    usage = reported_usage if reported_usage is not None else await driver.final_usage(ctx)
+                    if usage.get("usage"):
+                        if end_event is None:
+                            end_event = self._emit("info", {"subtype": "interrupted", "text": "Turn interrupted"})
+                        token_usage.record_turn(session, end_event, usage)
+                except Exception:
+                    log.warning("could not account for unfinished session %s", self.id, exc_info=True)
             # This attempt has stopped reading the engine. Persist the missing
             # outcomes before turn_done or a queued/retried turn can start;
             # background pauses and protocol grace periods never reach here.

@@ -817,6 +817,11 @@ send({"id": turn_request["id"], "result": {
 prompt_text = turn_request["params"]["input"][0]["text"]
 if prompt_text.endswith("interrupt fake turn") or \
         prompt_text.endswith("stop guard fake turn"):
+    send({"method": "thread/tokenUsage/updated", "params": {
+        "threadId": thread_id, "turnId": turn_id,
+        "tokenUsage": {"last": {"inputTokens": 21, "cachedInputTokens": 10,
+                                "cacheWriteInputTokens": 7, "outputTokens": 4,
+                                "reasoningOutputTokens": 1}}}})
     interrupt = read()
     if interrupt.get("method") != "turn/interrupt" or \
             interrupt.get("params") != {"threadId": thread_id, "turnId": turn_id}:
@@ -1147,6 +1152,10 @@ with open(os.environ["PUPPY_FAKE_CODEX_LOG"], "a", encoding="utf-8") as handle:
                        if event["kind"] == "info" and
                        event["data"].get("subtype") == "interrupted"]
         assert interrupted, db.get_events(sid)[-5:]
+        ref = "turn:{}:{}".format(sid, interrupted[-1]["seq"])
+        stopped_rows = [entry for row in db.query("SELECT value FROM meta WHERE key GLOB 'token_usage.*'")
+                        for entry in json.loads(row["value"])["rows"] if entry[0] == ref]
+        assert [row[6:] for row in stopped_rows] == [[4, 4, 10, 7, 1]]
 
         invocations = [json.loads(line) for line in
                        log_path.read_text(encoding="utf-8").splitlines()]

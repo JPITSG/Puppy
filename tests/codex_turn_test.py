@@ -68,8 +68,49 @@ def status_of(actions):
     return action["msg"]["text"]
 
 
+def live_usage(driver):
+    ctx = turn_context(driver)
+
+    def update(thread, turn, last, total=None):
+        body = {"last": last}
+        if total is not None:
+            body["total"] = total
+        driver.parse_line(json.dumps({"method": "thread/tokenUsage/updated", "params": {
+            "threadId": thread, "turnId": turn, "tokenUsage": body}}), ctx)
+
+    before = {"inputTokens": 1000, "outputTokens": 80}
+    ctx.update(phase="turn", turn_id="")
+    update(THREAD, "previous", {"inputTokens": 60}, before)
+    ctx.update(phase="running", turn_id=TURN)
+    update(THREAD, TURN, {"inputTokens": 60}, before)  # restored snapshot
+    update("other-thread", TURN, before, before)
+    update(THREAD, "other-turn", before, before)
+    assert not any(ctx["usage"].values())
+    last = {"inputTokens": 40, "cachedInputTokens": 18, "cacheWriteInputTokens": 8,
+            "outputTokens": 5, "reasoningOutputTokens": 2}
+    total = {"inputTokens": 1040, "cachedInputTokens": 218, "cacheWriteInputTokens": 108,
+             "outputTokens": 85, "reasoningOutputTokens": 32}
+    # Subset counters missing from the replay first appear here.
+    update(THREAD, TURN, last, total)
+    update(THREAD, TURN, last, total)
+    update(THREAD, TURN, last)  # an older server's last-only snapshot
+    total = {k: v + last[k] for k, v in total.items()}
+    update(THREAD, TURN, last, total)
+    assert ctx["usage"] == {"input_tokens": 80, "cached_input_tokens": 36,
+                            "cache_write_input_tokens": 16, "output_tokens": 10,
+                            "reasoning_output_tokens": 4}
+    # A reset cannot erase usage already reported in this turn. An estimate
+    # after compaction changes the context display alone.
+    update(THREAD, TURN, last, last)
+    update(THREAD, TURN, {"totalTokens": 600}, last)
+    assert ctx["context_used"] == 600
+    assert ctx["usage"]["input_tokens"] == 120
+    assert ctx["usage"]["cache_write_input_tokens"] == 24
+
+
 def checks():
     driver = CodexDriver()
+    live_usage(driver)
 
     # The runner builds the context immediately before spawning the process,
     # so the stamp dates the turn itself.
@@ -108,8 +149,8 @@ def checks():
             "text": "You've hit your usage limit."}}], actions
         assert ctx["last_error"] == "You've hit your usage limit."
 
-    print("PASS: codex turn-start grace masks the CLI's own retries, keeps "
-          "later ones and every real failure")
+    print("PASS: Codex live usage across resume, repeats and counter resets; "
+          "turn-start grace masks the CLI's own retries and keeps real failures")
 
 
 try:

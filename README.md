@@ -1351,8 +1351,11 @@ for yours. See [worker threads](docs/worker-pools.md).
   instance is unreachable is reported once the connection returns.
 - **Token usage.** Every node keeps a ledger of the tokens its engines used:
   each session turn as it ends, split by model where the engine breaks a turn
-  down (Claude Code's subagents and helper calls), plus spawned agents and
-  session-title runs. The chart button in the footer, between the schedules
+  down, plus spawned agents and session-title runs. Codex uses its recorded
+  per-turn usage when available, including compaction and native subagent
+  responses attributed to that turn. Cache reads and writes each come out
+  of input once. A stopped run counts the usage Puppy can recover.
+  The chart button in the footer, between the schedules
   clock and the notification tray, opens a sheet that asks the instance and every reachable
   backend at once and names any it could not ask. Pick the last 24 hours,
   7, 30 or 90 days, or all of it; tiles give the total, fresh input, cache reads

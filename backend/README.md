@@ -658,9 +658,13 @@ See [the complete contract and required manual config preparation](../docs/timeo
 Every node counts the tokens its engines use and serves them at `GET
 /api/token-usage?since=&until=&step=&offset=` behind the additive
 `token-usage` capability. Each session turn is recorded as it ends - split by
-model where the engine breaks the turn down (Claude Code's `modelUsage`) -
+model where the engine breaks the turn down -
 and so is each spawned agent and title job, as one exact-shape meta record
 per UTC day, `token_usage.<YYYY-MM-DD>` (format 2), in the node's own database.
+Codex uses the local rollout's reported turn totals, including compaction
+and attributable native subagent work. It falls back to live notifications
+when the turn has no readable usage record. Both reads and writes are
+subsets of its input, and reasoning is part of output.
 Existing ledgers require manual preparation for this format before upgrade.
 A record of any other shape stops the node at startup rather than being repaired.
 The report sums the requested span per hour (`step=3600`) or per day

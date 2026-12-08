@@ -39,9 +39,9 @@ import re
 import shutil
 import time
 
-from puppy import __version__, quota
+from puppy import __version__, quota, workers
 from puppy.drivers import base as driver_base
-from puppy.drivers import messages
+from puppy.drivers import codex_usage, messages
 from puppy.drivers.base import Driver, ToolUnavailable, tool_name
 from puppy.user_paths import service_home
 
@@ -799,52 +799,52 @@ def _error_text(value, fallback="Codex request failed") -> str:
     return fallback
 
 
-_USAGE_FIELDS = {
-    "input_tokens": "inputTokens",
-    "output_tokens": "outputTokens",
-    "cached_input_tokens": "cachedInputTokens",
-    "reasoning_output_tokens": "reasoningOutputTokens",
-}
-
-
 def _usage_breakdown(block) -> dict:
     """Normalize one camelCase token breakdown to Puppy's usage vocabulary."""
     if not isinstance(block, dict):
         return {}
     out = {}
-    for target, origin in _USAGE_FIELDS.items():
+    for target, origin in codex_usage.FIELDS.items():
         value = block.get(origin)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            out[target] = int(value)
+        if type(value) is int and 0 <= value < 2**63:
+            out[target] = value
     return out
 
 
 def _accumulate_usage(value, ctx: dict) -> None:
-    """Verified against codex-cli 0.152.1: thread/tokenUsage/updated fires once
-    per model response, ``last`` being that response and ``total`` the
-    thread's running sum. The turn's usage is the sum of ``total`` deltas
-    since the turn's first notification (which contributes its own ``last``),
-    so a repeated notification adds nothing and a resumed thread's history is
-    never counted; the latest response's input plus output is the context in
-    use against ``modelContextWindow``."""
+    """Track context occupancy and the turn's live fallback counts. The
+    thread total can repeat, including in a rate-limit update. Without a
+    baseline on resume, the first snapshot contributes only its last request."""
     if not isinstance(value, dict):
         return
     last = _usage_breakdown(value.get("last"))
     total = _usage_breakdown(value.get("total"))
-    previous = ctx.get("usage_total_prev")
-    if previous is None or not total:
-        delta = last
-    else:
-        delta = {key: total[key] - int(previous.get(key, 0)) for key in total}
     usage = dict(ctx.get("usage") or {})
-    for key, amount in delta.items():
-        usage[key] = int(usage.get(key, 0)) + amount
+    previous = ctx.setdefault("usage_total_prev", {})
+    for key in total.keys() | last.keys():
+        # A first counter belongs to the whole resumed thread. Only its last
+        # response is ours. A last-only update advances a known baseline too.
+        if key in total:
+            if key in previous or ctx.get("first_turn"):
+                amount = total[key] - previous.get(key, 0)
+            else:
+                amount = last.get(key, 0)
+            previous[key] = total[key]
+            if amount < 0:  # the counter restarted
+                amount = last.get(key, 0)
+        else:
+            amount = last[key]
+            if key in previous or ctx.get("first_turn"):
+                previous[key] = previous.get(key, 0) + amount
+        usage[key] = usage.get(key, 0) + amount
     ctx["usage"] = usage
-    if total:
-        ctx["usage_total_prev"] = total
-    if last:
-        ctx["context_used"] = int(last.get("input_tokens", 0)) + \
-            int(last.get("output_tokens", 0))
+    # After compaction the CLI can publish a context estimate with only
+    # totalTokens populated. It describes occupancy, never expenditure.
+    size = value["last"].get("totalTokens") if isinstance(value.get("last"), dict) else None
+    if type(size) is int and size >= 0:
+        ctx["context_used"] = size
+    elif last:
+        ctx["context_used"] = last.get("input_tokens", 0) + last.get("output_tokens", 0)
     window = value.get("modelContextWindow")
     if isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:
         ctx["context_window"] = int(window)
@@ -1082,6 +1082,7 @@ class CodexDriver(Driver):
             # the runner builds this context immediately before spawning the
             # process, so it dates the turn itself for the retry grace
             "started_at": time.monotonic(),
+            "started_wall": time.time(),
             "first_turn": bool(first_turn),
             "native_session_id": str(session.get("native_session_id") or ""),
             "thread_id": "",
@@ -1108,6 +1109,18 @@ class CodexDriver(Driver):
             "last_error": "",
             "completed": False,
         }
+
+    async def final_usage(self, ctx):
+        if not ctx.get("turn_id") or not ctx.get("thread_id") or ctx.get("tool") == "undo":
+            return {}
+        if ctx.get("rollout_path") or ctx.get("child_rollouts"):
+            try:
+                return await asyncio.wait_for(
+                    workers.history.run(codex_usage.final_usage, ctx, _codex_home()),
+                    timeout=codex_usage.READ_SECONDS + 1)
+            except Exception:
+                log.warning("could not read native turn usage; using live token counts", exc_info=True)
+        return {"usage": dict(ctx["usage"])} if ctx.get("usage") else {}
 
     def initial_stdin(self, session, prompt, tool=None):
         return [_rpc(_ID_INITIALIZE, "initialize", {
@@ -1265,10 +1278,13 @@ class CodexDriver(Driver):
                 return self._protocol_failure(
                     "Codex app-server did not return a thread id")
             ctx["thread_id"] = thread_id
+            if thread.get("path"):
+                ctx["rollout_path"] = thread["path"]
             ctx["phase"] = "turn"
             actions = [{"a": "native_id", "id": thread_id}]
             model = str(result.get("model") or "")
             if model:
+                ctx["served_model"] = model
                 actions.append({"a": "model", "model": model})
             if ctx.get("tool") == "compact":
                 actions.append({"a": "stdin", "data": _rpc(
@@ -1533,10 +1549,17 @@ class CodexDriver(Driver):
         if method == "thread/started":
             thread = params.get("thread") if isinstance(params.get("thread"), dict) else {}
             thread_id = str(thread.get("id") or "")
-            if not thread_id or (ctx.get("thread_id") and
-                                 thread_id != ctx["thread_id"]):
+            if not thread_id:
+                return []
+            parent = thread.get("parentThreadId")
+            if parent or (ctx.get("thread_id") and thread_id != ctx["thread_id"]):
+                if isinstance(parent, str) and thread.get("path") and \
+                        (parent == ctx.get("thread_id") or parent in ctx.get("child_rollouts", {})):
+                    ctx.setdefault("child_rollouts", {})[thread_id] = thread["path"]
                 return []
             ctx["thread_id"] = thread_id
+            if thread.get("path"):
+                ctx["rollout_path"] = thread["path"]
             return [{"a": "native_id", "id": thread_id}]
 
         if method == "turn/started":
@@ -1544,6 +1567,8 @@ class CodexDriver(Driver):
                 return []
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             turn_id = str(turn.get("id") or params.get("turnId") or "")
+            if ctx.get("turn_id") and turn_id != ctx["turn_id"]:
+                return []
             if turn_id:
                 ctx["turn_id"] = turn_id
             ctx["phase"] = "running"
@@ -1560,6 +1585,14 @@ class CodexDriver(Driver):
                     else self._item_completed(item, ctx))
 
         if method == "thread/tokenUsage/updated":
+            if params.get("threadId") != ctx.get("thread_id") or ctx.get("completed"):
+                return []
+            if not ctx.get("turn_id") and ctx.get("phase") == "turn":
+                # Resume may replay the previous turn before ours starts.
+                value = params.get("tokenUsage")
+                if isinstance(value, dict):
+                    ctx["usage_total_prev"] = _usage_breakdown(value.get("total"))
+                return []
             if not ctx.get("turn_id") or \
                     str(params.get("turnId") or "") != ctx["turn_id"]:
                 return []
@@ -1590,6 +1623,8 @@ class CodexDriver(Driver):
             if not self._active_params(params, ctx, require_turn=True):
                 return []
             model = str(params.get("toModel") or "")
+            if model:
+                ctx["served_model"] = model
             return [{"a": "model", "model": model}] if model else []
 
         if method == "error":

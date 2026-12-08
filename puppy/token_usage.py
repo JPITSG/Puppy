@@ -9,8 +9,8 @@ per UTC day, ``token_usage.<YYYY-MM-DD>``::
                             input, output, cache_read, cache_write,
                             reasoning], ...]}
 
-A row is one engine run's tokens on one model: a session's turn (its persisted
-``result`` event, ``ref`` = ``turn:<session>:<seq>``), a spawned agent or a
+A row is one engine run's tokens on one model: a session's turn (its closing
+event, ``ref`` = ``turn:<session>:<seq>``), a spawned agent or a
 title job (``spawn:<job>:<started>``; each later round of a continued
 conversation is ``spawn:<job>:<started>#<round>``). A turn that used several
 models (a Claude turn whose subagents or background calls ran on another
@@ -75,11 +75,11 @@ def counts(usage):
     The drivers' vocabulary (drivers/base.py): the input a turn read is
     ``input_tokens`` plus any ``cache_read_input_tokens`` and
     ``cache_creation_input_tokens`` - a driver whose ``input_tokens`` already
-    counts its cached part reports that part as ``cached_input_tokens``
-    instead, a subset like ``reasoning_output_tokens`` is of the output. So
+    counts its cached part reports the read and written subsets as
+    ``cached_input_tokens`` and ``cache_write_input_tokens`` respectively. So
     the cache reads are whichever cached part was reported, the cache writes
-    the creation count, the fresh input what remains, and the output the whole
-    generated output with its reasoning part beside it.
+    whichever written part was reported, and the fresh input what remains.
+    The output includes its reasoning part.
     """
     if not isinstance(usage, dict):
         return None
@@ -87,10 +87,11 @@ def counts(usage):
     read = _count(usage.get("cache_read_input_tokens"))
     write = _count(usage.get("cache_creation_input_tokens"))
     cached_subset = min(base, _count(usage.get("cached_input_tokens")))
+    written_subset = min(base - cached_subset, _count(usage.get("cache_write_input_tokens")))
     output = _count(usage.get("output_tokens"))
     reasoning = min(output, _count(usage.get("reasoning_output_tokens")))
-    value = {"input": base - cached_subset, "output": output,
-             "cache_read": read + cached_subset, "cache_write": write,
+    value = {"input": base - cached_subset - written_subset, "output": output,
+             "cache_read": read + cached_subset, "cache_write": write + written_subset,
              "reasoning": reasoning}
     if not any(value[key] for key in ("input", "output", "cache_read", "cache_write")):
         return None
@@ -243,7 +244,7 @@ def _model_rows(ref, at, session, source, engine, model, usage, model_usage):
 
 
 def turn_rows(session: dict, event: dict) -> list:
-    """The ledger rows of one persisted ``result`` event of ``session``."""
+    """The ledger rows for the session run identified by its closing event."""
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     sid = int(session["id"])
     model = session.get("last_model") or session.get("model") or ""
@@ -252,10 +253,12 @@ def turn_rows(session: dict, event: dict) -> list:
                        data.get("model_usage"))
 
 
-def record_turn(session: dict, event: dict) -> None:
-    """Count a turn the runner just finished. Never raises: a ledger that
-    cannot be written must not fail the turn it describes."""
+def record_turn(session: dict, event: dict, usage_data=None) -> None:
+    """Count a run against its closing event, including one stopped before a
+    result. Never let a ledger failure change the outcome of that run."""
     try:
+        if usage_data is not None:
+            event = dict(event, data=usage_data)
         store(turn_rows(session, event))
     except Exception:
         log.warning("could not record token usage for session %s", session.get("id"),
@@ -275,7 +278,7 @@ def job_rows(job) -> list:
         ("#{}".format(rounds) if rounds > 1 else "")
     return _model_rows(ref, at, session,
                        source, job.engine, job.model_used or job.model, job.usage,
-                       None)
+                       getattr(job, "model_usage", None))
 
 
 def record_job(job) -> None:

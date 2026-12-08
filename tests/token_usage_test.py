@@ -3,9 +3,8 @@
 day records every engine run is counted in (turns, spawned agents, title
 jobs) with each ref counted once, the exact persisted shape refused rather
 than repaired, the report's buckets, totals, sessions and jobs, the route on
-both runtimes with its capability and refusals, and fixture engines speaking
-claude's stream-json through the real runner - a turn broken down by model
-and one that is not. No engine, network or quota."""
+both runtimes with its capability and refusals, and fixture engines through
+the real runner and spawn executor. No engine, network or quota."""
 from __future__ import annotations
 
 import asyncio
@@ -13,11 +12,12 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 from unittest.mock import patch
 
-MODE = sys.argv[1] if sys.argv[1:2] in (["--fixture"], ["--fixture-plain"]) else ""
+MODE = sys.argv[1] if sys.argv[1:] and sys.argv[1].startswith("--fixture") else ""
 
 
 def fixture(split: bool):
@@ -60,8 +60,51 @@ def fixture(split: bool):
         pass
 
 
+def codex_fixture(mode):
+    """One response plus a compaction missing from the context notifications."""
+    def read():
+        return json.loads(sys.stdin.readline())
+
+    def send(frame):
+        print(json.dumps(frame), flush=True)
+
+    init = read()
+    send({"id": init["id"], "result": {}})
+    read()  # initialized
+    thread = read()
+    path = Path(os.environ["CODEX_HOME"]) / "sessions" / "rollout-fixture-thread.jsonl"
+    send({"id": thread["id"], "result": {"thread": {"id": "thread", "path": str(path)},
+                                          "model": "fixture"}})
+    request = read()
+    turn_id = str(os.getpid())
+    turn = {"id": turn_id, "status": "inProgress"}
+    send({"id": request["id"], "result": {"turn": turn}})
+    last = {"inputTokens": 100, "cachedInputTokens": 60, "cacheWriteInputTokens": 30,
+            "outputTokens": 10, "reasoningOutputTokens": 4}
+    usage = {"input_tokens": 130, "output_tokens": 12, "cached_input_tokens": 60,
+             "cache_write_input_tokens": 40, "reasoning_output_tokens": 4, "total_tokens": 142}
+    path.write_text(json.dumps({"type": "token_usage_record", "payload": {
+        "thread_id": "thread", "turn_id": turn_id, "response_id": "last",
+        "turn_token_usage": usage}}) + "\n")
+    send({"method": "thread/tokenUsage/updated", "params": {"threadId": "thread",
+          "turnId": turn_id, "tokenUsage": {"last": last, "total": last}}})
+    if mode.endswith("-eof"):
+        return
+    if mode.endswith("-wait"):
+        sys.stdin.read()
+        return
+    send({"method": "item/completed", "params": {"threadId": "thread", "turnId": turn_id,
+          "item": {"id": "answer", "type": "agentMessage", "text": "Done"}}})
+    send({"method": "turn/completed", "params": {"threadId": "thread",
+          "turn": {"id": turn_id, "status": "completed"}}})
+    sys.stdin.read()
+
+
 if MODE:
-    fixture(MODE == "--fixture")
+    if MODE.startswith("--fixture-codex"):
+        codex_fixture(MODE)
+    else:
+        fixture(MODE == "--fixture")
     raise SystemExit
 
 BASE = Path(__file__).resolve().parent.parent
@@ -71,7 +114,7 @@ ROOT = private_root("token-usage-")
 os.environ["PUPPY_DATA"] = str(ROOT / "data")
 
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
-from puppy import config, db, protocol, runner, token_usage  # noqa: E402
+from puppy import config, db, protocol, runner, spawn_exec, token_usage  # noqa: E402
 from puppy.drivers import get_driver  # noqa: E402
 from puppy.web import build_app  # noqa: E402
 from backend.puppy_backend.app import build_app as backend_app  # noqa: E402
@@ -108,6 +151,13 @@ def vocabulary():
                    "cached_input_tokens": 450176, "reasoning_output_tokens": 156}) == {
         "input": 48098, "output": 781, "cache_read": 450176, "cache_write": 0,
         "reasoning": 156}
+    assert counts({"input_tokens": 12000, "cached_input_tokens": 4000,
+                   "cache_write_input_tokens": 7000, "output_tokens": 200,
+                   "reasoning_output_tokens": 50}) == {
+        "input": 1000, "cache_read": 4000, "cache_write": 7000, "output": 200,
+        "reasoning": 50}
+    assert counts({"input_tokens": 10, "cached_input_tokens": 7,
+                   "cache_write_input_tokens": 6})["cache_write"] == 3
     # opencode: claude's vocabulary with a reasoning subset of the output
     assert counts({"input_tokens": 687, "output_tokens": 12522,
                    "reasoning_output_tokens": 10671, "cache_read_input_tokens": 1530752,
@@ -123,6 +173,81 @@ def vocabulary():
         "input": 0, "output": 0, "cache_read": 10, "cache_write": 0, "reasoning": 0}
     assert counts({"output_tokens": 5, "reasoning_output_tokens": 9})["reasoning"] == 5
     assert counts({"input_tokens": 12.7})["input"] == 12
+
+
+async def codex_records():
+    home = ROOT / "codex"
+    directory = home / "sessions"
+    directory.mkdir(parents=True)
+
+    def amounts(i, o, r=0, w=0, think=0):
+        return {"input_tokens": i, "output_tokens": o, "cached_input_tokens": r,
+                "cache_write_input_tokens": w, "reasoning_output_tokens": think,
+                "total_tokens": i + o}
+
+    def receipt(thread, turn, root, response, model, usage, total=None):
+        return {"type": "token_usage_record", "payload": {
+            "thread_id": thread, "turn_id": turn, "root_turn_id": root,
+            "response_id": response, "model": model, "usage": usage,
+            "turn_token_usage": total or usage, "thread_token_usage": amounts(999999, 3000)}}
+
+    def rollout(thread, rows):
+        p = directory / ("rollout-demo-" + thread + ".jsonl")
+        p.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return str(p)
+
+    active = "this-turn"
+    main = amounts(12000, 200, 4000, 7000, 50)
+    compact = amounts(3000, 250, 1500, 1000)
+    both = amounts(15000, 450, 5500, 8000, 50)
+    helper = amounts(120, 10, 70, 30, 2)
+    another = amounts(999, 10)
+    final = receipt("main", active, active, "b", "compact-model", compact, both)
+    path = rollout("main", [
+        receipt("main", "old", "old", "old-response", "old-model", another),
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": active}},
+        receipt("main", active, active, "a", "main-model", main),
+        {"type": "response_item", "payload": "x" * 300000}, final, final,
+        receipt("forked-parent", active, active, "foreign", "foreign", another)])
+    with open(path, "ab") as stream:
+        stream.write(b'{"type":"token_usage_record","payload":')  # partial tail
+    child = rollout("child", [
+        receipt("main", active, active, "a", "main-model", main),  # copied fork history
+        receipt("child", "first", active, "c1", "helper", helper),
+        receipt("child", "second", active, "c2", "helper", helper),
+        receipt("child", "other-turn", "other-root", "c3", "helper", another)])
+    grandchild = rollout("grandchild", [
+        receipt("grandchild", "nested", active, "d", "nested-model", helper)])
+    with sqlite3.connect(str(home / "state_5.sqlite")) as db_index:
+        db_index.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT, updated_at INTEGER)")
+        db_index.execute("CREATE TABLE thread_spawn_edges(parent_thread_id TEXT, child_thread_id TEXT)")
+        db_index.executemany("INSERT INTO threads VALUES(?,?,?)",
+                             [("child", child, NOON), ("grandchild", grandchild, NOON)])
+        db_index.executemany("INSERT INTO thread_spawn_edges VALUES(?,?)",
+                             [("main", "child"), ("child", "grandchild")])
+    ctx = {"thread_id": "main", "turn_id": active, "rollout_path": path,
+           "child_rollouts": {"child": child},
+           "started_wall": NOON, "served_model": "main-model",
+           "usage": {"input_tokens": 12000, "output_tokens": 200}}
+    with patch.dict(os.environ, {"CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)}):
+        driver = get_driver("codex")
+        result = await driver.final_usage(ctx)
+        assert token_usage.counts(result["usage"]) == {
+            "input": 1560, "output": 480, "cache_read": 5710, "cache_write": 8090, "reasoning": 56}
+        assert {k: v["input_tokens"] for k, v in result["model_usage"].items()} == {
+            "main-model": 12000, "compact-model": 3000, "helper": 240, "nested-model": 120}
+        (home / "state_5.sqlite").unlink()
+        ctx.pop("child_rollouts")
+        # A retained cumulative receipt still covers the whole turn after an
+        # older part of the rollout went away. A partial split cannot replace it.
+        rollout("main", [final])
+        assert (await driver.final_usage(ctx))["usage"]["input_tokens"] == 15000
+        for rows in ([receipt("main", "old", "old", "e", "old", another)],
+                     [receipt("main", active, active, "e", "bad", another, {"total_tokens": 999})]):
+            rollout("main", rows)
+            assert (await driver.final_usage(ctx))["usage"] == ctx["usage"]
+        os.unlink(path)
+        assert (await driver.final_usage(ctx))["usage"] == ctx["usage"]
 
 
 def rows_and_store():
@@ -438,10 +563,10 @@ async def frame(ws, kind, timeout=10):
             return message
 
 
-async def fixture_turn(mode: str):
+async def fixture_turn(mode: str, engine="claude"):
     """One prompt through the real runner against a fixture engine."""
-    driver = get_driver("claude")
-    sid = db.create_session("Usage fixture " + mode, "claude", str(ROOT), "", "", "", "default")
+    driver = get_driver(engine)
+    sid = db.create_session("Usage fixture " + mode, engine, str(ROOT), "", "", "", driver.default_permission())
     hub = runner.hub(sid)
 
     def command(*args, **kwargs):
@@ -463,8 +588,7 @@ async def fixture_turn(mode: str):
                 await hub.kill()
             if hub.turn_task:
                 await asyncio.gather(hub.turn_task, return_exceptions=True)
-    result = [event for event in db.get_events(sid) if event["kind"] == "result"][-1]
-    return sid, result
+    return sid, db.get_events(sid)[-1]
 
 
 async def through_the_runner():
@@ -501,10 +625,46 @@ async def through_the_runner():
             ("turn:{}:{}".format(plain_sid, plain["seq"]), "claude-fixture-5[1m]",
              [10, 200, 3000, 40, 0])], rows
 
+        with patch.dict(os.environ, {"CODEX_HOME": str(ROOT / "codex")}):
+            request = dict(engine="codex", model="", effort="", permission_mode="read-only",
+                           prompt="title", cwd=str(ROOT), idle_timeout_s=10, max_runtime_s=20)
+            for mode in ("--fixture-codex", "--fixture-codex-eof"):
+                clear()
+                sid, event = await fixture_turn(mode, "codex")
+                if mode.endswith("-eof"):
+                    assert event["kind"] == "error" and "without a result" in event["data"]["text"]
+                else:
+                    assert event["kind"] == "result" and event["data"]["usage"]["input_tokens"] == 130
+                # The session and a title job each ran the same fixture once.
+                job = spawn_exec.SpawnJob(request, ("title",))
+                with patch.object(get_driver("codex"), "build_cmd",
+                                  return_value=[sys.executable, str(Path(__file__).resolve()), mode]):
+                    await job.run()
+                assert job.status == ("failed" if mode.endswith("-eof") else "done")
+                report = token_usage.report(time.time() - 60, time.time() + 1)
+                assert report["totals"] == dict(input=60, output=24, cache_read=120,
+                                                cache_write=80, reasoning=8, turns=1), report
+                assert report["jobs"]["title"]["turns"] == 1
+            clear()
+            job = spawn_exec.SpawnJob(request, ("remote",))
+            with patch.object(get_driver("codex"), "build_cmd",
+                              return_value=[sys.executable, str(Path(__file__).resolve()), "--fixture-codex-wait"]):
+                job.task = asyncio.create_task(job.run())
+                deadline = time.monotonic() + 10
+                while job.last_progress_kind != "token progress":
+                    assert time.monotonic() < deadline and not job.task.done()
+                    await asyncio.sleep(.01)
+                await spawn_exec.manager().cancel(job, "Fixture stopped")
+            assert job.status == "cancelled"
+            report = token_usage.report(time.time() - 60, time.time() + 1)
+            assert report["jobs"]["spawn"] == dict(input=30, output=12, cache_read=60,
+                                                    cache_write=40, reasoning=4, turns=1)
+
 
 async def main():
     try:
         vocabulary()
+        await codex_records()
         rows_and_store()
         persisted_shape()
         garden = reports()
@@ -513,7 +673,8 @@ async def main():
         await through_the_runner()
         print("PASS: token ledger vocabulary, day records counted once per ref, exact shape "
               "refused rather than repaired, the report, the route and capability on both "
-              "runtimes, and fixture turns through the runner split by model")
+              "runtimes, Codex compaction and native subagent receipts, and "
+              "completed or stopped fixture runs through the runner and spawn executor")
     finally:
         import shutil
         shutil.rmtree(ROOT, ignore_errors=True)

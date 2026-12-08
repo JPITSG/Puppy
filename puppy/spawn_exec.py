@@ -388,6 +388,7 @@ class SpawnJob:
         self.stop_reason = ""
         self.model_used = ""
         self.usage = {}
+        self.model_usage = {}
         self.denials = 0
         self.tool_calls = 0
         self.last_tool = ""
@@ -624,6 +625,7 @@ class SpawnJob:
         self.error = ""
         self.stop_reason = ""
         self.usage = {}
+        self.model_usage = {}
         self.denials = 0
         self.tool_calls = 0
         self.last_tool = ""
@@ -768,6 +770,8 @@ class SpawnJob:
                 stderr_tail[0] = (stderr_tail[0] + chunk)[-4000:]
 
         result = None
+        ctx = None
+        stopped = None
         stderr_task = None
         read_task = None
         limit_task = None
@@ -815,7 +819,7 @@ class SpawnJob:
             while result is None:
                 remaining = self.deadline - time.monotonic()
                 if remaining <= 0:
-                    self._finish(*self.expiry())
+                    stopped = self.expiry()
                     break
                 if read_task is None:
                     read_task = asyncio.ensure_future(
@@ -863,24 +867,40 @@ class SpawnJob:
                     if outcome is not None:
                         result = outcome
         except asyncio.CancelledError:
-            self._finish(self.cancel_status or "cancelled",
-                         self.error or "the spawned agent was cancelled")
+            stopped = (self.cancel_status or "cancelled",
+                       self.error or "the spawned agent was cancelled")
         except places.NotAnswering as exc:
-            self._finish("failed", "working directory unavailable: {}".format(exc))
+            stopped = ("failed", "working directory unavailable: {}".format(exc))
         except Exception as exc:
             log.exception("spawn %s failed", self.id)
-            self._finish("failed", "spawned agent error: {}".format(exc))
+            stopped = ("failed", "spawned agent error: {}".format(exc))
         finally:
             for pending in (read_task, limit_task):
                 if pending is not None and not pending.done():
                     pending.cancel()
-            if result is not None:
+            accounting = dict(result or {})
+            try:
+                if stopped:
+                    await self._stop_process(immediate=True)
+                if ctx is not None:
+                    accounting.update(await driver.final_usage(ctx))
+            except asyncio.CancelledError:
+                # Cancellation may arrive during the native usage read. Keep
+                # the observed counters and still release the engine below.
+                stopped = (self.cancel_status or "cancelled",
+                           self.error or "the spawned agent was cancelled")
+                if ctx and ctx.get("usage") and not accounting.get("usage"):
+                    accounting["usage"] = ctx["usage"]
+            usage = accounting.get("usage")
+            if isinstance(usage, dict):
+                self.usage = {key: value for key, value in usage.items()
+                              if isinstance(value, (int, float))}
+            self.model_usage = accounting.get("model_usage") or {}
+            if stopped:
+                self._finish(*stopped)
+            elif result is not None:
                 # Waiters get the verdict before process teardown so a clean
                 # engine exit never taxes the caller's latency.
-                usage = result.get("usage")
-                if isinstance(usage, dict):
-                    self.usage = {key: value for key, value in usage.items()
-                                  if isinstance(value, (int, float))}
                 self.stop_reason = str(result.get("stop_reason") or "")[:120]
                 if self._incomplete_stop(self.stop_reason):
                     self.answer = self._partial_answer()
@@ -902,8 +922,7 @@ class SpawnJob:
                     self.answer = self._partial_answer()
                     self._finish("failed", result.get("error") or self.error
                                  or "the spawned agent reported a failure")
-            await self._stop_process(
-                immediate=(result is None and not self.running))
+            await self._stop_process(immediate=bool(stopped) or (result is None and not self.running))
             if stderr_task is not None:
                 stderr_task.cancel()
             if self.running:

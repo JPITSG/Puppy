@@ -13,17 +13,31 @@ A row is written the moment an engine run ends, on the node that ran it:
   engine and the model the session was using. A turn that waits on
   background work is counted once, when its folded result lands, with the
   tokens of every wake-up in it. A compaction or other tool turn counts like
-  any turn.
+  any turn. A stopped run, an engine exit without a result, or a metered
+  attempt followed by an automatic retry can also report usage. Its closing
+  interruption, error or retry event identifies that run in the ledger.
 - **A spawned agent**, when its job ends: attributed to the session whose
   turn started it when that session is on the same node, otherwise (a job a
   controller relayed for a session elsewhere) to no session.
 - **A session-title job**, when it ends, attributed to no session.
 
-A turn whose engine breaks its tokens down by model - Claude Code reports the
-models its subagents and helper calls ran on in `modelUsage` - is split into
-one row per model, all under the one turn. Nothing is ever derived from a
+A turn whose engine breaks its tokens down by model is split into one row
+per model, all under the one turn. Claude Code reports its subagents and
+helper calls in `modelUsage`. Nothing is ever derived from a
 transcript at read time: deleting or renaming a session never rewrites what
 it used.
+
+At the end of a Codex run, Puppy reads the most recent `token_usage_record`
+for its exact thread and turn from the rollout named by app-server. Its
+`turn_token_usage` includes provider responses for context compaction.
+Puppy uses the individual responses for the model breakdown when they add
+up to that turn total. It can also count work from a native subagent whose
+own rollout attributes it to the same `root_turn_id`. Copied parent history
+in a fork contributes nothing to the child's figures. The read runs off
+the event loop with a time limit. Older CLIs and unavailable records fall
+back to the parent's live usage notifications, which can omit compaction.
+The context percentage on a result line uses the latest context snapshot.
+Existing ledger rows keep the figures recorded when the run ended.
 
 The counts are the drivers' usage vocabulary (see `drivers/base.py`) made
 disjoint, so they add up:
@@ -32,9 +46,13 @@ disjoint, so they add up:
 |---|---|
 | input | fresh input, read without the cache |
 | cache read | input served from the prompt cache (Claude's `cache_read_input_tokens`, Codex's `cached_input_tokens`) |
-| cache write | input written into the cache (Claude's `cache_creation_input_tokens`) |
+| cache write | input written into the cache (Claude's `cache_creation_input_tokens`, Codex's `cache_write_input_tokens`) |
 | output | everything generated |
 | reasoning | the part of the output spent thinking, where the engine reports it |
+
+The modal's total is fresh input + cache read + cache write + output.
+For OpenAI, fresh input is reported input minus both cache counts. The
+output figure already includes reasoning. [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ## The ledger
 
@@ -45,7 +63,7 @@ One exact-shape meta record per UTC day, `token_usage.<YYYY-MM-DD>`:
                         input, output, cache_read, cache_write, reasoning]]}
 ```
 
-- `ref` is `turn:<session>:<seq>` for a turn (the result event's own
+- `ref` is `turn:<session>:<seq>` for a turn (the closing event's own
   sequence number) or `spawn:<job>:<created>` for a spawned agent or title
   job, at most 200 characters. A spawned agent's later rounds - a reply that
   continued its conversation - are runs of their own,
@@ -172,6 +190,8 @@ opens a fresh one, read anew.
 
 `python3 tests/token_usage_test.py` covers the vocabulary, the day records,
 the persisted shape, the report, the route on both runtimes and fixture
-turns through the real runner. `node tests/token_usage_ui_test.js` runs the
+turns through the real runner. Its Codex fixtures cover compaction, splits
+by model, nested subagents, early exits and title jobs.
+`node tests/token_usage_ui_test.js` runs the
 sheet against the fake DOM, and the console browser suite's lane runs it in
 a real browser on both themes and a phone. No engine, network or quota.
