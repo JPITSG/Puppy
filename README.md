@@ -938,8 +938,9 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   light or dark theme, and an optional shared sign-in store carries cookies
   across all of a backend's browsers.
   For trusted WebGL pages on a backend without a usable GPU, turn on
-  **Software WebGL** in Settings under **Instance** or the relevant **Backends**
-  row, then open a new managed browser. The switch is off by default. It lets
+  **Browser** in Settings under **Instance** or the relevant **Backends**
+  row. **Software WebGL** then appears directly below **Browser**. Turn it
+  on and open a new managed browser. The WebGL switch is off by default. It lets
   Chromium use its bundled SwiftShader CPU renderer when available. Running
   browsers keep the setting they launched with.
 - **Remote screens over VNC.** *New VNC connection* dials any VNC server from
@@ -1517,7 +1518,7 @@ backend name stays readable; long button labels wrap within the button.
 
 - **Instance** – name, default working directory, terminal command, bind IP and
   port, and HTTP or HTTPS with a generated or imported certificate. This card
-  also has switches for **Browser**, **Shared cookies & storage**, and **Software WebGL**.
+  also has switches for **Browser**, **Software WebGL**, and **Shared cookies & storage**.
 - **Engines** – per backend: sign-in state, installed and latest versions, a
   **Refresh** and an **Update** button that runs each vendor's own updater
   (`claude update`, `codex update`, `opencode upgrade`), plus an **Engine

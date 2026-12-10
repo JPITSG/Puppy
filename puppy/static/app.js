@@ -31296,17 +31296,18 @@ class SettingsView {
       if (!bid) continue;
       const availability = remoteAvailability(bid);
       const unavailable = !backendConnectionAllowed(bid);
-      record.input.checked = browserEnabledFor(bid);
+      const enabled = browserEnabledFor(bid);
+      if (!record.saving) record.input.checked = enabled;
+      record.syncWebGL(enabled, !unavailable && !record.input.disabled);
       if (unavailable) {
         record.input.disabled = true;
         if (record.root) {
           record.root.classList.add("disabled");
           record.root.title = backendStateNote(availability, true);
         }
-        for (const control of [record.shared, record.webgl]) {
-          if (!control) continue;
-          control.input.disabled = true;
-          if (control.root) control.root.classList.add("disabled");
+        if (record.shared) {
+          record.shared.input.disabled = true;
+          if (record.shared.root) record.shared.root.classList.add("disabled");
         }
         record.wasOffline = true;
       } else if (record.wasOffline) {
@@ -31905,6 +31906,7 @@ class SettingsView {
   softwareWebGLToggle(bid) {
     const help = "Allows new browsers to render WebGL on the CPU when a GPU is unavailable. Enable only for trusted pages.";
     const root = el("label", bid ? "be-auto be-auto-existing" : "be-auto be-auto-add browser-toggle");
+    root.classList.add("hidden");
     const input = document.createElement("input");
     input.type = "checkbox";
     if (!bid) input.id = "set-browser-webgl";
@@ -31935,9 +31937,10 @@ class SettingsView {
   async wireBrowserToggle(bid, input, note, generation, root = null,
       existingRecord = null, shared = null, webgl = null) {
     const name = backendName(bid);
+    let status = bid ? state.remoteBrowserStatus[bid] : state.browserStatus;
     if (existingRecord) ({ shared, webgl } = existingRecord);
     const browserRecord = existingRecord || {
-      input, root, shared, webgl, wasOffline: false,
+      input, root, shared, webgl, status, wasOffline: false,
     };
     this.remoteBrowserToggles.set(Number(bid) || 0, browserRecord);
     const setNote = (text, warn) => {
@@ -31952,6 +31955,13 @@ class SettingsView {
       if (!control.saving && (available || value !== undefined)) control.input.checked = value === true;
       control.input.disabled = !!control.saving || !available || typeof value !== "boolean";
       if (control.root) control.root.classList.toggle("disabled", control.input.disabled);
+    };
+    browserRecord.syncWebGL = (enabled, available) => {
+      if (!webgl) return;
+      const value = browserRecord.status?.software_webgl;
+      const visible = enabled === true && input.checked && typeof value === "boolean";
+      webgl.root.classList.toggle("hidden", !visible);
+      applyOption(webgl, value, visible && available);
     };
     const setSharedStatus = st => {
       if (!shared) return;
@@ -31988,7 +31998,7 @@ class SettingsView {
           () => toast(`${name}: ${st.reason || "No usable browser"}`, "bad", TOAST_LONG) : null;
       }
       applyOption(shared, st.shared_storage, !unavailable);
-      applyOption(webgl, st.software_webgl, !unavailable);
+      browserRecord.syncWebGL(st.enabled, !unavailable);
       setSharedStatus(st);
       if (browserRecord.saving) return;
       if (st.available) {
@@ -32006,6 +32016,7 @@ class SettingsView {
       browserRecord.saving = true;
       const desired = input.checked;
       input.disabled = true;
+      browserRecord.syncWebGL(browserRecord.status?.enabled, false);
       setNote(desired ? "Enabling…" : "Disabling…", false);
       try {
         const result = await api(bid, "browser/enabled", {
@@ -32062,12 +32073,11 @@ class SettingsView {
       input.disabled = true;
       if (root) root.classList.add("disabled");
       applyOption(shared, undefined, false);
-      applyOption(webgl, undefined, false);
+      browserRecord.syncWebGL(input.checked, false);
       if (browserRecord) browserRecord.wasOffline = true;
       setNote(backendStateNote(remoteAvailability(bid), true), true);
       return;
     }
-    let status = bid ? state.remoteBrowserStatus[bid] : state.browserStatus;
     if (!nodeStateStreamActive(bid)) {
       try {
         status = await api(bid, "browser/status", { timeoutMs: ENGINE_POLL_TIMEOUT });
@@ -32076,7 +32086,7 @@ class SettingsView {
         input.disabled = true;
         if (root) root.classList.add("disabled");
         applyOption(shared, undefined, false);
-        applyOption(webgl, undefined, false);
+        browserRecord.syncWebGL(input.checked, false);
         setNote(error.message || "Browser status unavailable", true);
         return;
       }
@@ -34173,7 +34183,7 @@ class SettingsView {
     wireDirectoryPicker(c1.querySelector("#set-cwd"),
       c1.querySelector("#set-cwd-dirs"), () => 0);
     const webgl = this.softwareWebGLToggle(0);
-    c1.insertBefore(webgl.root, c1.querySelector(".instance-switch-note"));
+    c1.insertBefore(webgl.root, c1.querySelector(".browser-share-toggle"));
     this.wireBrowserToggle(0, c1.querySelector("#set-browser"),
       c1.querySelector("#set-browser-note"), generation, null, null, {
         input: c1.querySelector("#set-browser-share"),
@@ -34700,9 +34710,11 @@ class SettingsView {
           const webgl = backendHasCapability(b, "browser-software-webgl") ? this.softwareWebGLToggle(b.id) : null;
           this.wireBrowserToggle(b.id, browserInput, null, generation,
             browserRoot, null, shared, webgl);
-          toggles.appendChild(browserRoot);
+          const browserOptions = el("div", "be-browser-options");
+          browserOptions.appendChild(browserRoot);
+          if (webgl) browserOptions.appendChild(webgl.root);
+          toggles.appendChild(browserOptions);
           if (shared) toggles.appendChild(shared.root);
-          if (webgl) toggles.appendChild(webgl.root);
         }
         row.appendChild(toggles);
         const actions = el("div", "be-actions");

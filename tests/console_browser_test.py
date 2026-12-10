@@ -10579,6 +10579,8 @@ async def backend_columns_checks(console):
                 remote_version:id === 991 ? %s : '1.0.100', availability:{state:'offline'}});
             state.remoteOk[id] = false;
         }
+        state.remoteBrowser[991] = {enabled:true};
+        state.remoteBrowserStatus[991] = {enabled:true, available:true, shared_storage:false, software_webgl:true};
         openSettingsTab(); true""" % json.dumps(webui.__version__))
     try:
         await until(console, "document.querySelectorAll('#be-list>.be-row').length >= 2")
@@ -10589,18 +10591,25 @@ async def backend_columns_checks(console):
             rows = await evaluate(console, """[...document.querySelectorAll('#be-list>.be-row')].slice(-2).map(row => {
                 const buttons = [...row.querySelectorAll('.be-actions button')];
                 const cells = [row.querySelector('.be-details'), row.querySelector('.be-toggles'), ...buttons];
+                const [browser, webgl] = [...row.querySelectorAll('.be-browser-options label')]
+                    .flatMap(label => [...label.getClientRects()]);
                 return {edges:cells.map(e => {const r=e.getBoundingClientRect();return [r.left,r.right]}),
+                    webglBelow:!!webgl && webgl.left === browser.left && webgl.top >= browser.bottom,
                     lines:new Set(buttons.map(b => b.getBoundingClientRect().top)).size,
-                    status:buttons[2].textContent, switches:row.querySelectorAll('.be-toggles input').length};
+                    status:buttons[2].textContent, switches:[...row.querySelectorAll('.be-auto-label')]
+                        .filter(label => label.getClientRects().length).map(label => label.textContent)};
             })""")
             first, second = rows
             assert [first["status"], second["status"]] == ["Current", "Unavailable"], rows
-            assert first["switches"] == second["switches"] + 1
+            assert first["switches"] == ["Auto-upgrade", "Browser", "Software WebGL", "Shared cookies"], rows
+            assert first["webglBelow"] and not second["webglBelow"], rows
+            assert second["switches"] == ["Auto-upgrade", "Browser", "Shared cookies"], rows
             assert first["edges"] == second["edges"], (width, rows)
             assert first["lines"] == second["lines"] == (2 if width == 390 else 1)
     finally:
         await evaluate(console, """closeTab('settings'); state.backends=state.backends.filter(b=>![991,992].includes(b.id));
-            delete state.remoteOk[991]; delete state.remoteOk[992]; true""")
+            delete state.remoteOk[991]; delete state.remoteOk[992];
+            delete state.remoteBrowser[991]; delete state.remoteBrowserStatus[991]; true""")
         await console.call("Emulation.setDeviceMetricsOverride", {
             "width": 1440, "height": 900, "mobile": False, "deviceScaleFactor": 1}, session=console.page_session)
     print("PASS: backend column edges match on desktop, tablet and phone", flush=True)
@@ -10611,9 +10620,17 @@ async def browser_webgl_checks(console):
     await evaluate(console, "openSettingsTab(); true")
     control = "document.getElementById('set-browser-webgl')"
     await until(console, control + " && !" + control + ".disabled")
+    assert await evaluate(console, control + ".closest('label').previousElementSibling.contains(document.getElementById('set-browser'))")
     assert not await evaluate(console, control + ".checked")
     await evaluate(console, control + ".click(); true")
     await until(console, "state.browserStatus?.software_webgl === true && !" + control + ".disabled")
+    master = "document.getElementById('set-browser')"
+    await evaluate(console, master + ".click(); true")
+    await until(console, "state.browserStatus?.enabled === false && !" + master + ".disabled")
+    assert await evaluate(console, control + ".closest('label').getClientRects().length === 0")
+    await evaluate(console, master + ".click(); true")
+    await until(console, control + ".checked && !" + control + ".disabled && " +
+                control + ".closest('label').getClientRects().length === 1")
     page = await browser.manager().create()
     pixels = """['webgl','webgl2'].map(name => {
         const canvas = document.createElement('canvas');

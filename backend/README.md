@@ -616,8 +616,9 @@ browser and node restarts, survives disabling the toggle, and - like the rest
 of `data/browser/` - is deliberately outside snapshot coverage, equivalent to
 the engines' native credential stores.
 
-The optional **Software WebGL** switch on each node applies to new managed
-browser processes. When enabled, Puppy passes `--enable-unsafe-swiftshader`
+Settings shows **Software WebGL** directly below **Browser** when Browser is
+enabled on that node. Its saved preference applies to new managed browser
+processes. When enabled, Puppy passes `--enable-unsafe-swiftshader`
 so Chromium can fall back to its bundled CPU renderer for trusted WebGL
 pages. The authenticated `POST /api/browser/software-webgl` takes
 `{"enabled":true}` or `{"enabled":false}`. `GET /api/browser/status` reports

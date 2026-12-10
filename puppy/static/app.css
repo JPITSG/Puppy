@@ -2937,8 +2937,9 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .be-auto-label{white-space:nowrap}
 /* auto-upgrade + browser switches stack in the row's one control column */
 .be-toggles{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0}
+.be-browser-options{display:grid;justify-items:start;row-gap:inherit}
 .be-auto-copy small.warn{color:var(--warn)}
-.browser-toggle{display:inline-flex;margin:12px 0 2px}
+.browser-toggle{display:flex;width:fit-content;max-width:100%;margin:12px 0 2px}
 /* the shared-cookie switch reads as the Browser switch's sub-setting */
 .browser-share-toggle{margin-top:-6px}
 .be-auto-add{
@@ -3925,7 +3926,7 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
   .be-row{grid-template-columns:minmax(0,1fr)}
   .be-details{grid-column:1;grid-row:1}
   .be-toggles{
-    grid-column:1;grid-row:2;flex-direction:row;align-items:center;
+    grid-column:1;grid-row:2;flex-direction:row;align-items:flex-start;
     gap:8px 14px;padding-left:29px;flex-wrap:wrap;
   }
   .be-actions{grid-column:1;grid-row:3;grid-template-columns:repeat(2,minmax(0,1fr))}
