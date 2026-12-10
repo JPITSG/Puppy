@@ -4107,6 +4107,7 @@ const state = {
   // generated titles: the controller's switch and the model that names
   // unnamed sessions and tasks (backend id, engine key, model id)
   titles: { enabled: false, configured: false, backend: 0, engine: "", model: "" },
+  agentNotesLimit: 0,     // KB above which a session's notes mark is red; 0 never
   schedules: null,        // the controller's schedules topic, null until known
   notices: null,          // {items}: the controller's notice history, newest first
   browser: { enabled: false },  // this instance's managed-browser toggle
@@ -4735,6 +4736,7 @@ async function refreshState() {
   state.clockFormat = s.clock_format === "12h" ? "12h" : "24h";
   if (s.notify) { state.notify = s.notify; syncBell(); }
   if (s.titles) state.titles = titlesPublicState(s.titles);
+  state.agentNotesLimit = agentNotesLimitFrom(s.agent_notes_limit_kb);
   if (s.schedules) { state.schedules = schedulesPublicState(s.schedules); syncSchedulesButton(); }
   state.sessionColors = s.session_colors || [];
   rememberEnginePayload(0, {
@@ -5022,6 +5024,8 @@ function handleUpdatesMessage(d) {
     applyNotices(d);
   } else if (d.type === "spelling") {
     applySpelling(d);
+  } else if (d.type === "agent_notes") {
+    applyAgentNotesLimit(d.limit_kb);
   } else if (d.type === "browser") {
     state.browser = { ...state.browser, enabled: !!d.enabled };
     if (d.enabled === false) closeBrowserTabsForBackend(0);
@@ -7124,10 +7128,38 @@ function sessionPinMark(bid, s) {
   return mark;
 }
 
+/* A notes file's size is said in KB everywhere, rounded up: one a hair over
+   the limit never reads as exactly the limit, and one with anything in it
+   never as nothing. */
+function agentNoteKB(bytes) {
+  return `${(Math.ceil(bytes / 102.4) / 10).toFixed(1)} KB`;
+}
+
+/* Settings' one size for every session: a file larger than it is marked. */
+function agentNoteTooLarge(bytes) {
+  return state.agentNotesLimit > 0 && typeof bytes === "number" && bytes > state.agentNotesLimit * 1024;
+}
+
+function agentNotesLimitFrom(value) {
+  return Number.isInteger(value) && value > 0 ? value : 0;
+}
+
+/* Saved here or in another console: the marks follow, and the open editors
+   and Settings with them. */
+const agentNotesLimitListeners = new Set();
+function applyAgentNotesLimit(value) {
+  const limit = agentNotesLimitFrom(value);
+  if (limit === state.agentNotesLimit) return;
+  state.agentNotesLimit = limit;
+  renderSidebar();
+  for (const listener of [...agentNotesLimitListeners]) listener();
+}
+
 /* Bottom-right of every row: whether the working directory holds AGENTS.md or
    CLAUDE.md, the standing instructions the engines read there. Present reads
-   at full strength, absent as a faint outline; either opens the editor. It is
-   a role=button span rather than a nested button, because the row is one. */
+   at full strength, absent as a faint outline, and one larger than the size
+   set in Settings in red, with a tooltip naming it; any opens the editor. It
+   is a role=button span rather than a nested button, because the row is one. */
 function agentNotesMark(bid, s) {
   const names = Array.isArray(s.agent_notes) ? s.agent_notes : [];
   /* the notes live in the working folder: with it gone the mark is a
@@ -7139,12 +7171,18 @@ function agentNotesMark(bid, s) {
     mark.appendChild(agentNotesIcon(14));
     return mark;
   }
-  const mark = el("span", "si-notes" + (names.length ? " has" : ""));
+  /* a node from before the sizes reports none, and marks nothing */
+  const sizes = s.agent_note_sizes || {};
+  const large = names.filter(name => agentNoteTooLarge(sizes[name]));
+  const mark = el("span", "si-notes" + (names.length ? " has" : "") + (large.length ? " large" : ""));
   mark.setAttribute("role", "button");
   mark.tabIndex = 0;
-  mark.setAttribute("aria-label", names.length ?
-    `Agent notes: ${names.join(", ")} · open editor` :
-    "No agent notes · create AGENTS.md or CLAUDE.md");
+  const limit = `the ${state.agentNotesLimit} KB limit`;
+  mark.setAttribute("aria-label", !names.length ? "No agent notes · create AGENTS.md or CLAUDE.md" :
+    `Agent notes: ${names.join(", ")}` + (large.length ? ` · ${large.join(", ")} over ${limit}` : "") +
+    " · open editor");
+  if (large.length)
+    mark.title = [`Over ${limit}`, ...large.map(name => `${name} · ${agentNoteKB(sizes[name])}`)].join("\n");
   mark.appendChild(agentNotesIcon(14));
   const open = event => {
     event.preventDefault();
@@ -7175,7 +7213,7 @@ function describeAgentNote(file) {
    vocabulary as the backend editor. The node that runs the session serves
    and stores the files, so a remote session edits its own working directory. */
 function modalAgentNotes(bid, s) {
-  const { m, close } = modal(`<h2>Agent notes</h2>
+  const { m, close, onClose } = modal(`<h2>Agent notes</h2>
     <p class="modal-copy agent-notes-intro"></p>
     <form id="agent-notes-form">
       <label class="check hidden" id="agent-notes-shared-wrap"><input type="checkbox" id="agent-notes-shared"
@@ -7218,13 +7256,25 @@ function modalAgentNotes(bid, s) {
   const applyPresence = data => {
     if (!Array.isArray(data.present)) return;
     const live = sessionsFor(bid).find(item => item.id === s.id);
-    if (live) live.agent_notes = data.present.slice();
-    s.agent_notes = data.present.slice();
+    for (const row of new Set([live, s])) {
+      if (!row) continue;
+      row.agent_notes = data.present.slice();
+      /* only where the node's own list says it too, or the next one would
+         take the mark's colour back */
+      if (row.agent_note_sizes)
+        row.agent_note_sizes = Object.fromEntries((data.files || [])
+          .filter(file => data.present.includes(file.name)).map(file => [file.name, file.size]));
+    }
     renderSidebar();
   };
+  /* What each file weighs: as stored while its text is untouched, and as
+     Save would store it from the first keystroke on. */
+  const sizePainters = [];
+  const paintSizes = () => sizePainters.forEach(paint => paint());
   const renderEditors = () => {
     files.innerHTML = "";
     areas.clear();
+    sizePainters.length = 0;
     for (const file of loaded.values()) {
       if (shared.checked && file.name === "CLAUDE.md") continue;
       const block = el("div", "agent-notes-file");
@@ -7233,6 +7283,8 @@ function modalAgentNotes(bid, s) {
       head.appendChild(el("span", "field-optional", shared.checked ?
         "read by Codex, OpenCode and Claude Code" :
         describeAgentNote(sharedState?.linked ? { ...file, symlink: "" } : file)));
+      const size = el("span", "agent-notes-size");
+      head.appendChild(size);
       if (file.exists && shared.checked === !!sharedState?.linked &&
           (!shared.checked || sharedState.available)) {
         /* the same square icon button the URL editor uses for its rows */
@@ -7278,12 +7330,25 @@ function modalAgentNotes(bid, s) {
           form.requestSubmit();
         }
       });
+      const stored = (file.text || "").replace(/\r\n?/g, "\n");   // as a textarea gives it back
+      sizePainters.push(() => {
+        const bytes = file.exists && area.value === stored ? Number(file.size) || 0 :
+          new TextEncoder().encode(area.value).length;
+        const large = agentNoteTooLarge(bytes);
+        size.textContent = agentNoteKB(bytes) + (large ? ` · over ${state.agentNotesLimit} KB` : "");
+        size.classList.toggle("large", large);
+        size.classList.toggle("hidden", !bytes && !file.exists);
+      });
+      area.addEventListener("input", paintSizes);
       block.appendChild(area);
       areas.set(file.name, area);
       files.appendChild(block);
     }
+    paintSizes();
     save.disabled = false;
   };
+  agentNotesLimitListeners.add(paintSizes);
+  onClose(() => agentNotesLimitListeners.delete(paintSizes));
   const render = data => {
     loaded = new Map((data.files || []).map(file => [file.name, file]));
     drafts = new Map((data.files || []).map(file => [file.name, file.text || ""]));
@@ -30885,6 +30950,7 @@ class SettingsView {
     this.notifyBackendsSync = null;
     this.titlesSync = null;
     this.titlesRetire = null;
+    this.notesLimitRetire = null;
     this.backupRetire = null;
     this.backupRefresh = null;
     this.systemPromptSync = null;
@@ -30918,6 +30984,8 @@ class SettingsView {
     this.titlesSync = null;
     if (this.titlesRetire) this.titlesRetire();
     this.titlesRetire = null;
+    if (this.notesLimitRetire) this.notesLimitRetire();
+    this.notesLimitRetire = null;
     this.systemPromptSync = null;
     this.timerSettingsSync = null;
     this.timeoutSettingsSync = null;
@@ -31901,6 +31969,75 @@ class SettingsView {
     };
     update(null, availability, supported);
     return { root, update, load };
+  }
+
+  /* One size for every session of every backend, on the upload limit's row:
+     a notes file larger than it turns its session's mark red. */
+  agentNotesCard() {
+    const card = el("div", "card");
+    card.innerHTML = `<h2>Agent notes</h2>
+      <p class="usage-refresh-copy">Show a session's notes mark in red when its
+        <span class="mono-inline">AGENTS.md</span> or <span class="mono-inline">CLAUDE.md</span>
+        is larger than this. Applies to every backend. Use 0 to turn it off.</p>
+      <form class="usage-refresh-row" novalidate>
+        <div class="usage-refresh-identity"><div class="usage-refresh-name">Size limit</div>
+          <div class="usage-refresh-note" id="set-notes-note"></div></div>
+        <div class="usage-refresh-controls">
+          <input type="number" id="set-notes-limit" min="0" max="10240" step="1" inputmode="numeric"
+            aria-label="Agent notes size limit in KB; 0 turns it off; maximum 10240">
+          <span class="usage-refresh-unit">KB</span>
+          <button type="submit" class="btn btn-sm">Apply</button></div>
+      </form>
+      <p class="form-error hidden" role="alert"></p>`;
+    const limit = card.querySelector("#set-notes-limit");
+    const note = card.querySelector("#set-notes-note");
+    const save = card.querySelector("button");
+    const error = card.querySelector(".form-error");
+    const setError = text => {
+      error.textContent = text;
+      error.classList.toggle("hidden", !text);
+    };
+    /* another console's save lands here too, but never over a value being typed */
+    let shown = "";
+    const paint = () => {
+      const saved = String(state.agentNotesLimit);
+      if (limit.value === shown) limit.value = saved;
+      shown = saved;
+      note.textContent = state.agentNotesLimit ?
+        `Files over ${state.agentNotesLimit} KB are shown in red` : "Off";
+    };
+    limit.addEventListener("input", () => setError(""));
+    card.querySelector("form").onsubmit = async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const kb = limit.value.trim() ? Number(limit.value) : NaN;
+      if (!Number.isInteger(kb) || kb < 0 || kb > 10240) {
+        setError("Use a whole number of KB from 0 to 10240");
+        limit.focus();
+        return;
+      }
+      setError("");
+      limit.disabled = save.disabled = true;
+      save.textContent = "Saving…";
+      try {
+        const result = await api(0, "settings", { method: "PATCH", body: { agent_notes_limit_kb: kb } });
+        shown = limit.value;
+        applyAgentNotesLimit(result.agent_notes_limit_kb);
+        toast(state.agentNotesLimit ? `Agent notes size limit set to ${state.agentNotesLimit} KB` :
+          "Agent notes size limit turned off", "ok");
+      } catch (failure) {
+        if (!failure.cancelled) setError(failure.message || "the size could not be saved");
+      } finally {
+        limit.disabled = save.disabled = false;
+        save.textContent = "Apply";
+        paint();
+      }
+    };
+    if (this.notesLimitRetire) this.notesLimitRetire();
+    agentNotesLimitListeners.add(paint);
+    this.notesLimitRetire = () => agentNotesLimitListeners.delete(paint);
+    paint();
+    return card;
   }
 
   softwareWebGLToggle(bid) {
@@ -34502,6 +34639,7 @@ class SettingsView {
       promptNodes, settings.timeouts, generation));
     this.inner.appendChild(this.systemPromptCard(
       promptNodes, promptSettings.system_prompt, generation));
+    this.inner.appendChild(this.agentNotesCard());
 
     /* account usage refresh */
     const usageCard = el("div", "card usage-refresh-card");

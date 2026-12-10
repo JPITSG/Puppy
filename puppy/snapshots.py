@@ -1167,7 +1167,11 @@ def _validate_database(path: Path):
             schedules.validate_persisted(connection)
         except (ValueError, TypeError) as exc:
             raise SnapshotError("snapshot schedule state is not current") from exc
-        from puppy import browser, previews, system_prompts
+        from puppy import agent_notes, browser, previews, system_prompts
+        try:
+            agent_notes.validate_persisted(connection)
+        except (ValueError, TypeError) as exc:
+            raise SnapshotError("snapshot database contains an invalid agent notes limit") from exc
         try:
             browser.software_webgl_enabled(connection)
         except ValueError as exc:

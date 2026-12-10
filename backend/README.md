@@ -988,8 +988,10 @@ atomically - through a symlink to its target, so a `CLAUDE.md -> AGENTS.md`
 layout survives - or removes it with `{"name", "delete": true}`. Only those
 two names are accepted. Every session payload carries the additive
 `agent_notes` list naming which of them exist, as last seen by the directory
-check above (empty before the first look); the console shows it as the
-mark at the bottom right of each sidebar row, which opens the editor. A note
+check above (empty before the first look), and the additive
+`agent_note_sizes`, the size of each in bytes by name; the console shows them
+as the mark at the bottom right of each sidebar row, red for a file over the
+size set in the controller's Settings, which opens the editor. A note
 edited inside a linked workspace's mirror marks the session dirty so the
 controller carries the change to the authoritative project at its next
 reconcile.

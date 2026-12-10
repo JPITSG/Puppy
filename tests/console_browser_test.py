@@ -31,7 +31,7 @@ os.environ["PUPPY_DATA"] = str(ROOT / "data")
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from puppy import auth, backends, browser, config, db, host_metrics, notices, runner, search, session_directories, session_git, session_tasks, session_aliases, terminal, token_usage, uploads, workspaces
+from puppy import agent_notes, auth, backends, browser, config, db, host_metrics, notices, runner, search, session_directories, session_git, session_tasks, session_aliases, terminal, token_usage, uploads, workspaces
 from puppy import web as webui
 from puppy.drivers import all_drivers, get_driver
 
@@ -10569,6 +10569,157 @@ async def engine_terminal_checks(console, sid):
                 await terminal.manager().close(instance.terminal_id, "test finished")
 
 
+async def agent_notes_checks(console, app):
+    """Notes larger than the size set in Settings: the limit saved by real keys
+    and a press, the marks red in the console's own error tone on a real file's
+    size, the tooltip that says why, a file edited past the limit turning its
+    mark by itself, and the editor's sizes following the text - measured on a
+    desktop and a phone in both themes. The limit off, nothing is red."""
+    shots = os.environ.get("NOTES_SHOT")
+    projects = [ROOT / name for name in ("notes-large", "notes-small")]
+    for project, kb in zip(projects, (60, 4)):
+        project.mkdir()
+        (project / "AGENTS.md").write_text("# Harbor notes\n" + "Keep the tide tables in step with the port. \n" * (kb * 22))
+    (projects[0] / "CLAUDE.md").write_text("Answer briefly.\n")
+    sids = [db.create_session(name, "claude", str(project), "", "", "", "default")
+            for name, project in zip(("Harbor guide", "Tide tables"), projects)]
+    original = session_directories.inspect
+
+    async def shot(name):
+        if not shots:
+            return
+        data = await console.call("Page.captureScreenshot", {"format": "png"}, session=console.page_session)
+        Path(shots, name + ".png").write_bytes(base64.b64decode(data["data"]))
+
+    async def press(expression):
+        spot = await evaluate(console, "(() => { const n = %s; n.scrollIntoView({block:'center'});"
+                              " const r = n.getBoundingClientRect();"
+                              " return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()" % expression)
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            await console.call("Input.dispatchMouseEvent", {"type": kind, **spot, "button": "left", "clickCount": 1},
+                               session=console.page_session)
+
+    async def typed(text):
+        await console.call("Input.insertText", {"text": text}, session=console.page_session)
+
+    async def apply(value):
+        await evaluate(console, "openSettingsTab(); true")
+        field = "document.getElementById('set-notes-limit')"
+        await until(console, "!!" + field)
+        await press(field)
+        await evaluate(console, field + ".select(); true")
+        await typed(value)
+        await press(field + ".closest('form').querySelector('button')")
+
+    def mark(sid):
+        return "document.querySelector('.sess-item[data-session-key=\"0:%d\"] .si-notes')" % sid
+    tone = """(() => { const of = (n, name) => { const probe = document.createElement('i');
+        probe.style.color = 'var(' + name + ')'; document.body.append(probe);
+        const same = getComputedStyle(n).color === getComputedStyle(probe).color; probe.remove(); return same; };
+        return %s; })()"""
+
+    def inspect(cwd):
+        return True if cwd in DEMO_GIT else original(cwd)
+
+    with patch.object(session_directories, "inspect", inspect), \
+            patch.object(session_directories, "CHECK_SECONDS", .3):
+        worker = session_directories._lifecycle(app)
+        await worker.__anext__()
+        try:
+            await until(console, "!!%s && %s.classList.contains('has')" % (mark(sids[0]), mark(sids[0])))
+            assert await evaluate(console, "document.querySelectorAll('.si-notes.large').length") == 0
+            await apply("1.5")
+            refused = "[...document.querySelectorAll('.settings .form-error')].find(n => /whole number of KB/.test(n.textContent))"
+            await until(console, "!!" + refused)
+            await apply("32")
+            await until(console, "document.getElementById('set-notes-note').textContent === 'Files over 32 KB are shown in red'")
+            assert agent_notes.limit_kb() == 32 and not await evaluate(console, "!!" + refused)
+            await until(console, mark(sids[0]) + ".classList.contains('large')")
+            for width, height, name in [(1440, 900, "desktop"), (390, 844, "phone")]:
+                await console.call("Emulation.setDeviceMetricsOverride", {
+                    "width": width, "height": height, "deviceScaleFactor": 1 if width > 400 else 2,
+                    "mobile": name == "phone"}, session=console.page_session)
+                for theme in ("dark", "light"):
+                    where = (name, theme)
+                    await evaluate(console, "applyTheme(%s); $('app').classList.add('side-open'); true" % json.dumps(theme))
+                    await asyncio.sleep(.3)
+                    assert await evaluate(console, tone % ("of(%s, '--err') && !of(%s, '--err')" % (
+                        mark(sids[0]), mark(sids[1])))), where
+                    await shot("notes-sidebar-%s-%s" % where)
+                    card = await evaluate(console, """(() => {
+                        $('app').classList.remove('side-open');
+                        const field = document.getElementById('set-notes-limit'), card = field.closest('.card');
+                        card.scrollIntoView({block: 'center'});
+                        const box = n => { const r = n.getBoundingClientRect(); return [r.left, r.right]; };
+                        const [left, right] = box(card);
+                        return {fits: card.scrollWidth <= card.clientWidth,
+                            inside: [...card.querySelectorAll('input,button,p,.usage-refresh-note')]
+                                .filter(n => n.getClientRects().length).every(n => box(n)[0] >= left && box(n)[1] <= right)};
+                    })()""")
+                    assert card["fits"] and card["inside"], (where, card)
+                    await asyncio.sleep(.1)
+                    await shot("notes-settings-%s-%s" % where)
+                    await evaluate(console, "modalAgentNotes(0, sessionsFor(0).find(s => s.id === %d)); true" % sids[0])
+                    size = "document.querySelectorAll('.agent-notes-size')"
+                    await until(console, size + ".length === 2")
+                    seen = await evaluate(console, """(() => {
+                        const sizes = [...%s], of = (n, name) => { const probe = document.createElement('i');
+                            probe.style.color = 'var(' + name + ')'; document.body.append(probe);
+                            const same = getComputedStyle(n).color === getComputedStyle(probe).color; probe.remove(); return same; };
+                        return {texts: sizes.map(n => n.textContent), red: sizes.map(n => of(n, '--err')),
+                            ends: sizes.map(n => Math.round(n.getBoundingClientRect().right)),
+                            remove: sizes.map(n => Math.round(n.nextElementSibling.getBoundingClientRect().left)),
+                            lines: sizes.map(n => n.getBoundingClientRect().height),
+                            name: sizes.map(n => n.parentNode.firstElementChild.scrollWidth <= n.parentNode.firstElementChild.clientWidth + 1),
+                            fits: sizes.every(n => n.parentNode.scrollWidth <= n.parentNode.clientWidth)};
+                    })()""" % size)
+                    assert re.match(r"5\d\.\d KB · over 32 KB$|6\d\.\d KB · over 32 KB$", seen["texts"][0]), (where, seen)
+                    assert seen["texts"][1] == "0.1 KB" and seen["red"] == [True, False], (where, seen)
+                    assert seen["ends"][0] == seen["ends"][1] and seen["remove"] == [seen["ends"][0] + 8] * 2, (where, seen)
+                    assert seen["fits"] and all(seen["name"]) and max(seen["lines"]) < 20, (where, seen)
+                    await shot("notes-editor-%s-%s" % where)
+                    if where == ("desktop", "dark"):
+                        # the size is the text's own as it is typed, and nothing else on its line moves
+                        steady = "[...document.querySelectorAll('.agent-notes-head')[1].querySelectorAll('.agent-notes-name,.agent-notes-remove')]" \
+                            ".map(n => n.getBoundingClientRect().left).join()"
+                        before = await evaluate(console, steady)
+                        await press("document.querySelectorAll('.agent-notes-text')[1]")
+                        await evaluate(console, "document.querySelectorAll('.agent-notes-text')[1].select(); true")
+                        await typed("x" * 33000)
+                        await until(console, size + "[1].textContent === '32.3 KB · over 32 KB'")
+                        assert await evaluate(console, steady) == before
+                    await evaluate(console, "document.querySelector('#agent-notes-cancel').click(); true")
+            await console.call("Emulation.setDeviceMetricsOverride", {
+                "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=console.page_session)
+            await evaluate(console, "applyTheme('dark'); true")
+            # why it is red, on a hover
+            spot = await evaluate(console, "(() => { const r = %s.getBoundingClientRect();"
+                                  " return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()" % mark(sids[0]))
+            await console.call("Input.dispatchMouseEvent", {"type": "mouseMoved", **spot}, session=console.page_session)
+            await until(console, "document.getElementById('tip')?.hidden === false && "
+                        "/^Over the 32 KB limit\\nAGENTS\\.md · \\d+\\.\\d KB$/.test(document.getElementById('tip').textContent)")
+            await shot("notes-tip")
+            # a note an agent edits in place turns its mark by itself
+            with (projects[1] / "AGENTS.md").open("a") as handle:
+                handle.write("More of the same.\n" * 2000)
+            await until(console, mark(sids[1]) + ".classList.contains('large')")
+            await apply("0")
+            await until(console, "document.querySelectorAll('.si-notes.large').length === 0")
+            assert agent_notes.limit_kb() == 0
+            assert await evaluate(console, "document.getElementById('set-notes-note').textContent") == "Off"
+        finally:
+            await worker.aclose()
+            agent_notes.set_limit(0)
+            for sid in sids:
+                db.delete_session(sid)
+            runner.broadcast_sessions()
+            await evaluate(console, "closeTab('settings'); $('app').classList.remove('side-open'); applyTheme('dark'); true")
+            await console.call("Emulation.setDeviceMetricsOverride", {
+                "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=console.page_session)
+    print("PASS: notes over the size set in Settings are red in the sidebar, sized in the editor, "
+          "on desktop and phone in both themes", flush=True)
+
+
 async def backend_columns_checks(console):
     """Different capability lists and upgrade labels share column edges."""
     await evaluate(console, """closeTab('settings');
@@ -12747,6 +12898,9 @@ async def main(args):
             if args.backend_columns_only:
                 await backend_columns_checks(instances[0])
                 return
+            if args.agent_notes_only:
+                await agent_notes_checks(instances[0], app)
+                return
             if args.notices_only:
                 await notices_panel_checks(instances[0], args.screenshots)
                 await notice_wrapping_checks(instances[0], args.screenshots)
@@ -12874,6 +13028,7 @@ async def main(args):
             await browser_cursor_checks(instances[0])
             await browser_drag_checks(instances[0])
             await backend_columns_checks(instances[0])
+            await agent_notes_checks(instances[0], app)
             await terminal_io_checks(instances[0])
             await engine_terminal_checks(instances[0], sid)
             await popout_checks(instances[0], sid)
@@ -12904,6 +13059,7 @@ if __name__ == "__main__":
     parser.add_argument("--browser-drag-only", action="store_true")
     parser.add_argument("--browser-webgl-only", action="store_true")
     parser.add_argument("--backend-columns-only", action="store_true")
+    parser.add_argument("--agent-notes-only", action="store_true")
     parser.add_argument("--queue-drag-only", action="store_true")
     parser.add_argument("--side-search-only", action="store_true")
     parser.add_argument("--search-sessions-only", action="store_true")

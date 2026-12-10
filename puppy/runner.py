@@ -422,6 +422,7 @@ def session_payload(session):
         out["task"] = task
     out["session_ref"] = session_links.reference(session["id"])
     out["agent_notes"] = agent_notes.present(session.get("cwd"))
+    out["agent_note_sizes"] = agent_notes.sizes(session.get("cwd"))
     out["git"] = session_git.record(session.get("cwd"))
     out["cwd_available"] = session_directories.record(session.get("cwd"))
     out["workspace_missing"] = workspaces.is_temporary(out) and not workspaces.is_available(out)
@@ -681,6 +682,8 @@ def sessions_payload() -> dict:
             "workspace_kind": s["workspace_kind"],
             # which of AGENTS.md / CLAUDE.md the working directory holds
             "agent_notes": agent_notes.present(s["cwd"]),
+            # and the bytes in each, for the console's size limit
+            "agent_note_sizes": agent_notes.sizes(s["cwd"]),
             # whether it is inside a Git work tree: the node's cached answer,
             # null until its worker has looked (asking wakes the worker)
             "git": session_git.record(s["cwd"]),

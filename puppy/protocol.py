@@ -200,8 +200,10 @@ SESSION_FAST_MODE_CAPABILITY = "session-fast-mode"
 # GET/PUT /api/sessions/{sid}/agent-notes read and replace the AGENTS.md and
 # CLAUDE.md files in a session's working directory (exactly those two names,
 # bounded in size), and every session payload carries the additive
-# agent_notes list naming which of them exist. A console shows the sidebar's
-# notes button and its editor only for nodes that advertise this.
+# agent_notes list naming which of them exist and the additive
+# agent_note_sizes map of the bytes in each. A console shows the sidebar's
+# notes button and its editor only for nodes that advertise this, and never
+# marks the notes of a node that reports no sizes as too large.
 SESSION_AGENT_NOTES_CAPABILITY = "session-agent-notes"
 # Every session payload carries the additive ``git`` record saying whether the
 # working directory is inside a Git work tree (null until the node has

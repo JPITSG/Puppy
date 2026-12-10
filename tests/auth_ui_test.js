@@ -24,7 +24,7 @@ function startConsole(respond, { popout = null, hash = {}, asTab = false } = {})
     findSessionMeta: (bid, sid) => bid ? null : state.sessions.find(s => s.id === sid) || null,
     fetch: async (url, options) => { calls.push({ url, options }); return respond(url); },
     toast: (...args) => notices.push(args),
-    browserInstancesFor: () => false,
+    browserInstancesFor: () => false, agentNotesLimitFrom: () => 0,
     openSessionHash: async () => steps.push("hash"),
     navigation: { start: route => { steps.push("history"); started.push(route); } },
     navigationHash: () => hash,

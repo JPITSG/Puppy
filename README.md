@@ -353,7 +353,8 @@ reading anywhere further up is never pulled away from it.
   checked" opens nothing.
 - **Agent notes.** A mark on every session row shows whether its directory has
   an `AGENTS.md` or `CLAUDE.md`, and opens a small editor for exactly those two
-  files. A folder inside Puppy's own data directory (a scratch workspace, a
+  files, with the size of each in KB. The mark turns red when either file is
+  over the size set in Settings → **Agent notes**. A folder inside Puppy's own data directory (a scratch workspace, a
   task copy, a remote workspace's local copy, the folder titles are written
   in) reads only its own notes, or those of its own Git clone: Claude Code,
   Codex and OpenCode never take up the notes of a project that data directory
@@ -1572,6 +1573,10 @@ backend name stays readable; long button labels wrap within the button.
   screens, spawned agents, tasks and previews, each with a reset to Puppy's
   default that is offered only while that field's text differs from the
   default.
+- **Agent notes** – one size in KB (1024 bytes) for the sessions of every
+  backend: a session whose `AGENTS.md` or `CLAUDE.md` is larger shows its notes
+  mark in red. **0, the default, turns it off**. Sessions on a backend from
+  before this setting are not marked.
 - **Backends** – add, edit, test, upgrade and auto-upgrade paired machines.
 - **Security** – change your password.
 - **Backup & restore** – export and import the full-instance archive.

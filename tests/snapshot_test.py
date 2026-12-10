@@ -26,7 +26,7 @@ from tests.scratch import private_root  # noqa: E402
 TEST_ROOT = private_root("snapshot-")
 os.environ["PUPPY_DATA"] = str(TEST_ROOT / "data")
 
-from puppy import (auth, backup_schedule, browser, cli_releases, config, db, listener_handoff, notices, notify,
+from puppy import (agent_notes, auth, backup_schedule, browser, cli_releases, config, db, listener_handoff, notices, notify,
                    previews, schedules, spelling, system_prompts,
                    runner as session_runner, snapshots, terminal, timeouts, token_usage, uploads,
                    web_tls, workspace_sync,
@@ -178,7 +178,7 @@ async def exercise_http(archive_ui: dict, session_id: int, project: Path) -> Non
             ready = await updates.receive_json(timeout=3)
             assert ready["type"] == "updates_ready" and ready["stream_version"] == 1
             wanted = {"sessions", "node", "backends", "workspace_links", "notify",
-                      "notices", "spelling"}
+                      "notices", "spelling", "agent_notes"}
             streamed = {}
             deadline = time.monotonic() + 6
             while wanted - set(streamed) and time.monotonic() < deadline:
@@ -197,6 +197,8 @@ async def exercise_http(archive_ui: dict, session_id: int, project: Path) -> Non
                 "the restored notification history is on the stream"
             assert streamed["spelling"]["words"] == ["eval", "zorbium"], \
                 "the restored spelling dictionary is on the stream"
+            assert streamed["agent_notes"]["limit_kb"] == 48, \
+                "the restored agent notes limit is on the stream"
     finally:
         await runner.cleanup()
 
@@ -490,6 +492,7 @@ async def main() -> None:
         spelling.sent(["frobz"])
         saved_spelling = json.loads(db.query_one(
             "SELECT value FROM meta WHERE key=?", (spelling.META_KEY,))["value"])
+        agent_notes.set_limit(48)
         # A session's previews and the preview policy are records of the same
         # database: they come back as they were, tokens and all.
         previews.remember(linked_id, {"base": "temp", "root": "harbor-viewer", "entry": "",
@@ -632,6 +635,14 @@ async def main() -> None:
             lambda: snapshots._validate_database(invalid_spelling_db),
             "spelling dictionary")
         invalid_spelling_db.unlink()
+        invalid_notes_db = TEST_ROOT / "invalid-agent-notes.db"
+        db.backup_to(str(invalid_notes_db))
+        with sqlite3.connect(str(invalid_notes_db)) as invalid:
+            invalid.execute("UPDATE meta SET value='{\"format\":1,\"kb\":0}' WHERE key=?", (agent_notes.LIMIT_KEY,))
+        invalid.close()
+        expect_snapshot_error(
+            lambda: snapshots._validate_database(invalid_notes_db), "agent notes limit")
+        invalid_notes_db.unlink()
         invalid_previews_db = TEST_ROOT / "invalid-previews.db"
         db.backup_to(str(invalid_previews_db))
         invalid_previews_connection = sqlite3.connect(str(invalid_previews_db))

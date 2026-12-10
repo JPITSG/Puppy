@@ -421,6 +421,8 @@ html.popout body::after{--side-w:0px}
    takes the console's one warn tone, like a workspace with a caveat. */
 .sess-item .si-git.has.warn{color:var(--warn)}
 .sess-item .si-notes.has{opacity:1;color:var(--acc2)}
+/* a file larger than the size set in Settings */
+.sess-item .si-notes.has.large{color:var(--err)}
 @media (hover:hover){
   .sess-item .si-pin:hover,.sess-item .si-notes[role=button]:hover,.sess-item .si-git[role=button]:hover{
     opacity:1;background:var(--hov);color:var(--txt)
@@ -3006,6 +3008,10 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 }
 .agent-notes-head .field-optional{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .agent-notes-name{flex:0 0 auto;font:600 var(--fs-sm) var(--mono);color:var(--txt)}
+/* at the line's end, before the remove control: a size that grows as the
+   text does takes its room from the words before it and moves nothing */
+.agent-notes-size{flex:0 0 auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.agent-notes-size.large{color:var(--err)}
 .agent-notes-text{
   height:24dvh;min-height:110px;max-height:24dvh;resize:none;margin:0;
   font-family:var(--mono);font-size:var(--fs-sm);line-height:1.45;tab-size:4;

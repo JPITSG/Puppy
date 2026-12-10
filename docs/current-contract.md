@@ -176,6 +176,15 @@ still contain a value written before that release.
   `agent_notes` beside it is what the same check last saw there. Routes that need
   such a directory answer 409 with the reason instead of waiting. See
   [drives that stop answering](silent-drives.md).
+- Session payloads add `agent_note_sizes`, the size in bytes of each file
+  `agent_notes` names, from that same check: a file edited in place is measured
+  at its next look, within 15 seconds. The size over which the console marks
+  one red is the controller's alone: `agent_notes_limit_kb` in `GET` and `PATCH
+  /api/settings` and in `/api/state`, and the `agent_notes` state topic
+  (`limit_kb`). It is kept in the optional exact `agent_notes_limit` meta record
+  (`{"format":1,"kb":N}`, 1 to 10240 KB of 1024 bytes), absent while it is off;
+  startup and a restored backup refuse any other shape. No `config.json` key,
+  new capability or protocol version.
 - Remote spawned jobs always use controller-chosen IDs and ownership leases.
   Use `idle_timeout_s` and `max_runtime_s`; the old `timeout_s` field is rejected.
   With `timeout-settings`, omitted limits use the executing node's settings;

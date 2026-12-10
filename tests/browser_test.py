@@ -3689,7 +3689,8 @@ const spawnSection=card.children[6],spawn=spawnSection.children[1];
 const spawnReset=spawnSection.children[0].children[1];
 // Task guidance: a section of its own, hidden for a payload without the field
 const tasksSection=card.children[7];
-const actions=card.children[8],save=actions.children[0],status=actions.children[1];
+// Preview guidance, hidden the same way, stands between it and the buttons
+const actions=card.children[9],save=actions.children[0],status=actions.children[1];
 const before={custom:custom.value,remoteWorkspace:remoteWorkspace.value,
   browser:browser.value,terminal:terminal.value,vnc:vnc.value,spawn:spawn.value,
   status:status.textContent,

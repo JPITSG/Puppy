@@ -2772,7 +2772,9 @@ async def exercise_agent_notes(http, url, headers, pinned, session, cwd: Path) -
     async def listed():
         async with http.get(url + "/api/sessions", headers=headers, ssl=pinned) as response:
             rows = (await response.json())["sessions"]
-        return next(row["agent_notes"] for row in rows if row["id"] == sid)
+        row = next(row for row in rows if row["id"] == sid)
+        assert row["agent_note_sizes"] == {name: (cwd / name).stat().st_size for name in row["agent_notes"]}
+        return row["agent_notes"]
 
     async with http.get(notes_url, headers=headers, ssl=pinned) as response:
         data = await response.json()
@@ -2780,7 +2782,7 @@ async def exercise_agent_notes(http, url, headers, pinned, session, cwd: Path) -
     assert [f["name"] for f in data["files"]] == ["AGENTS.md", "CLAUDE.md"]
     assert all(f["exists"] is False for f in data["files"]) and data["present"] == []
     assert await listed() == []
-    assert session["agent_notes"] == []
+    assert session["agent_notes"] == [] and session["agent_note_sizes"] == {}
 
     text = "# Project notes\n\nKeep answers brief.\n"
     async with http.put(notes_url, headers=headers, ssl=pinned,

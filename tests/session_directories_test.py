@@ -176,7 +176,7 @@ async def seen_there(factory):
     with patch.object(os, "stat", side_effect=AssertionError("a payload went there")):
         assert agent_notes.present(str(project)) == []
         assert directories.real(str(link)) == str(link)
-    directories.noted(str(project), ["CLAUDE.md"])
+    directories.noted(str(project), {"CLAUDE.md": 5})
     directories.reached(str(link), "/elsewhere")
     assert agent_notes.present(str(project)) == [] and directories.real(str(link)) == str(link)
     with ExitStack() as stack:
@@ -193,13 +193,26 @@ async def seen_there(factory):
             assert held.is_set() and directories.record(str(slow)) is None
             row = lambda: {s["id"]: s for s in runner.sessions_payload()["sessions"]}
             assert row()[ids[0]]["agent_notes"] == row()[ids[2]]["agent_notes"] == ["AGENTS.md"]
-            assert row()[ids[1]]["agent_notes"] == []
+            assert row()[ids[0]]["agent_note_sizes"] == row()[ids[2]]["agent_note_sizes"] == {"AGENTS.md": 5}
+            assert row()[ids[1]]["agent_notes"] == [] and row()[ids[1]]["agent_note_sizes"] == {}
+            assert runner.session_payload(db.get_session(ids[0]))["agent_note_sizes"] == {"AGENTS.md": 5}
             assert directories.real(str(link)) == str(project)
             # its notes come and go on the list by themselves, through a link too
             before = len(sent)
             (project / "CLAUDE.md").symlink_to("AGENTS.md")
             await until(lambda: agent_notes.present(str(link)) == ["AGENTS.md", "CLAUDE.md"])
             assert len(sent) > before
+            # a note written in place wakes nobody; the next pass brings its
+            # new size to the list, and one that finds it as it was nothing
+            (project / "AGENTS.md").write_text("longer notes")
+            monitor.again()
+            await until(lambda: agent_notes.sizes(str(link)) == {"AGENTS.md": 12, "CLAUDE.md": 12})
+            assert {s["id"]: s for s in sent[-1]["sessions"]}[ids[0]]["agent_note_sizes"] == \
+                {"AGENTS.md": 12, "CLAUDE.md": 12}
+            # one replaced, as editors save, says so by itself
+            (root / "saved").write_text("short")
+            (root / "saved").rename(project / "AGENTS.md")
+            await until(lambda: agent_notes.sizes(str(project)) == {"AGENTS.md": 5, "CLAUDE.md": 5})
             (project / "AGENTS.md").unlink()
             await until(lambda: agent_notes.present(str(project)) == [])
             # so do other folders, all that time
@@ -213,9 +226,10 @@ async def seen_there(factory):
             await until(lambda: directories.real(str(link)) == str(root / "other"))
             assert directories.record(str(slow)) is None and list(monitor.checking) == [str(slow)]
             # what somebody has just seen there needs no look of its own
-            directories.noted(str(slow), ["AGENTS.md"])
+            directories.noted(str(slow), {"AGENTS.md": 7})
             directories.reached(str(slow), "/elsewhere")
             assert agent_notes.present(str(slow)) == ["AGENTS.md"] and directories.real(str(slow)) == "/elsewhere"
+            assert agent_notes.sizes(str(slow)) == {"AGENTS.md": 7}
             # it is taken in whenever it comes, and asks nobody anything anew
             # (nor does anything else now: a suite beside this one may touch
             # the folders they share)

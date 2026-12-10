@@ -11,14 +11,18 @@ const between = (from, to) => source.slice(source.indexOf(from), source.indexOf(
 const document = new FakeDocument();
 let dialog, response, failure, pending, requests, confirmations;
 const session = { id: 12, name: "Notes", cwd: "/project" };
+const state = { agentNotesLimit: 0 };
+const closers = [], toasts = [];
+let painted = 0;
 const context = vm.createContext({
-  document,
+  document, state, TextEncoder,
   modal: (html, className) => {
     const m = document.createElement("div");
     m.className = "modal " + className;
     m.innerHTML = html;
     document.body.appendChild(m);
-    dialog = { m, close: () => m.remove() };
+    closers.length = 0;
+    dialog = { m, close: () => { m.remove(); closers.splice(0).forEach(close => close()); }, onClose: f => closers.push(f) };
     return dialog;
   },
   api: async (bid, route, options) => {
@@ -29,13 +33,16 @@ const context = vm.createContext({
   },
   modalConfirm: async (...args) => { confirmations.push(args); return true; },
   sessionLocationLabel: () => "/project",
-  sessionsFor: () => [session], renderSidebar: () => {}, toast: () => {},
+  sessionsFor: () => [session], renderSidebar: () => { painted++; }, toast: (...args) => toasts.push(args),
   xIcon: () => document.createElement("svg"),
 });
 vm.runInContext([
   between("const el = ", "/* Close buttons"),
   between("const AGENT_NOTE_FILES =", "function backendSupportsSessionPinning"),
+  between("/* A notes file's size is said", "/* Bottom-right of every row"),
   between("function describeAgentNote(", "function sessDot("),
+  `class View { ${between("  agentNotesCard() {", "  softwareWebGLToggle(")} }; this.View = View;`,
+  "this.applyLimit = applyAgentNotesLimit; this.listeners = agentNotesLimitListeners;",
 ].join("\n"), context);
 const plain = value => JSON.parse(JSON.stringify(value));
 const node = selector => dialog.m.querySelector(selector);
@@ -168,5 +175,103 @@ const submit = () => node("form").onsubmit({ preventDefault() {} });
   toggle(false);
   node("#agent-notes-cancel").onclick();
   assert.equal(requests.length, 1, "Cancel never applies a link change");
+
+  /* Sizes: as the node stores each file while its text is untouched, as Save
+     would store it once it is edited, and none for a file that is not there. */
+  const sizes = () => dialog.m.querySelectorAll(".agent-notes-size").map(size => size.classList.contains("hidden") ?
+    null : [size.textContent, size.classList.contains("large")]);
+  const type = (at, text) => { areas()[at].value = text; areas()[at].dispatchEvent(new FakeEvent("input")); };
+  const sized = (name, text, size, extra) => file(name, text, true, { size, ...extra });
+  state.agentNotesLimit = 0;
+  await open({ ...data("", "", false), files: [sized("AGENTS.md", "a\nb", 306697, { truncated: true }),
+    file("CLAUDE.md", "", false, { size: 0 })] });
+  assert.deepEqual(sizes(), [["299.6 KB", false], null], "in KB, however large; nothing where there is no file");
+  context.applyLimit(32);
+  assert.deepEqual(sizes(), [["299.6 KB · over 32 KB", true], null], "a limit set meanwhile reaches an open editor");
+  await open({ ...data(), files: [sized("AGENTS.md", "a\r\nb", 4, {}), file("CLAUDE.md", "", false, { size: 0 })] });
+  areas()[0].value = "a\nb";     // what a textarea gives back for it
+  areas()[0].dispatchEvent(new FakeEvent("input"));
+  assert.deepEqual(sizes(), [["0.1 KB", false], null]);
+  type(0, "ż".repeat(16 * 1024));
+  assert.deepEqual(sizes()[0], ["32.0 KB", false], "at the limit is not over it, and bytes are what count");
+  type(0, "ż".repeat(16 * 1024) + "!");
+  assert.deepEqual(sizes()[0], ["32.1 KB · over 32 KB", true], "a hair over never reads as the limit itself");
+  type(1, "New");
+  assert.deepEqual(sizes(), [["32.1 KB · over 32 KB", true], ["0.1 KB", false]]);
+  type(1, "");
+  assert.equal(sizes()[1], null);
+  type(0, "");
+  assert.deepEqual(sizes()[0], ["0.0 KB", false], "a file that would be saved empty");
+  await open({ ...data("S", "S", true), files: [sized("AGENTS.md", "S", 2048), sized("CLAUDE.md", "S", 2048,
+    { symlink: "AGENTS.md" })] });
+  assert.deepEqual(sizes(), [["2.0 KB", false]], "one file, one size");
+  assert.equal(context.listeners.size, 1);
+  dialog.close();
+  assert.equal(context.listeners.size, 0, "a closed editor listens to nothing");
+
+  /* What the editor has just read reaches the row's mark, where the node's own
+     list says how large its notes are; an older node's never does. */
+  const read = { ...data("A"), present: ["AGENTS.md"], files: [sized("AGENTS.md", "A", 40000), file("CLAUDE.md", "", false, { size: 0 })] };
+  await open(read);
+  assert.deepEqual(plain(session.agent_notes), ["AGENTS.md"]);
+  assert.equal(session.agent_note_sizes, undefined);
+  session.agent_note_sizes = { "AGENTS.md": 1 };
+  await open(read);
+  assert.deepEqual(plain(session.agent_note_sizes), { "AGENTS.md": 40000 });
+  dialog.close();
+
+  /* Settings' one size: refused inline, saved for every console, followed when
+     another console saves it, never over a value being typed. */
+  const view = new context.View();
+  const card = view.agentNotesCard();
+  document.body.appendChild(card);
+  const limit = card.querySelector("#set-notes-limit"), apply = card.querySelector("button");
+  const problem = card.querySelector(".form-error"), note = card.querySelector("#set-notes-note");
+  const send = () => card.querySelector("form").onsubmit({ preventDefault() {} });
+  assert.equal(limit.value, "32");
+  assert.equal(note.textContent, "Files over 32 KB are shown in red");
+  requests = []; failure = null; pending = null; toasts.length = 0;
+  for (const bad of ["", " ", "-1", "1.5", "10241", "many"]) {
+    limit.value = bad;
+    await send();
+    assert.equal(problem.textContent, "Use a whole number of KB from 0 to 10240", bad);
+    assert.equal(problem.classList.contains("hidden"), false);
+  }
+  limit.dispatchEvent(new FakeEvent("input"));
+  assert.equal(problem.classList.contains("hidden"), true, "editing clears the refusal");
+  assert.equal(requests.length, 0);
+  limit.value = "64";
+  response = { agent_notes_limit_kb: 64 };
+  let done;
+  pending = new Promise(resolve => { done = resolve; });
+  const applying = send();
+  assert.deepEqual([limit.disabled, apply.disabled, apply.textContent], [true, true, "Saving…"]);
+  await send();
+  assert.equal(requests.length, 1, "one press one request");
+  painted = 0;
+  done(); await applying;
+  assert.deepEqual(plain(requests[0]), { bid: 0, route: "settings", method: "PATCH", body: { agent_notes_limit_kb: 64 } });
+  assert.deepEqual([state.agentNotesLimit, limit.value, apply.disabled, apply.textContent, painted], [64, "64", false, "Apply", 1]);
+  assert.deepEqual(toasts.pop(), ["Agent notes size limit set to 64 KB", "ok"]);
+  pending = null; limit.value = "12"; failure = "Puppy backup in progress";
+  await send();
+  assert.equal(problem.textContent, "Puppy backup in progress");
+  assert.deepEqual([state.agentNotesLimit, limit.value, limit.disabled], [64, "12", false], "a refused save keeps what was typed");
+  context.applyLimit(96);
+  assert.deepEqual([limit.value, note.textContent], ["12", "Files over 96 KB are shown in red"], "never over a value being typed");
+  limit.value = "96";
+  context.applyLimit(80);
+  assert.equal(limit.value, "80", "another console's save lands here too");
+  failure = null; limit.value = "0"; response = { agent_notes_limit_kb: 0 };
+  await send();
+  assert.deepEqual([state.agentNotesLimit, note.textContent, toasts.pop()[0]], [0, "Off", "Agent notes size limit turned off"]);
+  view.agentNotesCard();
+  assert.equal(context.listeners.size, 1, "a repainted Settings tab listens once");
+  view.notesLimitRetire();
+  assert.equal(context.listeners.size, 0);
+  for (const odd of [undefined, null, -5, 1.5, "64", NaN]) {
+    context.applyLimit(odd);
+    assert.equal(state.agentNotesLimit, 0);
+  }
   console.log("agent notes UI tests passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

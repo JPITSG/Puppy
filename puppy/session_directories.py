@@ -1,12 +1,12 @@
 """Node-owned working-directory availability, pushed with session lists.
 
-One cached answer per cwd - whether it is there, which agent notes it holds,
-where it really is - so payload builders do no filesystem work and browsers
+One cached answer per cwd - whether it is there, which agent notes it holds
+and how large they are, where it really is - so payload builders do no filesystem work and browsers
 never poll. Linux inotify watches the path and its ancestors (including
 symlink targets), so removing and recreating even a missing parent wakes the
 worker. Only relevant names and directory metadata matter, not file edits.
 A short periodic pass also covers network mounts, watch limits and platforms
-without inotify.
+without inotify, and notices a note edited in place that has changed its size.
 
 Every folder is looked at by a check of its own (``places``), off the event
 loop: a drive that has stopped answering makes its own folders unavailable,
@@ -34,7 +34,7 @@ DEBOUNCE_SECONDS = 0.15
 # How long one pass waits for its answers; a later one is taken in by itself.
 PROMPT_SECONDS = 1.0
 _records = {}
-_notes = {}     # cwd -> the agent notes there, as last seen
+_notes = {}     # cwd -> the agent notes there and their bytes, as last seen
 _real = {}      # cwd -> where it is with every link followed, as last seen
 _monitor = None
 
@@ -58,14 +58,19 @@ def record(cwd) -> Optional[bool]:
 
 def notes(cwd) -> list:
     """The agent notes last seen in a folder; none before anybody looked."""
+    return list(note_sizes(cwd))
+
+
+def note_sizes(cwd) -> dict:
+    """How many bytes each of those notes holds."""
     record(cwd)
-    return list(_notes.get(str(cwd or ""), ()))
+    return dict(_notes.get(str(cwd or ""), ()))
 
 
-def noted(cwd, names) -> None:
+def noted(cwd, found) -> None:
     """Somebody has just seen the notes there: no need to look again first."""
     if _monitor is not None:
-        _notes[str(cwd or "")] = list(names)
+        _notes[str(cwd or "")] = dict(found)
 
 
 def real(cwd) -> str:
@@ -250,37 +255,40 @@ class Monitor:
         except (OSError, ValueError):
             log.debug("directory watches unavailable", exc_info=True)
         elsewhere = []
-        names = agent_notes.names(cwd, elsewhere)
-        return inspect(cwd), names, path, watches, elsewhere
+        notes = agent_notes.measure(cwd, elsewhere)
+        return inspect(cwd), notes, path, watches, elsewhere
 
     async def check(self, cwd):
         from puppy import agent_notes
         try:
-            available, names, path, watches, elsewhere = await places.ask(cwd, self.inspect, cwd)
-            known = _notes.get(cwd, ())
-            answer = [name for name in agent_notes.NOTE_FILES
-                      if name in names or (name in elsewhere and name in known)]
-            self.answers[cwd] = (available, answer, path, watches)
+            available, notes, path, watches, elsewhere = await places.ask(cwd, self.inspect, cwd)
+            known = _notes.get(cwd, {})
+            for name in elsewhere:
+                notes[name] = known.get(name)
+            in_order = lambda: {name: notes[name] for name in agent_notes.NOTE_FILES
+                                if notes.get(name) is not None}
+            self.answers[cwd] = (available, in_order(), path, watches)
             if elsewhere:
-                found = [name for name in elsewhere if await self.note_there(cwd, name, name in known)]
-                answer = [name for name in agent_notes.NOTE_FILES if name in names or name in found]
-                self.answers[cwd] = (available, answer, path, watches)
+                for name in elsewhere:
+                    notes[name] = await self.note_there(cwd, name, known.get(name))
+                self.answers[cwd] = (available, in_order(), path, watches)
         except places.NotAnswering as exc:
             if not exc.queued:  # else it was not looked at: nothing is known
                 self.answers[cwd] = (False, None, None, None)
         except Exception:   # no name a folder could have, say
             log.debug("a folder could not be looked at", exc_info=True)
-            self.answers[cwd] = (False, [], "", {})
+            self.answers[cwd] = (False, {}, "", {})
         finally:
             self.checking.pop(cwd, None)
 
     async def note_there(self, cwd, name, known):
-        """Whether a note that is a link to another drive is there. A drive that
-        does not answer changes nothing: not the note, and not the folder."""
+        """How many bytes a note that is a link to another drive holds, None when
+        it is not there. A drive that does not answer changes nothing: not the
+        note, and not the folder."""
         from puppy import agent_notes
         path = os.path.join(cwd, name)
         try:
-            return await places.ask(path, agent_notes.is_note, path)
+            return await places.ask(path, agent_notes.note_size, path)
         except places.NotAnswering:
             return known
 
@@ -291,7 +299,7 @@ class Monitor:
         for known in (_records, _notes, _real, self.watches):
             for cwd in [cwd for cwd in known if cwd not in self.directories]:
                 del known[cwd]
-        for cwd, (available, names, path, watches) in answers.items():
+        for cwd, (available, notes, path, watches) in answers.items():
             if cwd not in self.directories:
                 continue
             # a folder that was gone and is back: work waiting for it moves on
@@ -299,10 +307,10 @@ class Monitor:
                 returned.add(cwd)
             changed = changed or _records.get(cwd) != available
             _records[cwd] = available
-            if names is None:   # not answering: what was known of it stands
+            if notes is None:   # not answering: what was known of it stands
                 continue
-            changed = changed or _notes.get(cwd, []) != names
-            _notes[cwd], _real[cwd], self.watches[cwd] = names, path, watches
+            changed = changed or _notes.get(cwd, {}) != notes
+            _notes[cwd], _real[cwd], self.watches[cwd] = notes, path, watches
         self.unused |= self.watch.keep(self.watches.values())
         if changed:
             from puppy import runner, session_git

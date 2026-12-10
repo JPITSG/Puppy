@@ -248,6 +248,43 @@ assert.deepEqual(rows.map(row => row.querySelector(".si-git").classList.contains
 assert.deepEqual(rows.map(row => row.querySelector(".si-git").title), [undefined, undefined, undefined, undefined, undefined]);
 assert.equal(rows[0].querySelector(".si-notes").classList.contains("has"), true);
 
+// Notes larger than the size set in Settings: red on any backend that says
+// how large they are, each file judged alone, strictly above the limit, with
+// a label and a tooltip that name the ones it is about.
+{
+  const large = consoleFor([
+    session(1, 90, { agent_notes: ["AGENTS.md", "CLAUDE.md"],
+                     agent_note_sizes: { "AGENTS.md": 306697, "CLAUDE.md": 1024 } }),
+    session(2, 80, { agent_notes: ["CLAUDE.md"], agent_note_sizes: { "CLAUDE.md": 32 * 1024 } }),
+    session(3, 70, { agent_notes: ["CLAUDE.md"], agent_note_sizes: { "CLAUDE.md": 32 * 1024 + 1 } }),
+    session(4, 60, { agent_notes: ["AGENTS.md"] }),     // a backend from before the sizes
+    session(5, 50, { agent_notes: [], agent_note_sizes: {} }),
+    session(6, 40, { agent_notes: ["AGENTS.md"], agent_note_sizes: { "AGENTS.md": 306697 }, cwd_available: false }),
+  ], { 2: [session(1, 30, { agent_notes: ["AGENTS.md"], agent_note_sizes: { "AGENTS.md": 306697 } })] }, true);
+  const read = limit => {
+    large.state.agentNotesLimit = limit;
+    large.render();
+    return large.document.querySelectorAll(".si-notes").map(mark =>
+      [mark.className, mark.getAttribute("aria-label"), mark.title]);
+  };
+  const plain = ["si-notes has", "Agent notes: CLAUDE.md · open editor", undefined];
+  const at = read(32);
+  assert.deepEqual(at, [
+    ["si-notes has large", "Agent notes: AGENTS.md, CLAUDE.md · AGENTS.md over the 32 KB limit · open editor",
+      "Over the 32 KB limit\nAGENTS.md · 299.6 KB"],
+    plain,
+    ["si-notes has large", "Agent notes: CLAUDE.md · CLAUDE.md over the 32 KB limit · open editor",
+      "Over the 32 KB limit\nCLAUDE.md · 32.1 KB"],
+    ["si-notes has", "Agent notes: AGENTS.md · open editor", undefined],
+    ["si-notes", "No agent notes · create AGENTS.md or CLAUDE.md", undefined],
+    ["si-notes", "Agent notes · the working folder is unavailable", undefined],
+    ["si-notes has large", "Agent notes: AGENTS.md · AGENTS.md over the 32 KB limit · open editor",
+      "Over the 32 KB limit\nAGENTS.md · 299.6 KB"],
+  ]);
+  for (const limit of [0, undefined, 400])
+    assert.ok(read(limit).every(([name, , title]) => !name.includes("large") && title === undefined), `limit ${limit}`);
+}
+
 // A working folder gone on its node: the path reads red, and the marks that
 // open the folder's own Git sheet and notes editor become readings - labelled,
 // focusable by nothing, a press on them a press on the row.

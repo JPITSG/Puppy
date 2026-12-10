@@ -295,6 +295,7 @@ async def _publish_restored_state(app: web.Application) -> None:
     schedules.publish()
     notices.publish()
     spelling.publish()
+    agent_notes.publish_limit()
     for payload in await _state_stream_snapshots(app, None, probes=False):
         runner.publish_state(payload)
     state_stream.wake()
@@ -337,6 +338,7 @@ async def h_state(request: web.Request):
         "default_cwd": config.get("sessions.default_cwd", "/"),
         "uploads": uploads.settings_payload(),
         "session_colors": db.SESSION_COLORS,
+        "agent_notes_limit_kb": agent_notes.limit_kb(),
         "notify": notify.public_state(),
         "titles": session_titles.public_state(),
         "schedules": schedules.public_state(),
@@ -1351,6 +1353,7 @@ async def h_settings_get(request: web.Request):
         "timers": config.timers_payload(),
         "timeouts": timeouts.payload(),
         "uploads": uploads.settings_payload(),
+        "agent_notes_limit_kb": agent_notes.limit_kb(),
         "version": __version__,
     })
 
@@ -1358,6 +1361,11 @@ async def h_settings_get(request: web.Request):
 async def h_settings_patch(request: web.Request):
     body = await request.json()
     node_changed = False
+    if "agent_notes_limit_kb" in body:
+        try:
+            agent_notes.set_limit(body["agent_notes_limit_kb"])
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
     if "instance_name" in body:
         instance_name = str(body["instance_name"]).strip()[:60] or "puppy"
         # the spawn bridge resolves this name to the local node, so it must
@@ -2408,6 +2416,11 @@ def build_app(runtime_web: dict = None,
         spelling.validate_persisted(db.connect())
         spelling.publish()
     app.on_startup.append(publish_spelling)
+
+    async def publish_agent_notes(_app):
+        agent_notes.validate_persisted(db.connect())
+        agent_notes.publish_limit()
+    app.on_startup.append(publish_agent_notes)
     r.add_get("/api/settings", h_settings_get)
     r.add_patch("/api/settings", h_settings_patch)
     r.add_post("/api/settings/bind/prepare", h_bind_prepare)

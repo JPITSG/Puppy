@@ -9,6 +9,11 @@ served by the node that runs it (the console reaches them through the
 ordinary proxy). A linked remote workspace is edited in its private mirror,
 which is then marked dirty so the controller's next reconcile carries the
 change to the authoritative project.
+
+The controller also keeps one size for every session of every backend: a notes
+file larger than that turns its mark red in the sidebar. It is the optional
+exact ``agent_notes_limit`` meta record (``{format:1, kb}``); absent, nothing
+is ever marked.
 """
 from __future__ import annotations
 
@@ -28,6 +33,9 @@ log = logging.getLogger("puppy.agent_notes")
 
 NOTE_FILES = ("AGENTS.md", "CLAUDE.md")
 MAX_NOTE_BYTES = 256 * 1024
+LIMIT_KEY = "agent_notes_limit"
+LIMIT_FORMAT = 1
+LIMIT_MAX_KB = 10240
 _writing = {}   # folder -> the lock of whoever is writing its notes
 
 
@@ -44,12 +52,18 @@ def present(cwd) -> list:
     return session_directories.notes(cwd)
 
 
-def names(cwd, elsewhere=None) -> list:
-    """Names of the note files that exist as regular files in ``cwd``. This
-    goes there, so it is for a thread that has arrived (places). A note that
-    is a link to another drive is not gone to: it is added to ``elsewhere``,
-    or taken for one that is there when nobody goes on to find out."""
-    out = []
+def sizes(cwd) -> dict:
+    """How many bytes each of those files holds, as last seen."""
+    return session_directories.note_sizes(cwd)
+
+
+def measure(cwd, elsewhere=None) -> dict:
+    """The note files that exist as regular files in ``cwd``, with the bytes
+    each holds. This goes there, so it is for a thread that has arrived
+    (places). A note that is a link to another drive is not gone to: it is
+    added to ``elsewhere``, or taken for one that is there, with nothing in
+    it, when nobody goes on to find out."""
+    out = {}
     if not cwd:
         return out
     try:
@@ -63,18 +77,69 @@ def names(cwd, elsewhere=None) -> list:
             if stat.S_ISLNK(info.st_mode):
                 found = places.nearby(path, root)
                 if found is None:
-                    (out if elsewhere is None else elsewhere).append(name)
+                    if elsewhere is None:
+                        out[name] = 0
+                    else:
+                        elsewhere.append(name)
                     continue
                 info = os.stat(found[0])
         except (OSError, ValueError):
             continue
         if stat.S_ISREG(info.st_mode):
-            out.append(name)
+            out[name] = info.st_size
     return out
 
 
-def is_note(path) -> bool:
-    return os.path.isfile(path)
+def note_size(path):
+    """The bytes in a note, or None where there is no such file."""
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+
+def validate_limit(value) -> int:
+    """A size in KB above which a note is marked; 0 never marks one."""
+    if type(value) is not int or not 0 <= value <= LIMIT_MAX_KB:
+        raise ValueError("Use a whole number of KB from 0 to {}".format(LIMIT_MAX_KB))
+    return value
+
+
+def limit_kb(connection=None) -> int:
+    """The size the user set, 0 while there is none. A record of any other
+    shape is refused, never repaired."""
+    sql = "SELECT value FROM meta WHERE key=?"
+    if connection is not None:
+        row = connection.execute(sql, (LIMIT_KEY,)).fetchone()
+    else:
+        row = db.query_one(sql, (LIMIT_KEY,))
+    if row is None:
+        return 0
+    value = json.loads(row[0])
+    if not isinstance(value, dict) or set(value) != {"format", "kb"} or \
+            type(value["format"]) is not int or value["format"] != LIMIT_FORMAT or \
+            validate_limit(value["kb"]) == 0:
+        raise ValueError("the agent notes limit has an unsupported persisted shape")
+    return value["kb"]
+
+
+def validate_persisted(connection) -> None:
+    limit_kb(connection)
+
+
+def publish_limit() -> dict:
+    """Tell every console the size, as the ``agent_notes`` state topic."""
+    from puppy import runner
+    return runner.publish_state({"type": "agent_notes", "limit_kb": limit_kb()})
+
+
+def set_limit(value) -> None:
+    if validate_limit(value):
+        db.meta_apply({LIMIT_KEY: {"format": LIMIT_FORMAT, "kb": value}})
+    else:
+        db.meta_apply(delete_keys=(LIMIT_KEY,))
+    publish_limit()
 
 
 def _validated_name(value) -> str:
@@ -141,7 +206,7 @@ def describe(session: dict) -> dict:
         "cwd": workspace_sync.public_cwd(session),
         "max_bytes": MAX_NOTE_BYTES,
         "files": files,
-        "present": names(root),
+        "present": list(measure(root)),
         # This additive response object also advertises the shared-file editor
         # to consoles talking to a backend with the original notes API.
         "shared": _shared_state(root, files),
@@ -383,7 +448,8 @@ async def h_put(request: web.Request):
         payload = await _there(session, describe)
     except NotesError as exc:
         return web.json_response({"error": str(exc)}, status=exc.status)
-    session_directories.noted(session["cwd"], payload["present"])
+    session_directories.noted(session["cwd"], {
+        file["name"]: file["size"] for file in payload["files"] if file["name"] in payload["present"]})
     # a written or removed note is uncommitted work in the directory's repository
     session_git.request(session["cwd"])
     runner.broadcast_sessions()
