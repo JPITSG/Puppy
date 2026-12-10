@@ -10569,6 +10569,43 @@ async def engine_terminal_checks(console, sid):
                 await terminal.manager().close(instance.terminal_id, "test finished")
 
 
+async def backend_columns_checks(console):
+    """Different capability lists and upgrade labels share column edges."""
+    await evaluate(console, """closeTab('settings');
+        for (const [id, name] of [[991,'Studio'], [992,'Workshop render station']]) {
+            const capabilities = ['browser','remote-upgrade','browser-shared-storage'];
+            if (id === 991) capabilities.push('browser-software-webgl');
+            state.backends.push({id, name, capabilities, role:'backend', url:'https://studio.example.test',
+                remote_version:id === 991 ? %s : '1.0.100', availability:{state:'offline'}});
+            state.remoteOk[id] = false;
+        }
+        openSettingsTab(); true""" % json.dumps(webui.__version__))
+    try:
+        await until(console, "document.querySelectorAll('#be-list>.be-row').length >= 2")
+        for width in (1440, 800, 390):
+            await console.call("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": 900, "mobile": False, "deviceScaleFactor": 1},
+                session=console.page_session)
+            rows = await evaluate(console, """[...document.querySelectorAll('#be-list>.be-row')].slice(-2).map(row => {
+                const buttons = [...row.querySelectorAll('.be-actions button')];
+                const cells = [row.querySelector('.be-details'), row.querySelector('.be-toggles'), ...buttons];
+                return {edges:cells.map(e => {const r=e.getBoundingClientRect();return [r.left,r.right]}),
+                    lines:new Set(buttons.map(b => b.getBoundingClientRect().top)).size,
+                    status:buttons[2].textContent, switches:row.querySelectorAll('.be-toggles input').length};
+            })""")
+            first, second = rows
+            assert [first["status"], second["status"]] == ["Current", "Unavailable"], rows
+            assert first["switches"] == second["switches"] + 1
+            assert first["edges"] == second["edges"], (width, rows)
+            assert first["lines"] == second["lines"] == (2 if width == 390 else 1)
+    finally:
+        await evaluate(console, """closeTab('settings'); state.backends=state.backends.filter(b=>![991,992].includes(b.id));
+            delete state.remoteOk[991]; delete state.remoteOk[992]; true""")
+        await console.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "mobile": False, "deviceScaleFactor": 1}, session=console.page_session)
+    print("PASS: backend column edges match on desktop, tablet and phone", flush=True)
+
+
 async def browser_webgl_checks(console):
     """Run on a Chromium distribution with WebGL and SwiftShader bundled."""
     await evaluate(console, "openSettingsTab(); true")
@@ -12690,6 +12727,9 @@ async def main(args):
             if args.browser_webgl_only:
                 await browser_webgl_checks(instances[0])
                 return
+            if args.backend_columns_only:
+                await backend_columns_checks(instances[0])
+                return
             if args.notices_only:
                 await notices_panel_checks(instances[0], args.screenshots)
                 await notice_wrapping_checks(instances[0], args.screenshots)
@@ -12816,6 +12856,7 @@ async def main(args):
             await checks(*instances, runner.hub(sid), args.screenshots)
             await browser_cursor_checks(instances[0])
             await browser_drag_checks(instances[0])
+            await backend_columns_checks(instances[0])
             await terminal_io_checks(instances[0])
             await engine_terminal_checks(instances[0], sid)
             await popout_checks(instances[0], sid)
@@ -12845,6 +12886,7 @@ if __name__ == "__main__":
     parser.add_argument("--host-panel-only", action="store_true")
     parser.add_argument("--browser-drag-only", action="store_true")
     parser.add_argument("--browser-webgl-only", action="store_true")
+    parser.add_argument("--backend-columns-only", action="store_true")
     parser.add_argument("--queue-drag-only", action="store_true")
     parser.add_argument("--side-search-only", action="store_true")
     parser.add_argument("--search-sessions-only", action="store_true")

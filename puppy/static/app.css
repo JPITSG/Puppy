@@ -2967,6 +2967,13 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .be-security.secure{color:var(--ok)}
 .be-security.clear{color:var(--err)}
 .be-actions{display:flex;align-items:center;gap:8px}
+/* Size each column from all backends, including the widest upgrade status. */
+@supports (grid-template-columns:subgrid){
+  #be-list{display:grid;grid-template-columns:minmax(0,1fr) repeat(5,max-content);column-gap:16px}
+  #be-list>*{grid-column:1/-1}
+  #be-list>.be-row{grid-template-columns:subgrid}
+  .be-actions{display:grid;grid-column:span 4;grid-template-columns:subgrid}
+}
 .field-optional{text-transform:none;letter-spacing:0}
 .backend-url-field{display:block;min-width:0;margin-bottom:10px}
 .backend-url-caption{
@@ -3806,6 +3813,7 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
   .workspace-pane{min-width:220px;min-height:220px;overflow:hidden}
   /* Four clear verbs still read as one even action rail on a small tablet.
      The identity and toggles keep their compact first line above it. */
+  #be-list{grid-template-columns:minmax(0,1fr) auto;column-gap:10px}
   .be-row{grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:12px 0}
   .be-details{grid-column:1;grid-row:1}
   .be-row .be-url{margin-top:2px;font-size:var(--fs-xs)}
@@ -3913,6 +3921,7 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
   /* Give the address the full phone row: unlike the short display name, the
      two LAN/VPN origins often differ near their right edge. Controls form a
      compact lane below it, followed by two balanced rows of verbs. */
+  #be-list{grid-template-columns:minmax(0,1fr)}
   .be-row{grid-template-columns:minmax(0,1fr)}
   .be-details{grid-column:1;grid-row:1}
   .be-toggles{
