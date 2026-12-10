@@ -10569,6 +10569,38 @@ async def engine_terminal_checks(console, sid):
                 await terminal.manager().close(instance.terminal_id, "test finished")
 
 
+async def browser_webgl_checks(console):
+    """Run on a Chromium distribution with WebGL and SwiftShader bundled."""
+    await evaluate(console, "openSettingsTab(); true")
+    control = "document.getElementById('set-browser-webgl')"
+    await until(console, control + " && !" + control + ".disabled")
+    assert not await evaluate(console, control + ".checked")
+    await evaluate(console, control + ".click(); true")
+    await until(console, "state.browserStatus?.software_webgl === true && !" + control + ".disabled")
+    page = await browser.manager().create()
+    pixels = """['webgl','webgl2'].map(name => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 2;
+        const gl = canvas.getContext(name);
+        if (!gl) return null;
+        gl.clearColor(0.2, 0.4, 0.6, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const pixel = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return [...pixel, gl.getError()];
+    })"""
+    try:
+        expected = [[51, 102, 153, 255, 0]] * 2
+        assert await evaluate(page, pixels) == expected
+        await evaluate(console, control + ".click(); true")
+        await until(console, "state.browserStatus?.software_webgl === false && !" + control + ".disabled")
+        assert await evaluate(page, pixels) == expected, "a running browser keeps its launch setting"
+    finally:
+        await browser.manager().close(page.browser_id)
+    print("PASS: Settings enables WebGL 1 and 2 pixel rendering in a new managed browser; "
+          "switching it off keeps that browser usable", flush=True)
+
+
 async def browser_cursor_checks(console):
     """Actual CDP hit testing -> authenticated viewer socket -> image cursor."""
     page = await browser.manager().create()
@@ -12655,6 +12687,9 @@ async def main(args):
             if args.browser_drag_only:
                 await browser_drag_checks(instances[0])
                 return
+            if args.browser_webgl_only:
+                await browser_webgl_checks(instances[0])
+                return
             if args.notices_only:
                 await notices_panel_checks(instances[0], args.screenshots)
                 await notice_wrapping_checks(instances[0], args.screenshots)
@@ -12809,6 +12844,7 @@ if __name__ == "__main__":
     parser.add_argument("--notices-only", action="store_true")
     parser.add_argument("--host-panel-only", action="store_true")
     parser.add_argument("--browser-drag-only", action="store_true")
+    parser.add_argument("--browser-webgl-only", action="store_true")
     parser.add_argument("--queue-drag-only", action="store_true")
     parser.add_argument("--side-search-only", action="store_true")
     parser.add_argument("--search-sessions-only", action="store_true")

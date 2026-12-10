@@ -31303,9 +31303,10 @@ class SettingsView {
           record.root.classList.add("disabled");
           record.root.title = backendStateNote(availability, true);
         }
-        if (record.shared) {
-          record.shared.input.disabled = true;
-          if (record.shared.root) record.shared.root.classList.add("disabled");
+        for (const control of [record.shared, record.webgl]) {
+          if (!control) continue;
+          control.input.disabled = true;
+          if (control.root) control.root.classList.add("disabled");
         }
         record.wasOffline = true;
       } else if (record.wasOffline) {
@@ -31901,18 +31902,42 @@ class SettingsView {
     return { root, update, load };
   }
 
+  softwareWebGLToggle(bid) {
+    const help = "Allows new browsers to render WebGL on the CPU when a GPU is unavailable. Enable only for trusted pages.";
+    const root = el("label", bid ? "be-auto be-auto-existing" : "be-auto be-auto-add browser-toggle");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    if (!bid) input.id = "set-browser-webgl";
+    input.disabled = true;
+    input.setAttribute("aria-label", `Software WebGL on ${backendName(bid)}`);
+    input.setAttribute("aria-description", help);
+    root.title = help;
+    const track = el("span", "be-auto-track");
+    track.setAttribute("aria-hidden", "true");
+    track.appendChild(el("span"));
+    root.appendChild(input);
+    root.appendChild(track);
+    if (bid) {
+      root.appendChild(el("span", "be-auto-label", "Software WebGL"));
+    } else {
+      const copy = el("span", "be-auto-copy");
+      copy.appendChild(el("span", "", "Software WebGL"));
+      copy.appendChild(el("small", "", help));
+      root.appendChild(copy);
+    }
+    return { input, root };
+  }
+
   /* One wiring for the instance card and every backend row: probe the node's
      browser status, gate the toggle on availability, and surface the reason.
      A row variant (no note element) carries the reason via title + tap toast.
-     ``shared`` is the optional companion shared-cookie switch fed from the
-     same status fetch; it stays disabled until the node reports the field. */
+     Companion switches stay disabled until the node reports their fields. */
   async wireBrowserToggle(bid, input, note, generation, root = null,
-      existingRecord = null, shared = null) {
+      existingRecord = null, shared = null, webgl = null) {
     const name = backendName(bid);
-    if (!shared && existingRecord && existingRecord.shared)
-      shared = existingRecord.shared;
+    if (existingRecord) ({ shared, webgl } = existingRecord);
     const browserRecord = existingRecord || {
-      input, root, shared, wasOffline: false,
+      input, root, shared, webgl, wasOffline: false,
     };
     this.remoteBrowserToggles.set(Number(bid) || 0, browserRecord);
     const setNote = (text, warn) => {
@@ -31922,10 +31947,11 @@ class SettingsView {
       }
       if (root) root.title = text;
     };
-    const setSharedUsable = usable => {
-      if (!shared) return;
-      shared.input.disabled = !usable;
-      if (shared.root) shared.root.classList.toggle("disabled", !usable);
+    const applyOption = (control, value, available) => {
+      if (!control) return;
+      if (!control.saving && (available || value !== undefined)) control.input.checked = value === true;
+      control.input.disabled = !!control.saving || !available || typeof value !== "boolean";
+      if (control.root) control.root.classList.toggle("disabled", control.input.disabled);
     };
     const setSharedStatus = st => {
       if (!shared) return;
@@ -31961,12 +31987,9 @@ class SettingsView {
         root.onclick = !st.available && !st.enabled && !browserRecord.saving ?
           () => toast(`${name}: ${st.reason || "No usable browser"}`, "bad", TOAST_LONG) : null;
       }
-      if (shared) {
-        if (!browserRecord.sharedSaving) shared.input.checked = st.shared_storage === true;
-        setSharedUsable(!browserRecord.sharedSaving && !unavailable &&
-          typeof st.shared_storage === "boolean");
-        setSharedStatus(st);
-      }
+      applyOption(shared, st.shared_storage, !unavailable);
+      applyOption(webgl, st.software_webgl, !unavailable);
+      setSharedStatus(st);
       if (browserRecord.saving) return;
       if (st.available) {
         setNote((st.product || "Browser available") +
@@ -32000,29 +32023,37 @@ class SettingsView {
         if (browserRecord.status) apply(browserRecord.status);
       }
     };
-    if (shared) shared.input.onchange = async () => {
-      if (browserRecord.sharedSaving) return;
-      browserRecord.sharedSaving = true;
-      const desired = shared.input.checked;
-      shared.input.disabled = true;
-      try {
-        const result = await api(bid, "browser/shared-storage", {
-          method: "POST", body: { enabled: desired } });
-        apply(result);
-        const failed = result.shared_storage && result.shared_storage_health &&
-          result.shared_storage_health.ok === false;
-        toast(`${name}: Shared cookies & storage ${
-          result.shared_storage ? "enabled" : "disabled"}${failed ?
-          " · the store could not be written" : ""}`, failed ? "warn" : "ok",
-          failed ? TOAST_LONG : TOAST_SHORT);
-      } catch (error) {
-        shared.input.checked = !desired;
-        toast(`${name}: ${error.message}`, "bad", TOAST_LONG);
-      } finally {
-        browserRecord.sharedSaving = false;
-        if (browserRecord.status) apply(browserRecord.status);
-      }
+    const wireOption = (control, route, saved) => {
+      if (!control) return;
+      control.input.onchange = async () => {
+        if (control.input.disabled || control.saving) return;
+        control.saving = true;
+        const desired = control.input.checked;
+        control.input.disabled = true;
+        try {
+          const result = await api(bid, route, { method: "POST", body: { enabled: desired } });
+          apply(result);
+          saved(result);
+        } catch (error) {
+          control.input.checked = !desired;
+          toast(`${name}: ${error.message}`, "bad", TOAST_LONG);
+        } finally {
+          control.saving = false;
+          if (browserRecord.status) apply(browserRecord.status);
+        }
+      };
     };
+    wireOption(shared, "browser/shared-storage", result => {
+      const failed = result.shared_storage && result.shared_storage_health &&
+        result.shared_storage_health.ok === false;
+      toast(`${name}: Shared cookies & storage ${
+        result.shared_storage ? "enabled" : "disabled"}${failed ?
+        " · the store could not be written" : ""}`, failed ? "warn" : "ok",
+        failed ? TOAST_LONG : TOAST_SHORT);
+    });
+    wireOption(webgl, "browser/software-webgl", result => {
+      toast(`${name}: Software WebGL ${result.software_webgl ? "enabled" : "disabled"} for new browsers`, "ok");
+    });
     /* Only availability needs the probe: whether the toggle is on is already
        known from /api/state and the node pings. Seed the switch from that, or
        it renders off and visibly flips on a moment later. */
@@ -32030,7 +32061,8 @@ class SettingsView {
     if (bid && !backendConnectionAllowed(bid)) {
       input.disabled = true;
       if (root) root.classList.add("disabled");
-      setSharedUsable(false);
+      applyOption(shared, undefined, false);
+      applyOption(webgl, undefined, false);
       if (browserRecord) browserRecord.wasOffline = true;
       setNote(backendStateNote(remoteAvailability(bid), true), true);
       return;
@@ -32043,7 +32075,8 @@ class SettingsView {
         if (generation !== this.renderGeneration || !input.isConnected) return;
         input.disabled = true;
         if (root) root.classList.add("disabled");
-        setSharedUsable(false);
+        applyOption(shared, undefined, false);
+        applyOption(webgl, undefined, false);
         setNote(error.message || "Browser status unavailable", true);
         return;
       }
@@ -34073,7 +34106,7 @@ class SettingsView {
             copy partitioned cookies, IndexedDB, sessionStorage, or service workers. This
             backend-local store is excluded from backups.</small></span>
       </label>
-      <p class="help instance-switch-note">The two switches apply immediately. Every other field on this card waits for Save.</p>
+      <p class="help instance-switch-note">Browser settings are saved immediately. Use Save for the other fields.</p>
       <div class="bind-fields">
         <label>Bind IP<input type="text" id="set-bind" value="${esc(settings.web.host)}"
           inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
@@ -34139,12 +34172,14 @@ class SettingsView {
     /* the instance default is always this node's own filesystem */
     wireDirectoryPicker(c1.querySelector("#set-cwd"),
       c1.querySelector("#set-cwd-dirs"), () => 0);
+    const webgl = this.softwareWebGLToggle(0);
+    c1.insertBefore(webgl.root, c1.querySelector(".instance-switch-note"));
     this.wireBrowserToggle(0, c1.querySelector("#set-browser"),
       c1.querySelector("#set-browser-note"), generation, null, null, {
         input: c1.querySelector("#set-browser-share"),
         root: c1.querySelector(".browser-share-toggle"),
         note: c1.querySelector("#set-browser-share-note"),
-      });
+      }, webgl);
     let selectedScheme = configuredScheme;
     let selectedCertificateSource = configuredCertificateSource;
     const protocolHttp = c1.querySelector("#set-protocol-http");
@@ -34662,10 +34697,12 @@ class SettingsView {
               "store is excluded from backups.";
             shared = { input: sharedInput, root: sharedRoot };
           }
+          const webgl = backendHasCapability(b, "browser-software-webgl") ? this.softwareWebGLToggle(b.id) : null;
           this.wireBrowserToggle(b.id, browserInput, null, generation,
-            browserRoot, null, shared);
+            browserRoot, null, shared, webgl);
           toggles.appendChild(browserRoot);
           if (shared) toggles.appendChild(shared.root);
+          if (webgl) toggles.appendChild(webgl.root);
         }
         row.appendChild(toggles);
         const actions = el("div", "be-actions");

@@ -48,12 +48,13 @@ from aiohttp import WSMsgType, web
 
 from puppy import operations
 
-from puppy import browser_cursor, browser_store, config, live_websockets, workers
+from puppy import browser_cursor, browser_store, config, db, live_websockets, workers
 
 log = logging.getLogger("puppy.browser")
 
 BINARY_CANDIDATES = ("chromium", "chromium-browser", "google-chrome",
                      "google-chrome-stable", "chrome", "chrome-headless-shell")
+SOFTWARE_WEBGL_KEY = "browser.software_webgl"  # absent until opted in, then JSON true
 # First major with the fully rendering "new" headless mode our screencast needs.
 MIN_MAJOR = 112
 PROBE_TTL_SECONDS = 300
@@ -301,6 +302,16 @@ def shared_storage_enabled() -> bool:
     return bool(config.get("browser.shared_storage", False))
 
 
+def software_webgl_enabled(connection=None) -> bool:
+    """Only an explicit opt-in permits Chromium's software WebGL fallback."""
+    sql = "SELECT value FROM meta WHERE key=?"
+    row = (connection.execute(sql, (SOFTWARE_WEBGL_KEY,)).fetchone() if connection is not None
+           else db.query_one(sql, (SOFTWARE_WEBGL_KEY,)))
+    if row is not None and row[0] != "true":
+        raise ValueError("invalid software WebGL setting")
+    return row is not None
+
+
 def normalize_color_scheme(value) -> str:
     """Anything unrecognised reads as dark: this is a rendering hint, and a
     stale or malformed one must never keep a browser from starting."""
@@ -396,6 +407,7 @@ async def status_payload() -> dict:
         "sandbox": sandbox_mode(),
         "color_scheme": color_scheme(),
         "shared_storage": shared_storage_enabled(),
+        "software_webgl": software_webgl_enabled(),
         "shared_storage_health": shared_health,
         "running": bool(m and m.running),
         "viewers": m.viewer_count() if m else 0,
@@ -585,7 +597,7 @@ def start_page_html(browser_id: str) -> str:
                                   browser_id=browser_id)
 
 
-def launch_argv(binary: str, profile_dir: str, as_root: bool) -> list:
+def launch_argv(binary: str, profile_dir: str, as_root: bool, *, software_webgl: bool = False) -> list:
     argv = [
         binary,
         "--headless=new",
@@ -601,6 +613,8 @@ def launch_argv(binary: str, profile_dir: str, as_root: bool) -> list:
     ]
     if as_root:
         argv.append("--no-sandbox")   # Chromium refuses a sandboxed root
+    if software_webgl:
+        argv.append("--enable-unsafe-swiftshader")
     argv.append("about:blank")
     return argv
 
@@ -1049,7 +1063,8 @@ class Manager:
             home = self._subdir("home")
             downloads = self._subdir("downloads")
             await operations.to_thread(_kill_stale_instance, profile, self.pidfile)
-            argv = launch_argv(st["binary"], profile, os.geteuid() == 0)
+            argv = launch_argv(st["binary"], profile, os.geteuid() == 0,
+                               software_webgl=software_webgl_enabled())
             env = dict(os.environ)
             env["HOME"] = home
             env.pop("DISPLAY", None)
@@ -4154,7 +4169,6 @@ def _binding_payload(instance) -> dict:
     session_name = ""
     if session_id is not None:
         try:
-            from puppy import db
             session = db.get_session(session_id)
         except Exception:
             session = None
@@ -4546,6 +4560,21 @@ async def h_shared_storage(request: web.Request):
     return web.json_response({"ok": True, **payload})
 
 
+async def h_software_webgl(request: web.Request):
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
+        return web.json_response({"error": "software WebGL must be on or off"}, status=400)
+    if body["enabled"]:
+        db.meta_set(SOFTWARE_WEBGL_KEY, True)
+    else:
+        db.meta_del(SOFTWARE_WEBGL_KEY)
+    _state_changed()
+    return web.json_response({"ok": True, **await status_payload()})
+
+
 @operations.cancellable
 async def h_create(request: web.Request):
     if request.app.get("puppy_snapshot_busy"):
@@ -4600,7 +4629,6 @@ async def h_binding_set(request: web.Request):
         session_id = int(raw_session)
     except (TypeError, ValueError):
         return web.json_response({"error": "invalid browser session identity"}, status=400)
-    from puppy import db
     session = db.get_session(session_id) if session_id > 0 else None
     if session is None:
         return web.json_response({"error": "session not found"}, status=404)
@@ -4688,6 +4716,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/browser/status", h_status)
     app.router.add_post("/api/browser/enabled", h_enabled)
     app.router.add_post("/api/browser/shared-storage", h_shared_storage)
+    app.router.add_post("/api/browser/software-webgl", h_software_webgl)
     app.router.add_post("/api/browser/instances", h_create)
     app.router.add_delete(
         "/api/browser/instances/{browser_id:[A-Z0-9]{4}}", h_close)
@@ -4701,6 +4730,7 @@ def register(app: web.Application) -> None:
         "/api/ws/browser/{browser_id:[A-Z0-9]{4}}", ws_browser)
 
     async def on_startup(_app):
+        software_webgl_enabled()
         manager()  # load ID history and reclaim any browser left by a hard stop
         from puppy import browser_agent
         await browser_agent.start(_app)

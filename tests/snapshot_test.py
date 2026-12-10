@@ -26,7 +26,7 @@ from tests.scratch import private_root  # noqa: E402
 TEST_ROOT = private_root("snapshot-")
 os.environ["PUPPY_DATA"] = str(TEST_ROOT / "data")
 
-from puppy import (auth, backup_schedule, cli_releases, config, db, listener_handoff, notices, notify,
+from puppy import (auth, backup_schedule, browser, cli_releases, config, db, listener_handoff, notices, notify,
                    previews, schedules, spelling, system_prompts,
                    runner as session_runner, snapshots, terminal, timeouts, token_usage, uploads,
                    web_tls, workspace_sync,
@@ -379,6 +379,7 @@ async def main() -> None:
         config.set_value("browser.enabled", True)
         config.set_value("browser.color_scheme", "light")
         config.set_value("browser.shared_storage", True)
+        db.meta_set(browser.SOFTWARE_WEBGL_KEY, True)
         config.set_system_prompts(
             "Keep answers concise.\nPreserve operator terminology.",
             "Remember that this project is stored on another node.",
@@ -653,6 +654,13 @@ async def main() -> None:
         expect_snapshot_error(
             lambda: snapshots._validate_database(invalid_guidance_db), "preview guidance")
         invalid_guidance_db.unlink()
+        invalid_webgl_db = TEST_ROOT / "invalid-webgl.db"
+        db.backup_to(str(invalid_webgl_db))
+        with sqlite3.connect(str(invalid_webgl_db)) as invalid:
+            invalid.execute("UPDATE meta SET value='1' WHERE key=?", (browser.SOFTWARE_WEBGL_KEY,))
+        invalid.close()
+        expect_snapshot_error(lambda: snapshots._validate_database(invalid_webgl_db), "software WebGL")
+        invalid_webgl_db.unlink()
         invalid_usage_db = TEST_ROOT / "invalid-usage.db"
         db.backup_to(str(invalid_usage_db))
         invalid_usage_connection = sqlite3.connect(str(invalid_usage_db))
@@ -880,6 +888,7 @@ async def main() -> None:
         })
         config.set_value("uploads.max_file_size_mb", 2)
         config.set_value("browser.enabled", False)
+        db.meta_del(browser.SOFTWARE_WEBGL_KEY)
         config.set_value("browser.color_scheme", "dark")
         config.set_value("browser.shared_storage", False)
         config.set_system_prompts(
@@ -971,6 +980,7 @@ async def main() -> None:
         assert config.get("engines.opencode") is None
         assert config.get("uploads.max_file_size_mb") == 19
         assert config.get("browser.enabled") is True
+        assert browser.software_webgl_enabled()
         assert config.get("browser.color_scheme") == "light"
         assert config.get("browser.shared_storage") is True
         assert web_tls.load_state() == {

@@ -3551,6 +3551,11 @@ async def exercise_node(url: str, token: str, expected_version: str,
         assert "browser-handoff" in ping["capabilities"]
         assert "browser-file-workflows" in ping["capabilities"]
         assert "browser-shared-storage" in ping["capabilities"]
+        assert "browser-software-webgl" in ping["capabilities"]
+        for enabled in (True, False):
+            async with http.post(url + "/api/browser/software-webgl", headers=good,
+                                 json={"enabled": enabled}, ssl=pinned) as response:
+                assert response.status == 200 and (await response.json())["software_webgl"] is enabled
         assert ping["browser"] == {"enabled": False}
         assert ping["uploads"]["enabled"] is \
             (ping["uploads"]["max_file_size_mb"] > 0)

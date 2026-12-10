@@ -41,6 +41,7 @@ BROWSER_FILE_WORKFLOWS_CAPABILITY = "browser-file-workflows"
 # Node-owned shared sign-in store: POST /api/browser/shared-storage and the
 # shared_storage field on /api/browser/status.
 BROWSER_SHARED_STORAGE_CAPABILITY = "browser-shared-storage"
+BROWSER_SOFTWARE_WEBGL_CAPABILITY = "browser-software-webgl"
 # GET/PATCH of the node's unattended engine-update schedule. The upgrade itself
 # is the engine-upgrade surface; this only decides when the node runs it, so a
 # node may support upgrading by hand without advertising the scheduler.
@@ -405,6 +406,7 @@ BASE_CAPABILITIES = (
     BROWSER_HANDOFF_CAPABILITY,
     BROWSER_FILE_WORKFLOWS_CAPABILITY,
     BROWSER_SHARED_STORAGE_CAPABILITY,
+    BROWSER_SOFTWARE_WEBGL_CAPABILITY,
     VNC_CAPABILITY,
     VNC_INSTANCES_CAPABILITY,
     VNC_CONNECT_CANCEL_CAPABILITY,

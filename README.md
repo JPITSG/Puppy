@@ -937,6 +937,11 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   appears as a tab beside the chat without stealing focus, pages follow your
   light or dark theme, and an optional shared sign-in store carries cookies
   across all of a backend's browsers.
+  For trusted WebGL pages on a backend without a usable GPU, turn on
+  **Software WebGL** in Settings under **Instance** or the relevant **Backends**
+  row, then open a new managed browser. The switch is off by default. It lets
+  Chromium use its bundled SwiftShader CPU renderer when available. Running
+  browsers keep the setting they launched with.
 - **Remote screens over VNC.** *New VNC connection* dials any VNC server from
   the chosen backend and shows its screen in a tab that looks and behaves like
   the browser tab: the same toolbar, the same identity and statistics pills,
@@ -1510,9 +1515,9 @@ backend name stays readable; long button labels wrap within the button.
 
 ## Settings
 
-- **Instance** – name, default working directory, terminal command, the
-  Browser switch and shared cookies switch, bind IP and port, HTTP or HTTPS with
-  a generated or imported certificate.
+- **Instance** – name, default working directory, terminal command, bind IP and
+  port, and HTTP or HTTPS with a generated or imported certificate. This card
+  also has switches for **Browser**, **Shared cookies & storage**, and **Software WebGL**.
 - **Engines** – per backend: sign-in state, installed and latest versions, a
   **Refresh** and an **Update** button that runs each vendor's own updater
   (`claude update`, `codex update`, `opencode upgrade`), plus an **Engine

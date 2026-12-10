@@ -277,14 +277,20 @@ function engineCatalog(fast = false) {
     stream = bid !== 0; failure = bid === 0 ? "Temporary status error" : "";
     const input = mount(el("input")), root = mount(el("div")), note = mount(el("span"));
     const shared = { input: mount(el("input")), root: mount(el("div")) };
-    await settings.wireBrowserToggle(bid, input, note, settings.renderGeneration, root, null, shared);
+    const webgl = settings.softwareWebGLToggle(bid);
+    mount(webgl.root);
+    await settings.wireBrowserToggle(bid, input, note, settings.renderGeneration, root, null, shared, webgl);
     assert.equal(input.disabled, true);
     assert.equal(shared.input.disabled, true);
+    assert.equal(webgl.input.disabled, true);
     stream = true; failure = ""; state.remoteOk[7] = true;
     const status = { available: true, enabled: false, shared_storage: false, instances: [] };
     if (bid) state.remoteBrowserStatus[bid] = status; else state.browserStatus = status;
     update();
     assert.equal(input.disabled, false); assert.equal(shared.input.disabled, false);
+    assert.equal(webgl.input.disabled, true, "an older status cannot offer software WebGL");
+    status.software_webgl = false;
+    update(); assert.equal(webgl.input.disabled, false);
     assert.equal(typeof input.onchange, "function", "stream recovery enables a wired action");
     let release; hold = new Promise(resolve => { release = resolve; });
     apiReply = { ...status, enabled: true };
@@ -302,7 +308,18 @@ function engineCatalog(fast = false) {
     assert.equal(shared.input.disabled, true); assert.equal(shared.input.checked, true);
     release(); await sharing; hold = null;
     assert.equal(shared.input.disabled, false); assert.equal(shared.input.checked, true);
+    hold = new Promise(resolve => { release = resolve; });
+    apiReply = { ...apiReply, software_webgl: true };
+    webgl.input.checked = true;
+    const enabling = webgl.input.onchange(); update();
+    assert.equal(webgl.input.disabled, true); assert.equal(webgl.input.checked, true);
+    assert.equal(requests.at(-1).route, "browser/software-webgl");
+    assert.equal(requests.at(-1).bid, bid); assert.equal(requests.at(-1).body.enabled, true);
+    release(); await enabling; hold = null;
+    assert.equal(webgl.input.disabled, false); assert.equal(webgl.input.checked, true);
     failure = "Toggle refused";
+    webgl.input.checked = false; await webgl.input.onchange();
+    assert.equal(webgl.input.disabled, false); assert.equal(webgl.input.checked, true);
     input.checked = false;
     await input.onchange();
     assert.equal(input.disabled, false); assert.equal(input.checked, true);
@@ -316,6 +333,7 @@ function engineCatalog(fast = false) {
       state.remoteOk[bid] = false; update();
       assert.equal(input.disabled, true, "cached stream status cannot enable an offline backend");
       assert.equal(shared.input.disabled, true);
+      assert.equal(webgl.input.disabled, true);
     }
     settings.remoteBrowserToggles.delete(bid);
   }

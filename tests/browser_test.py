@@ -5924,17 +5924,16 @@ console.log(JSON.stringify({armed,delay,clearedOnStatus,selfExpired}));
 def check_shared_storage_settings_ui(ui_source: str, css_source: str) -> None:
     """The shared sign-in toggle rides the Browser switch's status fetch,
     appears only for capable nodes, and downgrades with them offline."""
-    assert 'api(bid, "browser/shared-storage", {' in ui_source
+    assert 'wireOption(shared, "browser/shared-storage"' in ui_source
     assert 'id="set-browser-share"' in ui_source
     assert 'backendHasCapability(b, "browser-shared-storage")' in ui_source
     assert "st.shared_storage === true" in ui_source
-    assert 'typeof st.shared_storage === "boolean"' in ui_source
+    assert "applyOption(shared, st.shared_storage" in ui_source
     assert "st.shared_storage_health" in ui_source
     assert "the store could not be written" in ui_source
     assert "non-partitioned cookies" in ui_source
     assert "IndexedDB, sessionStorage, or service workers" in ui_source
     assert "backend-local store is excluded from backups" in ui_source
-    assert "record.shared.input.disabled = true;" in ui_source
     assert "be-browser-share" in ui_source
     assert ".browser-share-toggle" in css_source
 
@@ -6220,6 +6219,7 @@ async def main() -> None:
                 assert r.status == 200, status
                 assert status["supported"] is True and status["available"] is True, status
                 assert status["enabled"] is False and status["running"] is False, status
+                assert status["software_webgl"] is False, status
                 assert status["shared_storage_health"]["ok"] is True, status
                 assert "StubChrome" in status["product"], status
                 expected_sandbox = "no-sandbox" if os.geteuid() == 0 else "sandboxed"
@@ -6231,6 +6231,7 @@ async def main() -> None:
                 assert "browser" in ping["capabilities"], ping
                 assert "browser-instances" in ping["capabilities"], ping
                 assert "browser-handoff" in ping["capabilities"], ping
+                assert "browser-software-webgl" in ping["capabilities"], ping
                 assert "browser-file-workflows" in ping["capabilities"], ping
                 assert "terminal-instances" in ping["capabilities"], ping
                 assert "terminal-handoff" in ping["capabilities"], ping
@@ -6296,11 +6297,19 @@ async def main() -> None:
                 enabled = await read_json(r)
                 assert r.status == 200 and enabled["enabled"] is True, enabled
             assert config.get("browser.enabled") is True
+            async with http.post(url + "/api/browser/software-webgl", headers=headers,
+                                 json={"enabled": "true"}) as r:
+                assert r.status == 400
+            assert not browser.software_webgl_enabled()
 
             # Every create gets a distinct mixed A-Z/0-9 ID and isolated
             # profile. Two instances can run concurrently on the same node.
             created_ids = []
-            for _ in range(2):
+            for software_webgl in (False, True):
+                if software_webgl:
+                    async with http.post(url + "/api/browser/software-webgl", headers=headers,
+                                         json={"enabled": True}) as r:
+                        assert r.status == 200 and (await read_json(r))["software_webgl"] is True
                 async with http.post(url + "/api/browser/instances", headers=headers,
                                      json={}) as r:
                     created = await read_json(r)
@@ -6319,13 +6328,20 @@ async def main() -> None:
                 if len(read_lines("argv.jsonl")) >= 2 else None,
                 message="two browser launches")
             profiles = []
-            for launch in launches[:2]:
+            for index, launch in enumerate(launches[:2]):
                 argv = launch["argv"]
+                assert ("--enable-unsafe-swiftshader" in argv) == (index == 1), argv
                 assert "--remote-debugging-pipe" in argv and "--headless=new" in argv, argv
                 assert ("--no-sandbox" in argv) is (os.geteuid() == 0), argv
                 profiles.extend(value.split("=", 1)[1] for value in argv
                                 if value.startswith("--user-data-dir="))
             assert len(set(profiles)) == 2, profiles
+            async with http.post(url + "/api/browser/software-webgl", headers=headers,
+                                 json={"enabled": False}) as r:
+                status = await read_json(r)
+                assert r.status == 200 and status["software_webgl"] is False
+                assert {item["id"] for item in status["instances"]} == set(created_ids)
+            assert db.query_one("SELECT 1 FROM meta WHERE key=?", (browser.SOFTWARE_WEBGL_KEY,)) is None
             assert all(any(browser_id in profile for browser_id in created_ids)
                        for profile in profiles), profiles
             # every fresh instance identifies itself on its launch tab instead
