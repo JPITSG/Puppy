@@ -71,3 +71,59 @@ from the current login and fresh engine data after restart.
 Tests: `python3 tests/quota_test.py`, `node tests/quota_ui_test.js`, and
 `python3 tests/usage_refresh_test.py` exercise synthetic identities, strict
 bucket matching, login changes, delayed reads and the authenticated payload.
+
+## Engine checks by agents
+
+Every prompt turn gets the read-only `puppy_engines` MCP server. Its built-in
+instructions cover monitoring during long jobs. The stdio child uses
+`bridge_calls.serve` and shares the session bridge's owner-only socket and
+active-turn check. It offers two calls.
+
+- `list_engines(node?)` shows the current node and engine, the controller's
+  node names and `#id` selectors, engine keys and labels, and per-node gaps.
+- `status(node?, engine?, minimum_remaining_percent?)` selects one engine.
+  Omitted selectors mean the node and engine running this turn, even when
+  the controller answers for a backend. Names and labels ignore case and
+  repeated whitespace. Ambiguous names fail. `local` always selects the
+  originating node. In a fleet, `#0` means the controller.
+
+`engine_status.inspect` reads only published snapshots. A remote node must
+be online with a connected `node-state-stream-v1` stream in the same runtime
+epoch. This works even if that node predates the agent tools. A session on
+a headless node uses its authenticated session-links relay when its sole
+controller has negotiated engine inspection. Without a unique supporting
+controller it sees only its own node, marked `local_only`. The controller
+checks the source session and turn ID on its live stream before answering.
+No inspection launches a probe, account refresh, updater or model turn.
+
+The answer includes installation, the local auth verdict, readiness,
+installed and latest recognized CLI versions with their check times,
+update availability and upgrade state. A running upgrade prevents readiness.
+For availability-only engines, readiness covers the executable alone and
+auth is `not_checked`. A successful local check cannot guarantee a provider
+will accept a request. The node's `configured_turn_timeout_seconds`, when
+available, is its current setting (zero means unlimited). A running attempt
+keeps the limit it captured when it began.
+
+Only a healthy login with a valid weekly monitor can show `weekly`. There
+is no fallback to raw events, token counts or old rollout data. The controller
+applies the account and bucket rules above to observations seen during
+inspection, keeping its own bounded in-memory cache until reset, restart
+or restore. The tool exposes no account keys, credentials, addresses, CLI
+diagnostics or upgrade logs.
+
+A reading gives `used_percent`, `remaining_percent`, `observed_at`,
+`resets_at`, `age_seconds`, `stale` and `reported_by`. Timestamps use Unix
+seconds. Check `observed_at` for a new observation, as `read_at` advances on
+every call. With a floor of 0 through 100 the comparison is `above` or
+`at_or_below`. Missing, expired, reset-less or more than 300-second-old
+observations yield `unknown` with a reason. The agent is instructed to pause
+if it cannot confirm the balance, check periodically and before expensive
+steps, and leave room for its final response. Polling cannot enforce a hard
+cap or speed up a provider's reports. Independent usage refresh can be
+slower than this freshness limit or turned off.
+
+`python3 tests/engines_agent_test.py` covers the stdio server, both directions
+of the relay, turn identity, node selection, quota sharing, expiry and
+thresholds. `python3 tests/usage_refresh_test.py` checks repeated inspections
+against one account read.

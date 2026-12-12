@@ -1147,9 +1147,21 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   waits out another task operation: it names the one under way, and an
   operation that outlasts the tool call that started it writes how it ended
   into that conversation.
+- **Engine checks.** Ask which CLI version a backend runs, whether an engine
+  is signed in and ready, or how much of its weekly allowance remains. The
+  read-only `puppy_engines` tools list nodes and engines and check one engine
+  at a time. They use Puppy's latest observations and show their age and
+  source. Checking starts no CLI, model request or account refresh.
+  You can give the agent a time limit and a minimum percentage to keep.
+  Its instructions say to check before and during the work, allow a margin,
+  and stop at the first limit or pause if the balance cannot be verified.
+  This relies on agent polling. Usage can change between checks. A weekly
+  observation older than five minutes or without a reset time cannot confirm
+  the balance for a limit. See [engine checks](docs/shared-usage.md#engine-checks-by-agents).
 
 All of this reaches the model through turn-bound MCP bridges Puppy starts for
-each turn, on every engine. Their policy texts live in Settings → System prompt.
+each prompt turn, on every engine. Editable policies live in Settings → System
+prompt. The engine, session and shared-file tools have built-in guidance.
 On Claude Code the bridges' tools that only look - screenshots, page and
 screen snapshots, lists, reads and waits - are allowed up front, so in auto
 mode they run at once instead of each waiting for Claude Code's safety check;
@@ -1747,6 +1759,7 @@ node tests/search_ui_test.js         # the Search tab's results, Show all pages,
 python3 tests/spawn_test.py          # spawned agents and their optional replies against a stub engine
 python3 tests/session_titles_test.py # generated titles: the record, the job and both runtimes' routes
 node tests/titles_ui_test.js         # the Session titles card and the dialogs' title choice
+python3 tests/engines_agent_test.py  # live snapshots, weekly floors, turn ownership and controller relay
 python3 tests/mcp_startup_test.py     # source/zipapp MCP startup with filtered environments
 python3 tests/bridge_calls_test.py   # the bridges' stdio server: look-only calls side by side, actions in order
 python3 tests/tool_loading_test.py   # which bridges' tools Claude Code loads up front, through real turns

@@ -23,7 +23,7 @@ os.environ["CODEX_HOME"] = str(TEST_ROOT / "codex-home")
 COUNTER = TEST_ROOT / "account-reads.txt"
 os.environ["PUPPY_USAGE_TEST_COUNTER"] = str(COUNTER)
 
-from puppy import config, db, usage_refresh  # noqa: E402
+from puppy import config, db, engine_status, usage_refresh  # noqa: E402
 from puppy.drivers import get_driver  # noqa: E402
 from puppy.drivers import base as driver_base  # noqa: E402
 from puppy.drivers import codex as codex_driver  # noqa: E402
@@ -38,7 +38,7 @@ import sys
 
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("account-test-cli 1.0")
+    print("account-test-cli 1.0.2")
     raise SystemExit(0)
 if args == ["login", "status"]:
     print("Logged in")
@@ -157,6 +157,14 @@ async def main() -> None:
                 assert payload["usage_refresh"]["minutes"] == 15
                 assert payload["usage_refresh"]["last_success_at"] is not None
 
+            # Repeated agent polls read the same published account observation.
+            for _ in range(3):
+                observed = engine_status.inspect("engines.status",
+                    {"minimum_remaining_percent": 60}, 0, codex.key)
+                assert observed["ready"] is True and observed["version"] == "1.0.2", observed
+                assert observed["weekly"]["remaining_percent"] == 58
+                assert observed["comparison"] == "at_or_below"
+                assert observed["configured_turn_timeout_seconds"] == config.get("sessions.turn_timeout")
             await engines()
             assert read_count() == 1  # interval rate limit
 

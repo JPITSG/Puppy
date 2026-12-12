@@ -64,7 +64,7 @@ def failure_retry_seconds() -> float:
     return min(float(FAILURE_RETRY_SECONDS), check_interval_seconds())
 
 
-def _parsed_version(value: str, exact: bool = False):
+def _version_match(value: str, exact: bool = False):
     text = str(value or "").strip()
     if len(text) > 128:
         return None
@@ -77,8 +77,22 @@ def _parsed_version(value: str, exact: bool = False):
         if identifiers and any(part.isdigit() and len(part) > 1 and part.startswith("0")
                                for part in identifiers):
             continue
-        return (int(match.group(1)), int(match.group(2)), int(match.group(3)), identifiers)
+        return match
     return None
+
+
+def _parsed_version(value: str, exact: bool = False):
+    match = _version_match(value, exact)
+    if match is None:
+        return None
+    identifiers = tuple(match.group(4).split(".")) if match.group(4) else None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)), identifiers)
+
+
+def version_number(output):
+    """Only the recognized version, never a CLI's raw output or diagnostics."""
+    match = _version_match(output) if isinstance(output, str) else None
+    return match.group().lstrip("v") if match else None
 
 
 def compare_versions(installed_output: str, latest_version: str) -> Optional[int]:

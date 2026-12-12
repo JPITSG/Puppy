@@ -504,6 +504,13 @@ def _cacheable_remote_tail(tail: str) -> bool:
         tail == "engines" or tail.startswith("engines/")
 
 
+def engine_nodes():
+    """Only routing metadata. Engine polling must not load stored snapshots
+    or deserialize the session histories of every paired node."""
+    return [(row["id"], row["name"], _backend_capabilities(dict(row)))
+            for row in db.query("SELECT id,name,capabilities FROM backends ORDER BY id")]
+
+
 def list_backends() -> list:
     rows = db.query(
         "SELECT id,name,url,urls,protocol,capabilities,remote_version,role,tls_fingerprint,"

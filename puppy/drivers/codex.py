@@ -135,7 +135,7 @@ def _with_runtime_guidance(prompt: str, system_prompt: str, browser_mcp,
     description of that server's tool namespace (probed on 0.172.0, through
     exec and app-server alike against a loopback stand-in API: 9000
     characters arrived uncut). Guidance those instructions already carry
-    (``guidance_in_instructions``: the session and file bridges) is not
+    (``guidance_in_instructions``: the session, file and engine bridges) is not
     repeated here - it would ride every turn's message into the thread.
     """
     (browser_mcp, terminal_mcp, vnc_mcp, spawn_mcp, session_mcp, task_mcp, files_mcp,
@@ -1041,7 +1041,7 @@ class CodexDriver(Driver):
     def build_cmd(self, session, first_turn, prompt, pinned_id, browser_mcp=None,
                   system_prompt="", terminal_mcp=None, vnc_mcp=None,
                   spawn_mcp=None, session_mcp=None, task_mcp=None,
-                  files_mcp=None, preview_mcp=None, tool=None):
+                  files_mcp=None, preview_mcp=None, tool=None, engines_mcp=None):
         argv = [self.binary, "app-server", "--stdio"]
         # Codex reads AGENTS.md from its project root down to the folder,
         # the root being the nearest folder above holding a `.git`. A folder
@@ -1055,7 +1055,7 @@ class CodexDriver(Driver):
         # a tool turn only addresses the existing thread: no agent bridges
         bridges = () if tool_name(tool) else (browser_mcp, terminal_mcp, vnc_mcp,
                                               spawn_mcp, session_mcp, task_mcp, files_mcp,
-                                              preview_mcp)
+                                              preview_mcp, engines_mcp)
         for mcp in (item for item in bridges if item):
             prefix = "mcp_servers." + mcp["name"]
             argv += ["-c", prefix + ".command=" + json.dumps(mcp["command"]),
@@ -1073,7 +1073,7 @@ class CodexDriver(Driver):
     def turn_context(self, session, first_turn, prompt, pinned_id, browser_mcp=None,
                      system_prompt="", terminal_mcp=None, vnc_mcp=None,
                      spawn_mcp=None, session_mcp=None, task_mcp=None,
-                     files_mcp=None, preview_mcp=None, tool=None):
+                     files_mcp=None, preview_mcp=None, tool=None, engines_mcp=None):
         return {
             "quota_identity": _quota_identity(),
             "tool": tool_name(tool),

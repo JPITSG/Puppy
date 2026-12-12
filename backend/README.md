@@ -471,6 +471,20 @@ consume model tokens, concurrent polls coalesce, and failed attempts are
 rate-limited. Codex currently supplies a direct account snapshot; its existing
 local rollout record remains the fallback if the account read is unavailable.
 
+## Engine checks by agents
+
+The additive `engine-inspection-v1` capability offers the read-only
+`puppy_engines` MCP server on prompt turns. Its `list_engines` and `status`
+tools share the session bridge's private turn socket. A controller offers
+fleet reads with `engines=1` on its authenticated session-links WebSocket
+when the backend advertises the capability. With exactly one connected
+controller offering the feature and no other controller connected, that
+controller verifies the running turn on the source's live session stream
+and answers from its engine snapshots. Otherwise the backend offers local
+inspection alone. The node never receives credentials for another backend.
+See [engine checks](../docs/shared-usage.md#engine-checks-by-agents) for
+quota freshness and polling limits.
+
 ## Engine versions and upgrades
 
 Every engine payload reports the installed CLI version, the latest published

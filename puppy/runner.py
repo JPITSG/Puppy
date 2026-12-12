@@ -15,7 +15,7 @@ import time
 import uuid
 
 from puppy import (agent_notes, browser_agent, config, db, engine_defaults, files_agent, handoff, notify,
-                   preview_agent,
+                   engines_agent, preview_agent,
                    places, spawn_agent,
                    system_prompts, task_agent, terminal_agent, vnc_agent,
                    session_agent, session_directories, session_git, session_links, uploads, workspace_sync,
@@ -581,8 +581,7 @@ def configure_updates(runtime_id: str) -> None:
     """Start one process-local state epoch before its application accepts I/O."""
     global _update_runtime_id
     _update_runtime_id = str(runtime_id or "")
-    _update_state.clear()
-    _update_sampled_at.clear()
+    clear_published_state("")
     _update_revisions.clear()
     publish_state(sessions_payload(), broadcast=False)
 
@@ -624,6 +623,20 @@ def publish_state(payload: dict, topic: str = "", force: bool = False,
     return copy.deepcopy(canonical)
 
 
+def published_state(topic: str, bid: int = 0):
+    """Borrow a snapshot for a synchronous read. Never edit it or keep it
+    over an await. A remote snapshot needs its connected stream's epoch."""
+    if not bid:
+        return _update_state.get(topic)
+    prefix = "remote:{}:".format(bid)
+    stream = _update_state.get(prefix + "stream") or {}
+    event = (_update_state.get(prefix + topic) or {}).get("event")
+    if stream.get("connected") is True and isinstance(event, dict) and \
+            stream.get("node_runtime_id") and stream["node_runtime_id"] == event.get("runtime_id"):
+        return event
+    return None
+
+
 def clear_published_state(prefix: str) -> None:
     """Discard transient cached topics without rewinding this process's clock.
 
@@ -632,6 +645,9 @@ def clear_published_state(prefix: str) -> None:
     safely while its own nested runtime id resets the remote revisions.
     """
     prefix = str(prefix or "")
+    if "engines".startswith(prefix):
+        from puppy import engine_status
+        engine_status.reset()
     for key in list(_update_state):
         if key.startswith(prefix):
             _update_state.pop(key, None)
@@ -3827,13 +3843,14 @@ class SessionHub:
                 from puppy import session_actions
                 session_actions.turn_started(self.id, text, pinned, user_seq)
             session_mcp = None if tool else session_agent.turn_mcp(self.id, pinned)
+            engines_mcp = None if tool else engines_agent.turn_mcp(self.id, pinned)
             # Main's agent manages its tasks; a task's agent its own apply
             task_mcp = None if tool else task_agent.turn_mcp(
                 self.id, pinned, task_agent.role_for(session))
             if not tool and driver.defers_mcp_tools:
                 await tool_loading.mark(self.id, text, (
                     browser_mcp, terminal_mcp, vnc_mcp, spawn_mcp, session_mcp,
-                    task_mcp, files_mcp, preview_mcp))
+                    task_mcp, files_mcp, preview_mcp, engines_mcp))
             system_prompt_text = "" if tool else system_prompts.turn_prompt(
                 remote_workspace=descriptor is not None)
             if not tool:
@@ -3850,6 +3867,8 @@ class SessionHub:
                              "system_prompt": system_prompt_text}
             if session_mcp:
                 driver_kwargs["session_mcp"] = session_mcp
+            if engines_mcp:
+                driver_kwargs["engines_mcp"] = engines_mcp
             if task_mcp:
                 driver_kwargs["task_mcp"] = task_mcp
             if files_mcp:

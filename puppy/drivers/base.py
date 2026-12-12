@@ -990,14 +990,14 @@ class Driver:
                   browser_mcp=None, system_prompt: str = "",
                   terminal_mcp=None, vnc_mcp=None, spawn_mcp=None,
                   session_mcp=None, task_mcp=None,
-                  files_mcp=None, preview_mcp=None, tool=None) -> list:
+                  files_mcp=None, preview_mcp=None, tool=None, engines_mcp=None) -> list:
         """argv for one turn. pinned_id: uuid the runner pre-generated for new sessions
         (engines that support pinning use it; others derive their own native id).
         browser_mcp is an optional per-turn stdio MCP server descriptor. It may
         also carry engine_guidance that applies only while those tools exist.
-        terminal_mcp, vnc_mcp, spawn_mcp, session_mcp, task_mcp, files_mcp and
-        preview_mcp are the equivalent descriptors for the shared terminal,
-        remote screen, spawned-agent, session, task, shared-file and preview
+        terminal_mcp, vnc_mcp, spawn_mcp, session_mcp, task_mcp, files_mcp,
+        preview_mcp and engines_mcp are the equivalent descriptors for the
+        terminal, remote screen, spawn, session, task, file, preview and engine
         bridges; drivers may receive any combination in the same turn.
         system_prompt is the node owner's additive guidance for every turn.
         tool is the queue row fields ({engine, tool, ...params}) of a session
@@ -1008,7 +1008,7 @@ class Driver:
                   browser_mcp=None, system_prompt: str = "",
                   terminal_mcp=None, vnc_mcp=None, spawn_mcp=None,
                   session_mcp=None, task_mcp=None,
-                  files_mcp=None, preview_mcp=None, tool=None) -> dict:
+                  files_mcp=None, preview_mcp=None, tool=None, engines_mcp=None) -> dict:
         """Per-turn environment additions. Credentials remain CLI-owned."""
         return {}
 
@@ -1016,7 +1016,7 @@ class Driver:
                      browser_mcp=None, system_prompt: str = "",
                      terminal_mcp=None, vnc_mcp=None, spawn_mcp=None,
                      session_mcp=None, task_mcp=None,
-                     files_mcp=None, preview_mcp=None, tool=None) -> dict:
+                     files_mcp=None, preview_mcp=None, tool=None, engines_mcp=None) -> dict:
         """Driver scratch state shared across streamed protocol messages."""
         return {}
 

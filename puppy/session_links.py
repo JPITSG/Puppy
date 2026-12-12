@@ -901,6 +901,41 @@ def for_agent(method, result):
     return result
 
 
+async def inspect_engines(session, turn_id, method, args):
+    """Use one unambiguous controller on a headless node. Session mentions
+    neither select an engine fleet nor change its scope."""
+    from puppy import engine_status
+    if _app is None or _app.get("puppy_role") != "backend":
+        return engine_status.inspect(method, args, 0, session["engine"])
+    if len(_relays) != 1:
+        reason = "multiple controllers connected" if _relays else "no controller connected"
+    else:
+        controller, ws = next(iter(_relays.items()))
+        if not ws.closed and ws.get(protocol.ENGINES_AGENT_CAPABILITY):
+            engine_status.validate(method, args)
+            scope = {"format": 1, "controller": controller, "refs": ["all"]}
+            result = await _controller_call(session["id"], turn_id, controller, method, args, scope)
+            if not isinstance(result, dict):
+                raise SessionLinkError("the controller did not return an engine snapshot")
+            return result
+        reason = "controller does not offer engine inspection"
+    return engine_status.inspect(method, args, 0, session["engine"], local_reason=reason)
+
+
+def _relayed_engines(bid, sid, data):
+    """Check the turn on the live source stream, without polling every
+    session (which can schedule directory and repository checks)."""
+    from puppy import engine_status
+    sessions = (runner.published_state("sessions", bid) or {}).get("sessions", [])
+    origin = next((row for row in sessions if isinstance(row, dict) and row.get("id") == sid), None)
+    steering = (origin or {}).get("steering")
+    if not backends.backend_is_online(bid) or not origin or origin.get("status") != "running" or \
+            not isinstance(steering, dict) or not data.get("turn_id") or \
+            steering.get("turn_id") != data["turn_id"] or not isinstance(origin.get("engine"), str):
+        raise SessionLinkError("the originating turn could not be verified on its live stream")
+    return engine_status.inspect(data["method"], data["params"], bid, origin["engine"])
+
+
 async def _controller_call(sid, turn_id, controller, method, args, scope):
     if controller == db.node_uuid():
         return await broker(reference(sid), method, args, scope)
@@ -962,6 +997,7 @@ async def h_relay(request):
     await ws.prepare(request)
     from puppy import live_websockets
     live_websockets.track(request, ws)
+    ws[protocol.ENGINES_AGENT_CAPABILITY] = request.query.get("engines") == "1"
     previous = _relays.get(controller)
     _relays[controller] = ws
     if previous is not None:
@@ -987,6 +1023,8 @@ async def h_relay(request):
 
 
 async def _serve_relay(bid, channel):
+    from puppy import engines_agent
+    engines = protocol.ENGINES_AGENT_CAPABILITY in channel["capabilities"]
     jobs = set()
     async def answer(ws, data):
         rid = data.get("id")
@@ -995,11 +1033,16 @@ async def _serve_relay(bid, channel):
             scope = validate_scope(data.get("scope"))
             if scope["controller"] != db.node_uuid():
                 raise SessionLinkError("wrong reference controller")
-            local = await remote_call(bid, "sessions", {})
-            origin = next((row for row in local["sessions"] if row["id"] == sid), None)
-            if not origin or origin["status"] != "running" or origin["turn_id"] != data.get("turn_id"):
-                raise SessionLinkError("the originating turn is no longer active")
-            result = await broker(reference(sid, local["node"]), data["method"], data["params"], scope)
+            if data["method"] in engines_agent.METHODS:
+                if not engines:
+                    raise SessionLinkError("engine inspection was not negotiated")
+                result = _relayed_engines(bid, sid, data)
+            else:
+                local = await remote_call(bid, "sessions", {})
+                origin = next((row for row in local["sessions"] if row["id"] == sid), None)
+                if not origin or origin["status"] != "running" or origin["turn_id"] != data.get("turn_id"):
+                    raise SessionLinkError("the originating turn is no longer active")
+                result = await broker(reference(sid, local["node"]), data["method"], data["params"], scope)
             payload = {"id": rid, "result": result}
         except Exception as exc:
             payload = {"id": rid, "error": str(exc)}
@@ -1010,7 +1053,8 @@ async def _serve_relay(bid, channel):
             await ws.send_str(encoded)
     try:
         async with backends.client().ws_connect(
-                channel["urls"][0] + "/api/ws/session-links?controller=" + db.node_uuid(),
+                channel["urls"][0] + "/api/ws/session-links?controller=" + db.node_uuid()
+                + ("&engines=1" if engines else ""),
                 headers={"X-Puppy-Token": channel["token"]}, ssl=channel["ssl"],
                 heartbeat=20, max_msg_size=MAX_FRAME) as ws:
             async for message in ws:

@@ -179,20 +179,25 @@ def _package_search_path() -> str:
 
 def turn_mcp(session_id: int, turn_id: str):
     """Return the stdio MCP descriptor only while this node's bridge is up."""
+    return turn_bridge(session_id, turn_id, SERVER_NAME, "puppy.session_agent",
+                       TOOL_INSTRUCTIONS, TOOLS)
+
+
+def turn_bridge(session_id, turn_id, name, module, policy, tools):
+    """The session and engine servers share one authenticated turn socket."""
     if _server is None:
         return None
-    policy = TOOL_INSTRUCTIONS
     return {
-        "name": SERVER_NAME,
+        "name": name,
         "command": sys.executable,
-        "args": ["-m", "puppy.session_agent"],
+        "args": ["-m", module],
         "engine_guidance": policy,
         # the server's own instructions already say this, and Claude Code shows
         # them in its system prompt: only engines that do not need it again
         "guidance_in_instructions": True,
         # Claude Code's allow list: these only look, so its auto mode runs
         # them without first asking its safety check (drivers/claude.py)
-        "read_only_tools": [tool["name"] for tool in TOOLS
+        "read_only_tools": [tool["name"] for tool in tools
                             if tool["annotations"]["readOnlyHint"]],
         "env": {
             "PYTHONPATH": _package_search_path(),
@@ -266,22 +271,30 @@ async def _dispatch(request: dict) -> dict:
         raise SessionAgentError("invalid originating session identity")
     turn_id = str(request.get("turn_id") or "")
     method = str(request.get("method") or "")
-    params = request.get("params") or {}
+    params = request.get("params", {})
     if session_id <= 0 or not turn_id or len(turn_id) > 100:
         raise SessionAgentError("invalid session turn identity")
     if not isinstance(params, dict):
         raise SessionAgentError("session tool arguments must be an object")
-    if method not in {item["name"] for item in TOOLS}:
+    from puppy import engines_agent
+    if method not in engines_agent.METHODS and method not in {item["name"] for item in TOOLS}:
         raise SessionAgentError("unknown session tool: " + method[:80])
 
     from puppy import db, runner, session_links
-    if db.get_session(session_id) is None:
+    session = db.get_session(session_id)
+    if session is None:
         raise SessionAgentError("the originating session no longer exists")
-    if not runner.hub(session_id).tool_turn_active(turn_id):
+    active = runner._hubs.get(session_id)
+    if active is None or not active.tool_turn_active(turn_id):
         raise SessionAgentError("this tool belongs to a turn that is no longer running")
     try:
-        return {"text": json.dumps(await session_links.dispatch(
-            session_id, turn_id, method, params), ensure_ascii=False)}
+        if method in engines_agent.METHODS:
+            result = await session_links.inspect_engines(session, turn_id, method, params)
+            if runner._hubs.get(session_id) is not active or not active.tool_turn_active(turn_id):
+                raise SessionAgentError("the originating turn is no longer running")
+        else:
+            result = await session_links.dispatch(session_id, turn_id, method, params)
+        return {"text": json.dumps(result, ensure_ascii=False)}
     except session_links.SessionLinkError as exc:
         raise SessionAgentError(str(exc))
 

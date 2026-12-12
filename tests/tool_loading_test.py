@@ -56,7 +56,7 @@ os.environ["PUPPY_DATA"] = str(ROOT / "data")
 
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from puppy import (browser_agent, config, db, files_agent, runner, session_agent,  # noqa: E402
-                   spawn_agent, task_agent, terminal_agent, tool_loading, vnc_agent)
+                   engines_agent, spawn_agent, task_agent, terminal_agent, tool_loading, vnc_agent)
 from puppy.drivers import get_driver  # noqa: E402
 from puppy.web import build_app  # noqa: E402
 from puppy_backend.app import build_app as build_backend_app  # noqa: E402
@@ -64,7 +64,7 @@ from puppy_backend.app import build_app as build_backend_app  # noqa: E402
 BRIDGES = {"puppy_browser": browser_agent, "puppy_terminal": terminal_agent,
            "puppy_vnc": vnc_agent, "puppy_spawn": spawn_agent,
            "puppy_session": session_agent, "puppy_tasks": task_agent,
-           "puppy_files": files_agent}
+           "puppy_files": files_agent, "puppy_engines": engines_agent}
 
 
 def use(sid, tool, **data):
@@ -133,7 +133,7 @@ async def marking():
     argv = get_driver("claude").build_cmd(
         {"cwd": str(ROOT)}, True, "probe", "turn", browser_mcp=items[0], terminal_mcp=items[1],
         vnc_mcp=items[2], spawn_mcp=items[3], session_mcp=items[4], task_mcp=items[5],
-        files_mcp=items[6])
+        files_mcp=items[6], engines_mcp=items[7])
     servers = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
     assert {name for name, entry in servers.items() if entry.get("alwaysLoad") is True} == \
         {"puppy_browser", "puppy_vnc"}, servers
@@ -186,8 +186,9 @@ async def runtime(factory, label):
         sid = db.create_session("Turns " + label, "claude", str(ROOT), "", "", "", "default")
         use(sid, "mcp__puppy_vnc__click", input={})
         use(sid, "ToolSearch", input={"query": "select:mcp__puppy_session__search"})
+        use(sid, "puppy_engines.status", input={})
         loaded = await turn(sid, "and now @Browser Q1W2 too")
-        assert loaded == {"puppy_vnc", "puppy_session", "puppy_browser"}, loaded
+        assert loaded == {"puppy_vnc", "puppy_session", "puppy_browser", "puppy_engines"}, loaded
         fresh = db.create_session("Fresh " + label, "claude", str(ROOT), "", "", "", "default")
         assert await turn(fresh, "hello") == set(), "a fresh session defers everything"
         other = db.create_session("Codex " + label, "codex", str(ROOT), "", "", "", "default")

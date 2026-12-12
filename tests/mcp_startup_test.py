@@ -23,7 +23,7 @@ import subprocess
 
 from puppy import (config, browser_agent, terminal_agent, vnc_agent,
                    spawn_agent, session_agent, task_agent, files_agent,
-                   preview_agent, system_prompts)
+                   preview_agent, engines_agent, system_prompts)
 from puppy.drivers.claude import ClaudeDriver, MCP_INSTRUCTIONS_LIMIT
 from puppy.drivers.codex import CodexDriver
 from puppy.drivers.opencode import OpenCodeDriver
@@ -34,11 +34,11 @@ child_cwd = root / "model-workspace"
 child_cwd.mkdir()
 config.set_value("browser.enabled", True)
 bridges = {
-    "spawn": spawn_agent, "browser": browser_agent,
+    "engines": engines_agent, "spawn": spawn_agent, "browser": browser_agent,
     "terminal": terminal_agent, "vnc": vnc_agent, "session": session_agent,
     "task": task_agent, "files": files_agent, "preview": preview_agent,
 }
-# each bridge's editable policy; the session and file bridges have none, and
+# each bridge's editable policy; the session, engine and file bridges have none, and
 # the preview bridge's is an optional record beside config.json's
 policies = {"spawn": "spawn", "browser": "browser", "terminal": "terminal",
             "vnc": "vnc", "task": "tasks", "preview": "previews"}
@@ -51,8 +51,12 @@ for kind, module in bridges.items():
     assert module.turn_mcp(1, "startup-test") is None
     # Socket/turn ownership is exercised by the bridge suites. This test only
     # opens their descriptor gate: initialization must not require a live turn.
-    module._server = object()
+    # Engine and session inspections share the turn socket.
+    owner = session_agent if kind == "engines" else module
+    owner._server = object()
     descriptors[kind + "_mcp"] = module.turn_mcp(1, "startup-test")
+    owner._server = None
+task_agent._server = object()
 
 session = {"cwd": str(child_cwd)}
 claude = ClaudeDriver().build_cmd(session, True, "probe", "startup-test", **descriptors)
@@ -69,6 +73,7 @@ for kind in policies:
     assert claude_guidance.count("Node policy for " + kind) == 1, kind
 assert session_agent.TOOL_INSTRUCTIONS not in claude_guidance
 assert files_agent.ENGINE_GUIDANCE not in claude_guidance
+assert engines_agent.TOOL_INSTRUCTIONS not in claude_guidance
 # what only looks is allowed up front, so auto mode does not stop to ask; no action is
 allowed = claude[claude.index("--allowedTools") + 1].split(",")
 expected = []
@@ -77,7 +82,8 @@ for kind, module in bridges.items():
     expected += ["mcp__{}__{}".format(module.SERVER_NAME, tool["name"]) for tool in tools
                  if tool["annotations"]["readOnlyHint"]]
 assert sorted(allowed) == sorted(expected) and len(allowed) == len(set(allowed)), allowed
-for name in ("mcp__puppy_vnc__screenshot", "mcp__puppy_browser__snapshot",
+for name in ("mcp__puppy_engines__status", "mcp__puppy_engines__list_engines",
+             "mcp__puppy_vnc__screenshot", "mcp__puppy_browser__snapshot",
              "mcp__puppy_session__read", "mcp__puppy_spawn__wait", "mcp__puppy_tasks__changes"):
     assert name in allowed, name
 for name in ("mcp__puppy_vnc__click", "mcp__puppy_browser__navigate", "mcp__puppy_session__send",
@@ -176,7 +182,7 @@ for engine, servers in (("codex", codex_servers), ("claude", claude_servers),
         assert list(child_cwd.iterdir()) == [], (engine, kind)
 # every engine still hears each policy. Codex, like Claude Code, shows each
 # server's instructions itself (as its tool namespace's description, probed on
-# 0.172.0), so the session and file bridges' guidance - those very texts - is
+# 0.172.0), so the session, engine and file bridges' guidance - those very texts - is
 # not repeated in its prompt; OpenCode, unprobed, still gets them there
 for engine, text in (
         ("codex", CodexDriver().turn_context(session, True, "probe", "startup-test",
@@ -185,11 +191,12 @@ for engine, text in (
             session, True, "probe", "startup-test", **descriptors)))):
     for kind in policies:
         assert json.dumps("Node policy for " + kind)[1:-1] in text, (engine, kind)
-    for guidance in (session_agent.TOOL_INSTRUCTIONS, files_agent.ENGINE_GUIDANCE):
+    for guidance in (session_agent.TOOL_INSTRUCTIONS, files_agent.ENGINE_GUIDANCE,
+                     engines_agent.TOOL_INSTRUCTIONS):
         present = json.dumps(guidance.split(". ")[0])[1:-1] in text
         assert present == (engine == "opencode"), (engine, guidance[:40])
 assert "--allowedTools" not in codex
-print("MCP startup: eight bridges through all three drivers passed")
+print("MCP startup: nine bridges through all three drivers passed")
 '''
 
 

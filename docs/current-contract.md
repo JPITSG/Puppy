@@ -97,6 +97,13 @@ still contain a value written before that release.
   additive `engine` field.
 - Durable completion records drive notifications. Browser-reported completion
   `/api/notify/fire` and its deduplication cache are removed.
+- Both runtimes advertise `engine-inspection-v1` for the turn-bound
+  `puppy_engines` tools. A supporting controller adds `engines=1` to its
+  session-links WebSocket on capable backends. Only then can that channel
+  carry `engines.list_engines` and `engines.status` in the existing relay
+  envelope. Inspection reads the published state, with no new HTTP route,
+  persisted record or change to the stream. See
+  [engine checks](shared-usage.md#engine-checks-by-agents).
 - Engine notices are additive session-socket messages: `engine_notice` carries
   `{engine, notice:{text,tone,resets_at?}}`, while `rate_limit` keeps native
   `info` and adds a readable `notice` or explicit null for a quiet sample.
