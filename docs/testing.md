@@ -405,7 +405,10 @@ fake DOM: each Reset to default is offered only while its field's text differs
 from Puppy's default for it (stored from an older default, typed, saved or not,
 down to one space), greys again once the text is the default, puts the caret in
 its field, and stays grey while a backend cannot be edited or a save is on its
-way; Task guidance's follows the payload.
+way. It checks the order of all nine policies, separate drafts across
+backends, blank values, keyboard saving and older nodes. The console
+suite's `--task-tools-only` lane checks the order, shipped text and layout
+on desktop and phone in both themes.
 
 The Session titles card's prompt reset follows the same rule on the trimmed
 prompt (`tests/titles_ui_test.js`). No browser, engine, network or quota.
@@ -903,7 +906,9 @@ rounds. It invokes no real engine, reaches no network, and spends no quota.
 `python3 tests/engines_agent_test.py` checks the engine tools through stdio
 and the turn socket, both ends of the authenticated relay, node selection,
 account matching and quota floors. `python3 tests/mcp_startup_test.py`
-starts all nine bridges through each driver from source and the zipapp.
+starts all nine bridges through each driver from source and the zipapp,
+checking that each edited policy reaches the model once and stays out of
+the MCP server instructions.
 
 `python3 tests/bridge_calls_test.py` holds the bridges' one stdio server:
 look-only calls side by side with a ping answered meanwhile, actions alone after

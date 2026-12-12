@@ -554,11 +554,14 @@ class OpenCodeDriver(Driver):
                   files_mcp=None, preview_mcp=None, tool=None, engines_mcp=None):
         maintenance = bool(driver_base.tool_name(tool))
         guidance = [] if maintenance else [str(system_prompt or "").strip()]
-        guidance.extend(str(item.get("engine_guidance") or "").strip()
+        # Keep the session and engine tool contracts in the prompt as
+        # before. Visibility of the MCP instructions here is unverified.
+        guidance.extend(str(item.get(key) or "").strip()
                         for item in (browser_mcp, terminal_mcp, vnc_mcp,
                                      spawn_mcp, session_mcp, task_mcp, files_mcp,
                                      preview_mcp, engines_mcp)
-                        if item and not maintenance)
+                        if item and not maintenance
+                        for key in ("tool_instructions", "engine_guidance"))
         agent = {
             "description": "Puppy managed interactive coding session",
             "mode": "primary",

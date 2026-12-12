@@ -49,19 +49,6 @@ log = logging.getLogger("puppy.drivers.codex")
 
 # codex wraps every command in `/bin/bash -lc "<script>"` (or -c); show the script
 _SHELL_WRAP = re.compile(r"^\s*(?:\S*/)?(?:ba|z)?sh\s+-l?c\s+(.*)$", re.S)
-_BROWSER_POLICY_OPEN = "<puppy_browser_policy>"
-_BROWSER_POLICY_CLOSE = "</puppy_browser_policy>"
-_TERMINAL_POLICY_OPEN = "<puppy_terminal_policy>"
-_TERMINAL_POLICY_CLOSE = "</puppy_terminal_policy>"
-_VNC_POLICY_OPEN = "<puppy_vnc_policy>"
-_VNC_POLICY_CLOSE = "</puppy_vnc_policy>"
-_SPAWN_POLICY_OPEN = "<puppy_spawn_policy>"
-_SPAWN_POLICY_CLOSE = "</puppy_spawn_policy>"
-_TASK_POLICY_OPEN = "<puppy_task_policy>"
-_TASK_POLICY_CLOSE = "</puppy_task_policy>"
-_SYSTEM_PROMPT_OPEN = "<puppy_system_prompt>"
-_SYSTEM_PROMPT_CLOSE = "</puppy_system_prompt>"
-
 _ID_INITIALIZE = "puppy-initialize"
 _ID_THREAD = "puppy-thread"
 _ID_TURN = "puppy-turn"
@@ -123,7 +110,7 @@ def _notification(method: str, params=None) -> dict:
 def _with_runtime_guidance(prompt: str, system_prompt: str, browser_mcp,
                            terminal_mcp=None, vnc_mcp=None, spawn_mcp=None,
                            session_mcp=None, task_mcp=None, files_mcp=None,
-                           preview_mcp=None) -> str:
+                           preview_mcp=None, engines_mcp=None) -> str:
     """Add node and turn-scoped guidance without replacing native user config.
 
     Codex's developer_instructions config value is replacement-oriented. A
@@ -134,50 +121,19 @@ def _with_runtime_guidance(prompt: str, system_prompt: str, browser_mcp,
     Codex shows the model each MCP server's own instructions, whole, as the
     description of that server's tool namespace (probed on 0.172.0, through
     exec and app-server alike against a loopback stand-in API: 9000
-    characters arrived uncut). Guidance those instructions already carry
-    (``guidance_in_instructions``: the session, file and engine bridges) is not
-    repeated here - it would ride every turn's message into the thread.
+    characters arrived uncut). Only the editable policies belong here.
     """
-    (browser_mcp, terminal_mcp, vnc_mcp, spawn_mcp, session_mcp, task_mcp, files_mcp,
-     preview_mcp) = (
-        None if (item or {}).get("guidance_in_instructions") else item
-        for item in (browser_mcp, terminal_mcp, vnc_mcp, spawn_mcp, session_mcp,
-                     task_mcp, files_mcp, preview_mcp))
     blocks = []
     custom = str(system_prompt or "").strip()
     if custom:
-        blocks.append("{}\n{}\n{}".format(
-            _SYSTEM_PROMPT_OPEN, custom, _SYSTEM_PROMPT_CLOSE))
-    browser = str((browser_mcp or {}).get("engine_guidance") or "").strip()
-    if browser:
-        blocks.append("{}\n{}\n{}".format(
-            _BROWSER_POLICY_OPEN, browser, _BROWSER_POLICY_CLOSE))
-    terminal = str((terminal_mcp or {}).get("engine_guidance") or "").strip()
-    if terminal:
-        blocks.append("{}\n{}\n{}".format(
-            _TERMINAL_POLICY_OPEN, terminal, _TERMINAL_POLICY_CLOSE))
-    screen = str((vnc_mcp or {}).get("engine_guidance") or "").strip()
-    if screen:
-        blocks.append("{}\n{}\n{}".format(
-            _VNC_POLICY_OPEN, screen, _VNC_POLICY_CLOSE))
-    spawn = str((spawn_mcp or {}).get("engine_guidance") or "").strip()
-    if spawn:
-        blocks.append("{}\n{}\n{}".format(
-            _SPAWN_POLICY_OPEN, spawn, _SPAWN_POLICY_CLOSE))
-    session_policy = str((session_mcp or {}).get("engine_guidance") or "").strip()
-    if session_policy:
-        blocks.append("<puppy_session_policy>\n" + session_policy + "\n</puppy_session_policy>")
-    task_policy = str((task_mcp or {}).get("engine_guidance") or "").strip()
-    if task_policy:
-        blocks.append("{}\n{}\n{}".format(
-            _TASK_POLICY_OPEN, task_policy, _TASK_POLICY_CLOSE))
-    files_policy = str((files_mcp or {}).get("engine_guidance") or "").strip()
-    if files_policy:
-        blocks.append("<puppy_files_policy>\n" + files_policy + "\n</puppy_files_policy>")
-    preview_policy = str((preview_mcp or {}).get("engine_guidance") or "").strip()
-    if preview_policy:
-        blocks.append("<puppy_preview_policy>\n" + preview_policy +
-                      "\n</puppy_preview_policy>")
+        blocks.append("<puppy_system_prompt>\n" + custom + "\n</puppy_system_prompt>")
+    for name, descriptor in (
+            ("browser", browser_mcp), ("terminal", terminal_mcp), ("vnc", vnc_mcp),
+            ("spawn", spawn_mcp), ("session", session_mcp), ("task", task_mcp),
+            ("files", files_mcp), ("preview", preview_mcp), ("engines", engines_mcp)):
+        text = str((descriptor or {}).get("engine_guidance") or "").strip()
+        if text:
+            blocks.append(f"<puppy_{name}_policy>\n{text}\n</puppy_{name}_policy>")
     if not blocks:
         return prompt
     return "{}\n\n{}".format("\n\n".join(blocks), prompt)
@@ -1100,9 +1056,9 @@ class CodexDriver(Driver):
                 "default" if self._service_tiers_available() else None),
             "sandbox": str(session.get("permission_mode") or
                            self.default_permission()),
-            "prompt": _with_runtime_guidance(
+            "prompt": prompt if tool_name(tool) else _with_runtime_guidance(
                 prompt, system_prompt, browser_mcp, terminal_mcp, vnc_mcp,
-                spawn_mcp, session_mcp, task_mcp, files_mcp, preview_mcp),
+                spawn_mcp, session_mcp, task_mcp, files_mcp, preview_mcp, engines_mcp),
             "usage": {},
             "items": {},
             "item_seq": 0,

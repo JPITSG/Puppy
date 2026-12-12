@@ -74,8 +74,9 @@ bucket matching, login changes, delayed reads and the authenticated payload.
 
 ## Engine checks by agents
 
-Every prompt turn gets the read-only `puppy_engines` MCP server. Its built-in
-instructions cover monitoring during long jobs. The stdio child uses
+Every prompt turn gets the read-only `puppy_engines` MCP server. Settings →
+System prompt → **Engines guidance** controls how the agent monitors quota
+during long jobs. The stdio child uses
 `bridge_calls.serve` and shares the session bridge's owner-only socket and
 active-turn check. It offers two calls.
 
@@ -117,7 +118,7 @@ A reading gives `used_percent`, `remaining_percent`, `observed_at`,
 seconds. Check `observed_at` for a new observation, as `read_at` advances on
 every call. With a floor of 0 through 100 the comparison is `above` or
 `at_or_below`. Missing, expired, reset-less or more than 300-second-old
-observations yield `unknown` with a reason. The agent is instructed to pause
+observations yield `unknown` with a reason. The default policy says to pause
 if it cannot confirm the balance, check periodically and before expensive
 steps, and leave room for its final response. Polling cannot enforce a hard
 cap or speed up a provider's reports. Independent usage refresh can be

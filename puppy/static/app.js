@@ -32830,7 +32830,8 @@ class SettingsView {
     const card = el("div", "card system-prompt-card");
     card.innerHTML = `<h2>System prompt</h2>
       <p class="system-prompt-copy">Prompt settings live on the backend that runs the model.
-        Choose a backend, then shape the instructions it adds to new turns.</p>`;
+        Choose a backend to edit guidance for new turns. Leaving a tool’s guidance blank
+        keeps the tool available without adding that text.</p>`;
 
     const nodeField = el("label", "system-prompt-node");
     nodeField.appendChild(el("span", "system-prompt-node-label", "Backend"));
@@ -32846,169 +32847,67 @@ class SettingsView {
     enhanceChoiceSelect(select);
     card.appendChild(nodeField);
 
-    const customSection = el("section", "system-prompt-section");
-    const customHead = el("div", "system-prompt-section-head");
-    const customCopy = el("div", "system-prompt-section-copy");
-    customCopy.appendChild(el("h3", "", "Your system prompt"));
-    customCopy.appendChild(el("p", "",
-      "Added to every new model turn this backend starts. Leave blank to add nothing."));
-    customHead.appendChild(customCopy);
-    const custom = document.createElement("textarea");
-    custom.className = "system-prompt-textarea config-textarea";
-    custom.rows = 3;
-    custom.placeholder = "No custom system prompt";
-    custom.setAttribute("aria-label", "Your custom system prompt");
-    customSection.appendChild(customHead);
-    customSection.appendChild(custom);
-    card.appendChild(customSection);
+    // One editor per policy, in display order. Optional policies need both
+    // the saved text and the selected backend's own reset value.
+    const fields = [];
+    const field = (key, title, note, { optional = false, capability } = {}) => {
+      const section = el("section", "system-prompt-section system-prompt-" + key.replace(/_/g, "-"));
+      const head = el("div", "system-prompt-section-head");
+      const copy = el("div", "system-prompt-section-copy");
+      const custom = key === "custom";
+      copy.appendChild(el("h3", "", custom ? title : title + " guidance"));
+      copy.appendChild(el("p", "", note));
+      head.appendChild(copy);
+      const reset = custom ? null : el("button", "btn btn-sm btn-ghost system-prompt-reset",
+        "Reset to default");
+      if (reset) {
+        reset.type = "button";
+        reset.setAttribute("aria-label", "Reset " + title + " guidance to default");
+        head.appendChild(reset);
+      }
+      const area = document.createElement("textarea");
+      area.className = "system-prompt-textarea config-textarea";
+      area.rows = 3;
+      area.setAttribute("aria-label", custom ? "Your custom system prompt" : title + " system prompt");
+      if (custom) area.placeholder = "No custom system prompt";
+      section.appendChild(head);
+      section.appendChild(area);
+      card.appendChild(section);
+      fields.push({ key, optional, capability, section, reset, area });
+    };
+    field("custom", "Your system prompt",
+      "Added to every new model turn this backend starts. Leave blank to add nothing.");
+    field("remote_workspace", "Remote workspace",
+      "Sent only when this backend runs a model against a project stored on another backend.");
 
-    const remoteSection = el("section", "system-prompt-section system-prompt-remote-workspace");
-    const remoteHead = el("div", "system-prompt-section-head");
-    const remoteCopy = el("div", "system-prompt-section-copy");
-    remoteCopy.appendChild(el("h3", "", "Remote workspace guidance"));
-    remoteCopy.appendChild(el("p", "",
-      "Sent only when this backend runs a model against a project stored on another backend."));
-    const remoteReset = el("button", "btn btn-sm btn-ghost system-prompt-reset",
-      "Reset to default");
-    remoteReset.type = "button";
-    remoteHead.appendChild(remoteCopy);
-    remoteHead.appendChild(remoteReset);
-    const remoteText = document.createElement("textarea");
-    remoteText.className = "system-prompt-textarea config-textarea";
-    remoteText.rows = 3;
-    remoteText.setAttribute("aria-label", "Remote workspace system prompt");
-    remoteSection.appendChild(remoteHead);
-    remoteSection.appendChild(remoteText);
-    card.appendChild(remoteSection);
+    // Check resources, then find conversations and coordinate work.
+    const mcpPolicies = { capability: "system-prompt-mcp-v1" };
+    field("engines", "Engines",
+      "How the agent checks sign-in, readiness, CLI versions and weekly quota, and when to pause work to preserve your quota.",
+      mcpPolicies);
+    field("sessions", "Session",
+      "How the agent reads and cites conversations, sends requests and coordinates work across sessions.",
+      mcpPolicies);
+    field("tasks", "Task",
+      "How the agent manages tasks and applies changes to Main. Sent only in sessions with Tasks enabled and in their tasks.",
+      { optional: true });
+    field("spawn", "Spawned agent",
+      "When the agent may delegate work to another agent on a Puppy backend.");
 
-    const browserSection = el("section", "system-prompt-section system-prompt-browser");
-    const browserHead = el("div", "system-prompt-section-head");
-    const browserCopy = el("div", "system-prompt-section-copy");
-    browserCopy.appendChild(el("h3", "", "Browser guidance"));
-    const browserNote = el("p", "",
-      "Sent to every model turn on backends where the browser is enabled; it is not sent " +
-      "on backends where it is off.");
-    browserCopy.appendChild(browserNote);
-    const browserReset = el("button", "btn btn-sm btn-ghost system-prompt-reset",
-      "Reset to default");
-    browserReset.type = "button";
-    browserHead.appendChild(browserCopy);
-    browserHead.appendChild(browserReset);
-    const browserText = document.createElement("textarea");
-    browserText.className = "system-prompt-textarea config-textarea";
-    browserText.rows = 3;
-    browserText.setAttribute("aria-label", "Browser system prompt");
-    browserSection.appendChild(browserHead);
-    browserSection.appendChild(browserText);
-    card.appendChild(browserSection);
+    // Interactive tools.
+    field("browser", "Browser",
+      "How the agent uses the shared browser. Sent only when browser tools are enabled on this backend.");
+    field("terminal", "Terminal",
+      "When the agent may use a shared terminal. Sent only when this backend offers terminal tools.");
+    field("vnc", "Remote screen",
+      "How the agent works with screens connected over VNC or Remote Desktop.");
 
-    const terminalSection = el("section", "system-prompt-section system-prompt-terminal");
-    const terminalHead = el("div", "system-prompt-section-head");
-    const terminalCopy = el("div", "system-prompt-section-copy");
-    terminalCopy.appendChild(el("h3", "", "Terminal guidance"));
-    const terminalNote = el("p", "",
-      "Sent only when this backend offers shared terminal tools; it is not sent " +
-      "when the terminal is unavailable.");
-    terminalCopy.appendChild(terminalNote);
-    const terminalReset = el("button", "btn btn-sm btn-ghost system-prompt-reset",
-      "Reset to default");
-    terminalReset.type = "button";
-    terminalHead.appendChild(terminalCopy);
-    terminalHead.appendChild(terminalReset);
-    const terminalText = document.createElement("textarea");
-    terminalText.className = "system-prompt-textarea config-textarea";
-    terminalText.rows = 3;
-    terminalText.setAttribute("aria-label", "Terminal system prompt");
-    terminalSection.appendChild(terminalHead);
-    terminalSection.appendChild(terminalText);
-    card.appendChild(terminalSection);
-
-    const vncSection = el("section", "system-prompt-section system-prompt-vnc");
-    const vncHead = el("div", "system-prompt-section-head");
-    const vncCopy = el("div", "system-prompt-section-copy");
-    vncCopy.appendChild(el("h3", "", "Remote screen guidance"));
-    const vncNote = el("p", "",
-      "Sent to every model turn on this backend; it governs how the agent works " +
-      "the screens Puppy is connected to over VNC or Remote Desktop.");
-    vncCopy.appendChild(vncNote);
-    const vncReset = el("button", "btn btn-sm btn-ghost system-prompt-reset",
-      "Reset to default");
-    vncReset.type = "button";
-    vncHead.appendChild(vncCopy);
-    vncHead.appendChild(vncReset);
-    const vncText = document.createElement("textarea");
-    vncText.className = "system-prompt-textarea config-textarea";
-    vncText.rows = 3;
-    vncText.setAttribute("aria-label", "Remote screen system prompt");
-    vncSection.appendChild(vncHead);
-    vncSection.appendChild(vncText);
-    card.appendChild(vncSection);
-
-    const spawnSection = el("section", "system-prompt-section system-prompt-spawn");
-    const spawnHead = el("div", "system-prompt-section-head");
-    const spawnCopy = el("div", "system-prompt-section-copy");
-    spawnCopy.appendChild(el("h3", "", "Spawned agent guidance"));
-    const spawnNote = el("p", "",
-      "Sent with every model turn on this backend; it governs when the agent " +
-      "may delegate work to spawned agents on Puppy's backends.");
-    spawnCopy.appendChild(spawnNote);
-    const spawnReset = el("button", "btn btn-sm btn-ghost system-prompt-reset",
-      "Reset to default");
-    spawnReset.type = "button";
-    spawnHead.appendChild(spawnCopy);
-    spawnHead.appendChild(spawnReset);
-    const spawnText = document.createElement("textarea");
-    spawnText.className = "system-prompt-textarea config-textarea";
-    spawnText.rows = 3;
-    spawnText.setAttribute("aria-label", "Spawned agent system prompt");
-    spawnSection.appendChild(spawnHead);
-    spawnSection.appendChild(spawnText);
-    card.appendChild(spawnSection);
-
-    /* drawn only for a backend whose payload carries it: one from before
-       the task tools has no such field to edit */
-    const tasksSection = el("section", "system-prompt-section system-prompt-tasks hidden");
-    const tasksHead = el("div", "system-prompt-section-head");
-    const tasksCopy = el("div", "system-prompt-section-copy");
-    tasksCopy.appendChild(el("h3", "", "Task guidance"));
-    tasksCopy.appendChild(el("p", "",
-      "Sent with every model turn in a session that has Tasks, and in each task; it " +
-      "governs how the agent works with the session's tasks and applies them to Main."));
-    const tasksReset = el("button", "btn btn-sm btn-ghost system-prompt-reset",
-      "Reset to default");
-    tasksReset.type = "button";
-    tasksHead.appendChild(tasksCopy);
-    tasksHead.appendChild(tasksReset);
-    const tasksText = document.createElement("textarea");
-    tasksText.className = "system-prompt-textarea config-textarea";
-    tasksText.rows = 3;
-    tasksText.setAttribute("aria-label", "Task system prompt");
-    tasksSection.appendChild(tasksHead);
-    tasksSection.appendChild(tasksText);
-    card.appendChild(tasksSection);
-
-    /* drawn only for a backend whose payload carries it, like Task guidance */
-    const previewsSection = el("section",
-      "system-prompt-section system-prompt-previews hidden");
-    const previewsHead = el("div", "system-prompt-section-head");
-    const previewsCopy = el("div", "system-prompt-section-copy");
-    previewsCopy.appendChild(el("h3", "", "Preview guidance"));
-    previewsCopy.appendChild(el("p", "",
-      "Sent with every model turn on this backend; it governs how the agent shows you " +
-      "pages, models and other files it builds - in a preview beside the chat rather " +
-      "than a web server of its own."));
-    const previewsReset = el("button", "btn btn-sm btn-ghost system-prompt-reset",
-      "Reset to default");
-    previewsReset.type = "button";
-    previewsHead.appendChild(previewsCopy);
-    previewsHead.appendChild(previewsReset);
-    const previewsText = document.createElement("textarea");
-    previewsText.className = "system-prompt-textarea config-textarea";
-    previewsText.rows = 3;
-    previewsText.setAttribute("aria-label", "Preview system prompt");
-    previewsSection.appendChild(previewsHead);
-    previewsSection.appendChild(previewsText);
-    card.appendChild(previewsSection);
+    // Show or deliver the result.
+    field("previews", "Preview",
+      "How the agent shows pages, models and other files in a tab beside the chat.", { optional: true });
+    field("files", "Shared file",
+      "When the agent shares a file and how it gives you a download link in the conversation.",
+      mcpPolicies);
 
     /* the card's row like every other card's: the primary first, its
        status beside it */
@@ -33027,83 +32926,43 @@ class SettingsView {
     let activeBid = 0;
     let loadSerial = 0;
 
-    const normalized = value => {
-      const prompt = value && typeof value === "object" ? value : null;
-      const fields = ["custom", "browser", "browser_default", "remote_workspace",
-        "remote_workspace_default", "terminal", "terminal_default",
-        "vnc", "vnc_default", "spawn", "spawn_default"];
-      if (!prompt || fields.some(key => typeof prompt[key] !== "string"))
-        throw new Error("backend returned invalid system prompt settings");
+    const normalized = (prompt, bid) => {
+      const values = {}, defaults = {};
+      for (const { key, optional, capability, reset } of fields) {
+        if (capability && !nodeHasCapability(bid, capability)) continue;
+        if (!prompt || typeof prompt[key] !== "string" ||
+            (reset && typeof prompt[key + "_default"] !== "string")) {
+          if (optional) continue;
+          throw new Error("backend returned invalid system prompt settings");
+        }
+        values[key] = prompt[key];
+        if (reset) defaults[key] = prompt[key + "_default"];
+      }
       const maxChars = Number(prompt.max_chars);
       if (!Number.isInteger(maxChars) || maxChars < 1)
         throw new Error("backend returned an invalid system prompt limit");
-      const hasTasks = typeof prompt.tasks === "string" && typeof prompt.tasks_default === "string";
-      const hasPreviews = typeof prompt.previews === "string" &&
-        typeof prompt.previews_default === "string";
-      return {
-        loaded: true,
-        hasTasks,
-        hasPreviews,
-        previews: hasPreviews ? prompt.previews : "",
-        previewsDraft: hasPreviews ? prompt.previews : "",
-        previewsDefault: hasPreviews ? prompt.previews_default : "",
-        tasks: hasTasks ? prompt.tasks : "",
-        tasksDraft: hasTasks ? prompt.tasks : "",
-        tasksDefault: hasTasks ? prompt.tasks_default : "",
-        custom: prompt.custom,
-        remoteWorkspace: prompt.remote_workspace,
-        browser: prompt.browser,
-        terminal: prompt.terminal,
-        vnc: prompt.vnc,
-        spawn: prompt.spawn,
-        customDraft: prompt.custom,
-        remoteWorkspaceDraft: prompt.remote_workspace,
-        browserDraft: prompt.browser,
-        terminalDraft: prompt.terminal,
-        vncDraft: prompt.vnc,
-        spawnDraft: prompt.spawn,
-        remoteWorkspaceDefault: prompt.remote_workspace_default,
-        browserDefault: prompt.browser_default,
-        terminalDefault: prompt.terminal_default,
-        vncDefault: prompt.vnc_default,
-        spawnDefault: prompt.spawn_default,
-        maxChars,
-        saving: false,
-        error: "",
-        saved: false,
-      };
+      return { loaded: true, values, draft: { ...values }, defaults, maxChars,
+        saving: false, error: "", saved: false };
     };
     try {
-      records.set(0, normalized(initialPayload));
+      records.set(0, normalized(initialPayload, 0));
     } catch (error) {
       records.set(0, { loaded: false, loading: false, error: error.message });
     }
     for (const node of nodes) {
       if (!node.bid || !state.remoteSystemPrompts[node.bid]) continue;
-      try { records.set(node.bid, normalized(state.remoteSystemPrompts[node.bid])); }
-      catch (error) { /* an invalid observation is ignored and reloaded when online */ }
+      try { records.set(node.bid, normalized(state.remoteSystemPrompts[node.bid], node.bid)); }
+      catch (error) { /* reload an invalid or pre-upgrade observation when online */ }
     }
 
     const supported = bid => backendSupportsSystemPrompt(bid);
-    const dirty = record => !!record && record.loaded &&
-      (record.customDraft !== record.custom || record.browserDraft !== record.browser ||
-       record.terminalDraft !== record.terminal ||
-       record.vncDraft !== record.vnc ||
-       record.spawnDraft !== record.spawn ||
-       (record.hasTasks && record.tasksDraft !== record.tasks) ||
-       (record.hasPreviews && record.previewsDraft !== record.previews) ||
-       record.remoteWorkspaceDraft !== record.remoteWorkspace);
+    const dirty = record => Object.keys(record.draft).some(key => record.draft[key] !== record.values[key]);
     const stash = () => {
       const record = records.get(activeBid);
       if (!record || !record.loaded || record.saving) return;
-      record.customDraft = custom.value;
-      record.remoteWorkspaceDraft = remoteText.value;
-      record.browserDraft = browserText.value;
-      record.terminalDraft = terminalText.value;
-      record.vncDraft = vncText.value;
-      record.spawnDraft = spawnText.value;
-      if (record.hasTasks) record.tasksDraft = tasksText.value;
-      if (record.hasPreviews) record.previewsDraft = previewsText.value;
+      for (const { key, area } of fields) {
+        if (key in record.draft) record.draft[key] = area.value;
+      }
       record.saved = false;
     };
     const paint = () => {
@@ -33111,82 +32970,37 @@ class SettingsView {
       const canUse = supported(activeBid);
       const backendStatus = activeBid ? remoteAvailability(activeBid) : "ok";
       const unavailable = !!activeBid && !backendConnectionAllowed(activeBid);
-      const editable = canUse && !unavailable && !!record && record.loaded && !record.saving;
-      custom.disabled = browserText.disabled = !editable;
-      terminalText.disabled = !editable;
-      vncText.disabled = !editable;
-      spawnText.disabled = !editable;
-      tasksText.disabled = !editable;
-      previewsText.disabled = !editable;
-      remoteText.disabled = !editable;
-      /* a reset is offered only while its field's text truly differs from
-         Puppy's default for it, as the text stands now, saved or not */
-      const offDefault = key => editable && record[key + "Draft"] !== record[key + "Default"];
-      remoteReset.disabled = !offDefault("remoteWorkspace");
-      browserReset.disabled = !offDefault("browser");
-      terminalReset.disabled = !offDefault("terminal");
-      vncReset.disabled = !offDefault("vnc");
-      spawnReset.disabled = !offDefault("spawn");
-      tasksReset.disabled = !(editable && record.hasTasks && offDefault("tasks"));
-      tasksSection.classList.toggle("hidden", !(canUse && record && record.loaded && record.hasTasks));
-      previewsReset.disabled = !(editable && record.hasPreviews && offDefault("previews"));
-      previewsSection.classList.toggle("hidden",
-        !(canUse && record && record.loaded && record.hasPreviews));
-      save.disabled = !canUse || unavailable || (!!record && record.saving);
-      status.classList.remove("bad", "dirty");
+      const ready = canUse && record && record.loaded;
+      const editable = ready && !unavailable && !record.saving;
+      for (const { key, optional, capability, section, reset, area } of fields) {
+        const present = ready && key in record.draft;
+        section.classList.toggle("hidden", (optional || !!capability) && !present);
+        area.disabled = !editable || !present;
+        if (present) area.maxLength = record.maxChars;
+        else area.removeAttribute("maxlength");
+        const text = present ? record.draft[key] : "";
+        if (area.value !== text) area.value = text;
+        if (reset) reset.disabled = area.disabled || text === record.defaults[key];
+      }
+      save.disabled = !canUse || unavailable || !record || !!record.loading || !!record.saving;
+      save.textContent = "Save prompt";
+      status.classList.remove("bad", "dirty", "form-error");
       if (!canUse) {
-        custom.value = remoteText.value = browserText.value =
-          terminalText.value = vncText.value = spawnText.value = "";
-        custom.removeAttribute("maxlength");
-        remoteText.removeAttribute("maxlength");
-        browserText.removeAttribute("maxlength");
-        terminalText.removeAttribute("maxlength");
-        vncText.removeAttribute("maxlength");
-        spawnText.removeAttribute("maxlength");
-        save.disabled = true;
         status.textContent = "Backend upgrade required for system prompt settings";
       } else if (!record || record.loading) {
-        custom.value = remoteText.value = browserText.value =
-          terminalText.value = vncText.value = spawnText.value = "";
-        save.disabled = true;
         status.textContent = "Loading prompt…";
       } else if (!record.loaded) {
-        custom.value = remoteText.value = browserText.value =
-          terminalText.value = vncText.value = spawnText.value = "";
-        save.disabled = false;
         save.textContent = "Retry";
         status.textContent = record.error || "Prompt settings unavailable";
-        status.classList.add("bad");
+        status.classList.add("bad", "form-error");
       } else {
-        custom.maxLength = remoteText.maxLength = browserText.maxLength =
-          terminalText.maxLength = vncText.maxLength = spawnText.maxLength =
-            record.maxChars;
-        if (document.activeElement !== custom) custom.value = record.customDraft;
-        if (document.activeElement !== remoteText)
-          remoteText.value = record.remoteWorkspaceDraft;
-        remoteText.placeholder = "";
-        if (document.activeElement !== browserText) browserText.value = record.browserDraft;
-        if (document.activeElement !== terminalText)
-          terminalText.value = record.terminalDraft;
-        terminalText.placeholder = "";
-        if (document.activeElement !== vncText) vncText.value = record.vncDraft;
-        vncText.placeholder = "";
-        if (document.activeElement !== spawnText)
-          spawnText.value = record.spawnDraft;
-        spawnText.placeholder = "";
-        tasksText.maxLength = record.maxChars;
-        if (record.hasTasks && document.activeElement !== tasksText)
-          tasksText.value = record.tasksDraft;
-        previewsText.maxLength = record.maxChars;
-        if (record.hasPreviews && document.activeElement !== previewsText)
-          previewsText.value = record.previewsDraft;
         save.textContent = record.saving ? "Saving…" : "Save prompt";
         if (unavailable) {
           status.textContent = backendStateNote(backendStatus, true, "prompt settings");
           status.classList.add("bad");
         } else if (record.error) {
           status.textContent = record.error;
-          status.classList.add("bad");
+          status.classList.add("bad", "form-error");
         } else if (dirty(record)) {
           status.textContent = "Unsaved changes";
           status.classList.add("dirty");
@@ -33218,7 +33032,7 @@ class SettingsView {
         const result = await api(bid, "system-prompt", { timeoutMs: 10000 });
         if (generation !== this.renderGeneration || !card.isConnected) return;
         if (!records.get(bid) || records.get(bid).request !== serial) return;
-        const loaded = normalized(result.system_prompt);
+        const loaded = normalized(result.system_prompt, bid);
         records.set(bid, loaded);
         if (bid) state.remoteSystemPrompts[bid] = result.system_prompt;
       } catch (error) {
@@ -33247,83 +33061,25 @@ class SettingsView {
       paint();
       if (!records.has(activeBid)) load();
     };
-    const edited = () => {
-      stash();
-      paint();
-    };
-    custom.oninput = edited;
-    remoteText.oninput = edited;
-    browserText.oninput = edited;
-    terminalText.oninput = edited;
-    vncText.oninput = edited;
-    spawnText.oninput = edited;
-    tasksText.oninput = edited;
-    previewsText.oninput = edited;
-    /* the multi-line editor contract: Ctrl/Cmd+Enter saves, as in agent notes */
-    for (const area of [custom, remoteText, browserText, terminalText, vncText,
-                        spawnText, tasksText, previewsText])
+    for (const { key, area, reset } of fields) {
+      area.oninput = () => {
+        stash();
+        paint();
+      };
       area.addEventListener("keydown", event => {
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !save.disabled) {
           event.preventDefault();
           save.click();
         }
       });
-    remoteReset.onclick = () => {
-      const record = records.get(activeBid);
-      if (!record || !record.loaded || record.saving) return;
-      remoteText.value = record.remoteWorkspaceDefault;
-      stash();
-      paint();
-      remoteText.focus();
-    };
-    browserReset.onclick = () => {
-      const record = records.get(activeBid);
-      if (!record || !record.loaded || record.saving) return;
-      browserText.value = record.browserDefault;
-      stash();
-      paint();
-      browserText.focus();
-    };
-    terminalReset.onclick = () => {
-      const record = records.get(activeBid);
-      if (!record || !record.loaded || record.saving) return;
-      terminalText.value = record.terminalDefault;
-      stash();
-      paint();
-      terminalText.focus();
-    };
-    vncReset.onclick = () => {
-      const record = records.get(activeBid);
-      if (!record || !record.loaded || record.saving) return;
-      vncText.value = record.vncDefault;
-      stash();
-      paint();
-      vncText.focus();
-    };
-    spawnReset.onclick = () => {
-      const record = records.get(activeBid);
-      if (!record || !record.loaded || record.saving) return;
-      spawnText.value = record.spawnDefault;
-      stash();
-      paint();
-      spawnText.focus();
-    };
-    tasksReset.onclick = () => {
-      const record = records.get(activeBid);
-      if (!record || !record.loaded || record.saving || !record.hasTasks) return;
-      tasksText.value = record.tasksDefault;
-      stash();
-      paint();
-      tasksText.focus();
-    };
-    previewsReset.onclick = () => {
-      const record = records.get(activeBid);
-      if (!record || !record.loaded || record.saving || !record.hasPreviews) return;
-      previewsText.value = record.previewsDefault;
-      stash();
-      paint();
-      previewsText.focus();
-    };
+      if (reset) reset.onclick = () => {
+        if (reset.disabled) return;
+        area.value = records.get(activeBid).defaults[key];
+        stash();
+        paint();
+        area.focus();
+      };
+    }
     save.onclick = async () => {
       let record = records.get(activeBid);
       if (!record || !record.loaded) { await load(true); return; }
@@ -33335,20 +33091,14 @@ class SettingsView {
       record.error = "";
       paint();
       try {
-        const body = { custom: record.customDraft, browser: record.browserDraft };
-        body.remote_workspace = record.remoteWorkspaceDraft;
-        body.terminal = record.terminalDraft;
-        body.vnc = record.vncDraft;
-        body.spawn = record.spawnDraft;
-        if (record.hasTasks) body.tasks = record.tasksDraft;
-        if (record.hasPreviews) body.previews = record.previewsDraft;
+        const body = { ...record.draft };
         const result = await api(bid, "system-prompt", {
           method: "PATCH",
           body,
           timeoutMs: 12000,
         });
         if (generation !== this.renderGeneration || !card.isConnected) return;
-        record = normalized(result.system_prompt);
+        record = normalized(result.system_prompt, bid);
         record.saved = true;
         records.set(bid, record);
         if (bid) state.remoteSystemPrompts[bid] = result.system_prompt;
@@ -33358,7 +33108,6 @@ class SettingsView {
         record.saving = false;
         record.error = error.message || "Could not save prompt settings";
         records.set(bid, record);
-        toast(`${node ? node.name : "Backend"}: ${record.error}`, "bad", TOAST_LONG);
       }
       if (bid === activeBid) paint();
     };

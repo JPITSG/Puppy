@@ -5922,7 +5922,7 @@ async def task_tools_checks(instance, capture=False):
     off over the node's own route, the mark leaving the tab; the New task
     dialog offers the choice off, inside the dialog without overflow; Main's
     "@" list names the tasks, All tasks and New task; and Settings' System
-    prompt card carries Task guidance with Puppy's default policy. The
+    prompt card carries all nine default tool policies. The
     worker is held still so the demo copies are never touched."""
     workspace = "state.views['s:0:1']"
     tid = next(s["id"] for s in db.list_sessions() if s["name"] == "Card spacing")
@@ -6056,16 +6056,37 @@ async def task_tools_checks(instance, capture=False):
                 assert label in labels, labels
             await shoot("mentions-1440-dark")
             await evaluate(instance, "demoView.composer.hideMention(); demoView.composer.set(''); true")
-            # Settings: Task guidance with Puppy's default policy
+            # All nine tool policies, in the same order on desktop and phone.
             await evaluate(instance, "openSettingsTab(); true")
-            await until(instance, "!!document.querySelector('.system-prompt-tasks:not(.hidden) textarea')")
-            policy = await evaluate(instance, """(() => {
-                const section = document.querySelector('.system-prompt-tasks');
-                return {head: section.querySelector('h3').textContent,
-                        text: section.querySelector('textarea').value}; })()""")
-            assert policy["head"] == "Task guidance" and policy["text"] == config.DEFAULT_TASKS_SYSTEM_PROMPT, policy
-            await evaluate(instance, "document.querySelector('.system-prompt-tasks').scrollIntoView(); true")
-            await shoot("settings-1440-dark")
+            await until(instance, "!!document.querySelector('.system-prompt-files:not(.hidden) textarea')")
+            defaults = [config.DEFAULT_ENGINES_SYSTEM_PROMPT, config.DEFAULT_SESSION_SYSTEM_PROMPT,
+                        config.DEFAULT_TASKS_SYSTEM_PROMPT, config.DEFAULT_SPAWN_SYSTEM_PROMPT,
+                        config.DEFAULT_BROWSER_SYSTEM_PROMPT, config.DEFAULT_TERMINAL_SYSTEM_PROMPT,
+                        config.DEFAULT_VNC_SYSTEM_PROMPT, config.DEFAULT_PREVIEW_SYSTEM_PROMPT,
+                        config.DEFAULT_FILES_SYSTEM_PROMPT]
+            for width, height, mobile, scale in ((1440, 900, False, 1), (390, 844, True, 2)):
+                await instance.call("Emulation.setDeviceMetricsOverride", {
+                    "width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile},
+                    session=instance.page_session)
+                for theme in ("dark", "light"):
+                    await evaluate(instance, "applyTheme(%s); closeDrawer(); true" % json.dumps(theme))
+                    policies = await evaluate(instance, """(() => {
+                        const card = document.querySelector('.system-prompt-card');
+                        const sections = card.querySelectorAll('.system-prompt-section:not(.hidden)');
+                        return Array.from(sections).slice(2).map(section => {
+                            const field = section.querySelector('textarea');
+                            const reset = section.querySelector('.system-prompt-reset');
+                            return {head: section.querySelector('h3').textContent, text: field.value,
+                                fits: section.scrollWidth <= section.clientWidth + 1 &&
+                                    field.offsetWidth > 0 && reset.offsetWidth > 0 && reset.disabled};
+                        }); })()""")
+                    assert [row["head"] for row in policies] == [name + " guidance" for name in (
+                        "Engines", "Session", "Task", "Spawned agent", "Browser", "Terminal",
+                        "Remote screen", "Preview", "Shared file")], policies
+                    assert [row["text"] for row in policies] == defaults
+                    assert all(row["fits"] for row in policies), (width, theme, policies)
+                    await evaluate(instance, "document.querySelector('.system-prompt-engines').scrollIntoView(); true")
+                    await shoot("settings-{}-{}".format(width, theme))
             await evaluate(instance, "closeTab('settings'); true")
         finally:
             db.meta_apply(delete_keys=(session_tasks.AUTO_PREFIX + str(tid),))
@@ -6076,7 +6097,7 @@ async def task_tools_checks(instance, capture=False):
             await evaluate(instance, "applyTheme('dark'); activateTab('s:0:1'); %s.select(1); true" % workspace)
     print("PASS: Apply to Main when done in real layout on a desktop and a phone in both themes: the tab's mark, "
           "its Resolving state and the sheet's line, the menu's switch turned off by a real click, the New task "
-          "dialog's choice, Main's task mentions and Settings' Task guidance", flush=True)
+          "dialog's choice, Main's task mentions and Settings' nine tool policies", flush=True)
 
 
 async def task_from_commit_checks(instance, capture=False):

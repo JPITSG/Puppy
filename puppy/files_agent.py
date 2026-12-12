@@ -18,7 +18,7 @@ import stat
 import struct
 import sys
 
-from puppy import bridge_calls, config, workers
+from puppy import bridge_calls, config, system_prompts, workers
 from puppy.spawn_agent import _tool
 
 log = logging.getLogger("puppy.files.agent")
@@ -31,10 +31,8 @@ REQUEST_TIMEOUT = 60.0
 
 TOOL_INSTRUCTIONS = (
     "share_file gives the user a file from this machine as a link in this "
-    "conversation that downloads it with one click. Use it when the user asks "
-    "for a file, or when you made or changed a file they will want to keep "
-    "(a model, an export, an archive, a report, a log). Pass the file's path; "
-    "the file must be inside this session's working folder or the system "
+    "conversation that downloads it with one click. Pass the file's path. "
+    "The file must be inside this session's working folder or the system "
     "temporary folder, so copy anything else into one of them first, and "
     "make an archive to share a folder. The result gives a Markdown link such "
     "as [model.stl](puppy-file:f0123...): put that link in your answer where "
@@ -45,15 +43,9 @@ TOOL_INSTRUCTIONS = (
     "in this conversation, for the signed-in user. The file is copied when you "
     "share it: share it again after changing it."
 )
-ENGINE_GUIDANCE = (
-    "Puppy's share_file tool turns a file into a download link in this "
-    "conversation: share a file the user asks for, or one you made for them, "
-    "and put the exact puppy-file link it returns in your answer. Never write "
-    "a puppy-file link yourself."
-)
+
 
 def instructions() -> str:
-    """The MCP server's instructions; built in, with no setting."""
     return TOOL_INSTRUCTIONS
 
 
@@ -108,10 +100,7 @@ def turn_mcp(session_id: int, turn_id: str):
         "name": SERVER_NAME,
         "command": sys.executable,
         "args": ["-m", "puppy.files_agent"],
-        "engine_guidance": ENGINE_GUIDANCE,
-        # the server's own instructions already say this, and Claude Code shows
-        # them in its system prompt: only engines that do not need it again
-        "guidance_in_instructions": True,
+        "engine_guidance": system_prompts.bridge_prompt("files"),
         # Claude Code's allow list: these only look, so its auto mode runs
         # them without first asking its safety check (drivers/claude.py)
         "read_only_tools": [tool["name"] for tool in TOOLS

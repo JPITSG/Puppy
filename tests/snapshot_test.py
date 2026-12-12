@@ -499,7 +499,9 @@ async def main() -> None:
                                       "real_root": "/tmp/harbor-viewer", "folder": True},
                           "Harbor viewer")
         saved_previews = previews.previews_of(linked_id)
-        system_prompts._set_preview_prompt("Saved preview policy")
+        saved_policies = {"previews": "Saved preview policy", "sessions": "",
+                          "engines": "Check first", "files": "Offer downloads"}
+        system_prompts._set_meta_prompts(saved_policies)
         saved_backups = backup_schedule._new_state()
         saved_backups["settings"].update(enabled=True, at="04:15", keep=12)
         saved_backups["next_at"] = backup_schedule.next_occurrence("04:15", time.time())
@@ -654,17 +656,16 @@ async def main() -> None:
         expect_snapshot_error(
             lambda: snapshots._validate_database(invalid_previews_db), "invalid previews")
         invalid_previews_db.unlink()
-        invalid_guidance_db = TEST_ROOT / "invalid-preview-guidance.db"
-        db.backup_to(str(invalid_guidance_db))
-        invalid_guidance_connection = sqlite3.connect(str(invalid_guidance_db))
-        invalid_guidance_connection.execute(
-            "UPDATE meta SET value='{\"format\":2,\"text\":\"x\"}' WHERE key=?",
-            (system_prompts.PREVIEW_KEY,))
-        invalid_guidance_connection.commit()
-        invalid_guidance_connection.close()
-        expect_snapshot_error(
-            lambda: snapshots._validate_database(invalid_guidance_db), "preview guidance")
-        invalid_guidance_db.unlink()
+        invalid_guidance_db = TEST_ROOT / "invalid-guidance.db"
+        for key, _ in system_prompts.META_PROMPTS.values():
+            db.backup_to(str(invalid_guidance_db))
+            with sqlite3.connect(str(invalid_guidance_db)) as invalid:
+                invalid.execute("UPDATE meta SET value=? WHERE key=?",
+                                ('{"format":2,"text":"x"}', key))
+            invalid.close()
+            expect_snapshot_error(
+                lambda: snapshots._validate_database(invalid_guidance_db), "MCP guidance")
+            invalid_guidance_db.unlink()
         invalid_webgl_db = TEST_ROOT / "invalid-webgl.db"
         db.backup_to(str(invalid_webgl_db))
         with sqlite3.connect(str(invalid_webgl_db)) as invalid:
@@ -924,7 +925,8 @@ async def main() -> None:
         db.execute("DELETE FROM meta WHERE key IN (?,?)", (
             "completion_log", "session_completion.{}".format(linked_id)))
         notices.record("mutated after export", "warn")
-        system_prompts._set_preview_prompt(config.DEFAULT_PREVIEW_SYSTEM_PROMPT)
+        system_prompts._set_meta_prompts({
+            field: default for field, (_, default) in system_prompts.META_PROMPTS.items()})
         backup_schedule._save(backup_schedule._new_state())
         token_usage.store([["turn:{}:8".format(linked_id), 1790078400.0, linked_id, "turn",
                             "claude", "", 1, 1, 0, 0, 0]])
@@ -1238,7 +1240,8 @@ async def main() -> None:
         assert json.loads(db.query_one(
             "SELECT value FROM meta WHERE key=?", (spelling.META_KEY,))["value"]) == saved_spelling
         assert previews.previews_of(linked_id) == saved_previews, "previews come back as recorded"
-        assert system_prompts.preview_prompt() == "Saved preview policy"
+        for field, text in saved_policies.items():
+            assert system_prompts.meta_prompt(field) == text
         assert usage_records() == saved_usage, "the ledger comes back as recorded, and only it"
         assert backup_schedule._load() == saved_backups, "the daily backup settings come back as recorded"
         restored_schedule = schedules._load("a1b2c3d4e5f6")

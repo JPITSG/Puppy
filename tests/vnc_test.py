@@ -2212,7 +2212,7 @@ def check_static_contract() -> None:
     assert "function modalVncShortcut" in app_js
     assert "function vncShortcutText" in app_js
     assert "handleVncActivity" in app_js and "vnc_activity" in app_js
-    assert "system-prompt-vnc" in app_js and "vncDefault" in app_js
+    assert 'field("vnc", "Remote screen"' in app_js
     assert "ws/vnc/${encodeURIComponent(this.tab.vncId)}" in app_js
     assert "vnc/instances" in app_js
     # The two frame kinds the node sends, and nothing else to decode them with.
@@ -2223,7 +2223,8 @@ def check_static_contract() -> None:
                    "br-screen", "br-type", "term-dead"):
         assert shared in app_js.split("class VncView")[1].split(
             "/* ================= SettingsView")[0], shared
-    assert ".vnc-target{" in app_css and ".tab .t-dot.vnc{" in app_css
+    assert ".vnc-target,.pv-where{" in app_css
+    assert ".tab .t-dot.vnc,.tab .t-dot.preview{" in app_css
     print("  console contract ok")
 
 

@@ -637,52 +637,55 @@ async def policy_record():
     app.on_shutdown.clear()
     app.on_cleanup.clear()
     auth = {"X-Puppy-Token": TOKEN}
-    default = config.DEFAULT_PREVIEW_SYSTEM_PROMPT
-    assert system_prompts.preview_prompt() == default and \
-        db.meta_get(system_prompts.PREVIEW_KEY) is None
+    defaults = {"previews": config.DEFAULT_PREVIEW_SYSTEM_PROMPT,
+                "sessions": config.DEFAULT_SESSION_SYSTEM_PROMPT,
+                "files": config.DEFAULT_FILES_SYSTEM_PROMPT,
+                "engines": config.DEFAULT_ENGINES_SYSTEM_PROMPT}
+    edits = {"sessions": "", "engines": "Check first", "files": "Offer downloads"}
     async with TestClient(TestServer(app)) as client:
         async with client.get("/api/system-prompt", headers=auth) as response:
             payload = (await response.json())["system_prompt"]
-        assert payload["previews"] == default and payload["previews_default"] == default
+        for field, default in defaults.items():
+            assert payload[field] == payload[field + "_default"] == default
+            assert db.meta_get(system_prompts.META_PROMPTS[field][0]) is None
+        async with client.patch("/api/system-prompt", headers=auth, json=edits) as response:
+            assert response.status == 200, await response.text()
+        # A console from before the three new policies leaves them alone.
         async with client.patch("/api/system-prompt", headers=auth,
                                 json={"previews": "Show pages\r\nwith previews."}) as response:
             assert response.status == 200, await response.text()
             payload = (await response.json())["system_prompt"]
-        assert payload["previews"] == "Show pages\nwith previews."
-        assert db.meta_get(system_prompts.PREVIEW_KEY) == {
-            "format": 1, "text": "Show pages\nwith previews."}
+        edits["previews"] = "Show pages\nwith previews."
+        for field, text in edits.items():
+            assert payload[field] == text and payload[field + "_default"] == defaults[field]
+            assert db.meta_get(system_prompts.META_PROMPTS[field][0]) == {"format": 1, "text": text}
         preview_agent._server = object()
         try:
-            assert preview_agent.turn_mcp(1, "t")["engine_guidance"] == "Show pages\nwith previews."
+            assert preview_agent.turn_mcp(1, "t")["engine_guidance"] == edits["previews"]
         finally:
             preview_agent._server = None
-        # a refusal of any field writes nothing
-        async with client.patch("/api/system-prompt", headers=auth,
-                                json={"previews": "Other", "custom": 5}) as response:
-            assert response.status == 400
-        assert system_prompts.preview_prompt() == "Show pages\nwith previews."
-        # config.json refusing the rest puts the record back
+        # A refusal writes nothing, including any resets sent alongside it.
+        for bad in ({"custom": 5}, {"sessions": None}, {"files": "bad\x00text"},
+                    {"engines": "x" * (config.MAX_SYSTEM_PROMPT_CHARS + 1)}, {"previews": 7}):
+            async with client.patch("/api/system-prompt", headers=auth,
+                                    json={**defaults, **bad}) as response:
+                assert response.status == 400
+            assert all(system_prompts.meta_prompt(k) == v for k, v in edits.items())
+        # A failed config write rolls back edits and resets together.
         with patch.object(config, "set_system_prompts", side_effect=OSError("disk full")), \
                 patch.object(logging.getLogger("aiohttp.server"), "disabled", True):
-            try:
-                async with client.patch("/api/system-prompt", headers=auth,
-                                        json={"previews": "Lost"}) as response:
-                    assert response.status == 500
-            except Exception:
-                pass
-        assert system_prompts.preview_prompt() == "Show pages\nwith previews."
-        # the default again is no record at all
-        async with client.patch("/api/system-prompt", headers=auth,
-                                json={"previews": default}) as response:
+            async with client.patch("/api/system-prompt", headers=auth,
+                                    json={**defaults, "files": "Lost", "custom": "New"}) as response:
+                assert response.status == 500
+        assert all(system_prompts.meta_prompt(k) == v for k, v in edits.items())
+        async with client.patch("/api/system-prompt", headers=auth, json=defaults) as response:
             assert response.status == 200
-        assert db.meta_get(system_prompts.PREVIEW_KEY) is None
-        async with client.patch("/api/system-prompt", headers=auth,
-                                json={"previews": 7}) as response:
-            assert response.status == 400
+        for key, _ in system_prompts.META_PROMPTS.values():
+            assert db.meta_get(key) is None
     for bad in ({"format": 2, "text": "x"}, {"format": 1}, {"format": 1, "text": 3},
                 {"format": 1, "text": "a\r\nb"}, {"format": 1, "text": "x", "more": 1},
                 {"format": 1, "text": "x" * (config.MAX_SYSTEM_PROMPT_CHARS + 1)}, "text"):
-        db.meta_set(system_prompts.PREVIEW_KEY, bad)
+        db.meta_set("preview_guidance", bad)
         try:
             system_prompts.validate_persisted(db.connect())
         except ValueError:
@@ -691,13 +694,13 @@ async def policy_record():
             raise AssertionError("accepted: {!r}".format(bad)[:100])
         preview_agent._server = object()
         try:
-            assert preview_agent.turn_mcp(1, "t")["engine_guidance"] == default, \
+            assert preview_agent.turn_mcp(1, "t")["engine_guidance"] == defaults["previews"], \
                 "a turn never fails over it"
         finally:
             preview_agent._server = None
-    db.meta_del(system_prompts.PREVIEW_KEY)
+    db.meta_del("preview_guidance")
     system_prompts.validate_persisted(db.connect())
-    print("PASS: the preview policy is an optional exact record - Puppy's default while absent, "
+    print("PASS: the tool policies use optional exact records - Puppy's default while absent, "
           "saved and taken back with the other prompts, any other shape refused")
 
 

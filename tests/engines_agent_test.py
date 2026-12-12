@@ -192,6 +192,9 @@ async def bridge(sid):
     await session_agent.start()
     try:
         descriptor = engines_agent.turn_mcp(sid, "start")
+        assert descriptor["engine_guidance"] == config.DEFAULT_ENGINES_SYSTEM_PROMPT
+        assert "at least every few minutes" in descriptor["engine_guidance"]
+        assert "at least every few minutes" not in engines_agent.instructions()
         assert descriptor["read_only_tools"] == ["list_engines", "status"]
         assert stat.S_IMODE(os.stat(session_agent.socket_path()).st_mode) == 0o600
         calls = [("list_engines", {}), ("status", FLOOR), ("status", {"node": "other", "engine": "beta"}),

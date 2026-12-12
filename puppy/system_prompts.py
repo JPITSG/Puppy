@@ -67,49 +67,62 @@ def tasks_prompt() -> str:
         return config.DEFAULT_TASKS_SYSTEM_PROMPT
 
 
-PREVIEW_KEY = "preview_guidance"
-PREVIEW_FORMAT = 1
+# field -> (database key, shipped policy). An absent row means the default,
+# while an empty string explicitly suppresses that policy.
+META_PROMPTS = {
+    "engines": ("engines_guidance", config.DEFAULT_ENGINES_SYSTEM_PROMPT),
+    "sessions": ("session_guidance", config.DEFAULT_SESSION_SYSTEM_PROMPT),
+    "files": ("files_guidance", config.DEFAULT_FILES_SYSTEM_PROMPT),
+    "previews": ("preview_guidance", config.DEFAULT_PREVIEW_SYSTEM_PROMPT),
+}
 
 
-def _preview_record(value) -> str:
-    """The text of a ``preview_guidance`` record, or ValueError: exact shape,
-    never repaired."""
+def meta_prompt(field: str, connection=None) -> str:
+    """Read one exact policy record, also from a backup being validated."""
+    key, default = META_PROMPTS[field]
+    sql = "SELECT value FROM meta WHERE key=?"
+    if connection is not None:
+        row = connection.execute(sql, (key,)).fetchone()
+    else:
+        from puppy import db
+        row = db.query_one(sql, (key,))
+    if row is None:
+        return default
+    value = json.loads(row[0])
     if not isinstance(value, dict) or set(value) != {"format", "text"} or \
-            type(value["format"]) is not int or value["format"] != PREVIEW_FORMAT:
-        raise ValueError("invalid preview guidance record")
-    text = config.normalize_system_prompt(value["text"], "preview system prompt")
+            type(value["format"]) is not int or value["format"] != 1:
+        raise ValueError("invalid {} record".format(key))
+    text = config.normalize_system_prompt(value["text"], field + " system prompt")
     if text != value["text"]:
-        raise ValueError("invalid preview guidance record")
+        raise ValueError("invalid {} record".format(key))
     return text
 
 
-def preview_prompt(connection=None) -> str:
-    """The editable preview policy: the optional exact ``preview_guidance``
-    meta record (``{format:1, text}``), Puppy's default while there is none.
-    A meta record rather than a config.json key, so adding it changed no
-    node's config shape; one of any other shape is refused at startup and in
-    a backup."""
-    sql = "SELECT value FROM meta WHERE key=?"
-    if connection is not None:
-        row = connection.execute(sql, (PREVIEW_KEY,)).fetchone()
-    else:
-        from puppy import db
-        row = db.query_one(sql, (PREVIEW_KEY,))
-    if row is None:
-        return config.DEFAULT_PREVIEW_SYSTEM_PROMPT
-    return _preview_record(json.loads(row[0]))
+def bridge_prompt(field: str) -> str:
+    """A bad hand edit after startup must not break a model turn."""
+    try:
+        return meta_prompt(field)
+    except ValueError:
+        return META_PROMPTS[field][1]
 
 
 def validate_persisted(connection) -> None:
-    preview_prompt(connection)
+    for field in META_PROMPTS:
+        meta_prompt(field, connection)
 
 
-def _set_preview_prompt(text: str) -> None:
+def _set_meta_prompts(changes: dict) -> None:
+    """Apply validated edits and resets together, preserving omitted fields."""
     from puppy import db
-    if text == config.DEFAULT_PREVIEW_SYSTEM_PROMPT:
-        db.meta_apply(delete_keys=(PREVIEW_KEY,))
-    else:
-        db.meta_apply({PREVIEW_KEY: {"format": PREVIEW_FORMAT, "text": text}})
+    upserts = {}
+    deletes = []
+    for field, text in changes.items():
+        key, default = META_PROMPTS[field]
+        if text == default:
+            deletes.append(key)
+        else:
+            upserts[key] = {"format": 1, "text": text}
+    db.meta_apply(upserts, delete_keys=deletes)
 
 
 def remote_workspace_prompt() -> str:
@@ -133,7 +146,7 @@ def turn_prompt(remote_workspace: bool = False) -> str:
 
 
 def payload() -> dict:
-    return {
+    result = {
         "custom": custom_prompt(),
         "remote_workspace": remote_workspace_prompt(),
         "remote_workspace_default": config.DEFAULT_REMOTE_WORKSPACE_SYSTEM_PROMPT,
@@ -147,10 +160,12 @@ def payload() -> dict:
         "spawn_default": config.DEFAULT_SPAWN_SYSTEM_PROMPT,
         "tasks": tasks_prompt(),
         "tasks_default": config.DEFAULT_TASKS_SYSTEM_PROMPT,
-        "previews": preview_prompt(),
-        "previews_default": config.DEFAULT_PREVIEW_SYSTEM_PROMPT,
         "max_chars": config.MAX_SYSTEM_PROMPT_CHARS,
     }
+    for field, (_, default) in META_PROMPTS.items():
+        result[field] = meta_prompt(field)
+        result[field + "_default"] = default
+    return result
 
 
 async def h_get(request: web.Request):
@@ -167,7 +182,7 @@ async def h_patch(request: web.Request):
     if not isinstance(body, dict):
         return web.json_response({"error": "system prompt request must be an object"}, status=400)
     unknown = set(body) - {"custom", "remote_workspace", "browser", "terminal",
-                           "vnc", "spawn", "tasks", "previews"}
+                           "vnc", "spawn", "tasks"} - META_PROMPTS.keys()
     if unknown:
         return web.json_response(
             {"error": "unknown system prompt field: {}".format(sorted(unknown)[0])},
@@ -175,36 +190,26 @@ async def h_patch(request: web.Request):
     if not body:
         return web.json_response({"error": "no system prompt fields supplied"}, status=400)
     try:
-        custom = body.get("custom", custom_prompt())
-        remote_workspace = body.get(
-            "remote_workspace", remote_workspace_prompt())
-        browser = body.get("browser", browser_prompt())
-        terminal = body.get("terminal", terminal_prompt())
-        vnc = body.get("vnc", vnc_prompt())
-        spawn = body.get("spawn", spawn_prompt())
-        tasks = body.get("tasks", tasks_prompt())
-        if not isinstance(tasks, str):
-            raise ValueError("task system prompt must be text")
-        previous = preview_prompt()
-        preview = config.normalize_system_prompt(
-            body.get("previews", previous), "preview system prompt")
-        # every field is checked before either store is written, and the
-        # preview record is put back when config.json refuses the rest
-        for value, path in ((custom, "custom system prompt"),
-                            (remote_workspace, "remote workspace system prompt"),
-                            (browser, "browser system prompt"),
-                            (terminal, "terminal system prompt"),
-                            (vnc, "VNC system prompt"), (spawn, "spawn system prompt"),
-                            (tasks, "task system prompt")):
-            config.normalize_system_prompt(value, path)
-        if preview != previous:
-            _set_preview_prompt(preview)
+        # Validate all fields before touching either store. Older consoles
+        # omit newer policies, so only change rows explicitly sent.
+        values = {key: config.normalize_system_prompt(text, key + " system prompt")
+                  for key, text in body.items()}
+        changes = {key: values.pop(key) for key in META_PROMPTS if key in values}
+        previous = {key: meta_prompt(key) for key in changes}
+        if changes != previous:
+            _set_meta_prompts(changes)
         try:
-            config.set_system_prompts(custom, remote_workspace, browser, terminal,
-                                      vnc, spawn, tasks)
+            config.set_system_prompts(
+                values.get("custom", custom_prompt()),
+                values.get("remote_workspace", remote_workspace_prompt()),
+                values.get("browser", browser_prompt()),
+                values.get("terminal", terminal_prompt()),
+                values.get("vnc", vnc_prompt()),
+                values.get("spawn", spawn_prompt()),
+                values.get("tasks", tasks_prompt()))
         except Exception:
-            if preview != previous:
-                _set_preview_prompt(previous)
+            if changes != previous:
+                _set_meta_prompts(previous)
             raise
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)

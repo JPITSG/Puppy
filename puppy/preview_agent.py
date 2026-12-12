@@ -121,13 +121,6 @@ def _package_search_path() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _guidance() -> str:
-    try:
-        return system_prompts.preview_prompt()
-    except ValueError:      # refused at startup; a hand edit since is not a turn's end
-        return config.DEFAULT_PREVIEW_SYSTEM_PROMPT
-
-
 def turn_mcp(session_id: int, turn_id: str):
     """Return the stdio MCP descriptor only while this node's bridge is up."""
     if _server is None:
@@ -136,7 +129,7 @@ def turn_mcp(session_id: int, turn_id: str):
         "name": SERVER_NAME,
         "command": sys.executable,
         "args": ["-m", "puppy.preview_agent"],
-        "engine_guidance": _guidance(),
+        "engine_guidance": system_prompts.bridge_prompt("previews"),
         # Claude Code's allow list: these only look, so its auto mode runs
         # them without first asking its safety check (drivers/claude.py)
         "read_only_tools": [tool["name"] for tool in TOOLS

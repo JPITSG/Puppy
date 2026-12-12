@@ -3538,40 +3538,15 @@ def check_system_prompt_settings(ui_source: str, css_source: str) -> None:
     assert 'const autoCard = el("div", "card")' not in ui_source
     assert 'api(0, "system-prompt")' in ui_source
     assert 'backend.capabilities.includes("system-prompt")' in ui_source
-    assert '"Remote workspace guidance"' in ui_source
-    assert '"Browser guidance"' in ui_source
-    assert '"Terminal guidance"' in ui_source
-    assert '"Remote screen guidance"' in ui_source
-    assert '"Spawned agent guidance"' in ui_source
-    assert '"Puppy browser guidance"' not in ui_source
     assert '"Reset to default"' in ui_source
     remote_copy = ("Sent only when this backend runs a model against a project "
                    "stored on another backend.")
-    assert remote_copy in ui_source
-    guidance_copy = ("Sent to every model turn on backends where the browser is enabled; "
-                     "it is not sent on backends where it is off.")
-    assert guidance_copy in ui_source.replace('" +\n      "', "")
-    terminal_copy = ("Sent only when this backend offers shared terminal tools; "
-                     "it is not sent when the terminal is unavailable.")
-    assert terminal_copy in ui_source.replace('" +\n      "', "")
-    vnc_copy = ("Sent to every model turn on this backend; it governs how the "
-                "agent works the screens Puppy is connected to over VNC or Remote Desktop.")
-    assert vnc_copy in ui_source.replace('" +\n      "', "")
-    spawn_copy = ("Sent with every model turn on this backend; it governs when "
-                  "the agent may delegate work to spawned agents on Puppy's backends.")
-    assert spawn_copy in ui_source.replace('" +\n      "', "")
-    assert "browserNote.textContent = `Sent only for turns on ${node.name}" not in ui_source
-    assert 'body.remote_workspace = record.remoteWorkspaceDraft' in ui_source
-    assert 'body.terminal = record.terminalDraft' in ui_source
-    assert 'body.vnc = record.vncDraft' in ui_source
-    assert 'body.spawn = record.spawnDraft' in ui_source
-    # Task guidance: drawn and sent only for a backend whose payload has it
-    assert '"Task guidance"' in ui_source
-    task_copy = ("Sent with every model turn in a session that has Tasks, and in each task; "
-                 "it governs how the agent works with the session's tasks and applies them to Main.")
-    assert task_copy in ui_source.replace('" +\n      "', "")
-    assert 'if (record.hasTasks) body.tasks = record.tasksDraft;' in ui_source
-    assert 'tasksText.className = "system-prompt-textarea config-textarea";' in ui_source
+    guidance_copy = ("How the agent uses the shared browser. Sent only when browser "
+                     "tools are enabled on this backend.")
+    terminal_copy = ("When the agent may use a shared terminal. Sent only when "
+                     "this backend offers terminal tools.")
+    vnc_copy = "How the agent works with screens connected over VNC or Remote Desktop."
+    spawn_copy = "When the agent may delegate work to another agent on a Puppy backend."
     runner_source = (BASE / "puppy" / "runner.py").read_text()
     assert 'system_prompt_text = "" if tool else system_prompts.turn_prompt(' \
         in runner_source
@@ -3583,19 +3558,9 @@ def check_system_prompt_settings(ui_source: str, css_source: str) -> None:
     assert ".config-textarea{display:block;height:76px;min-height:76px;" \
            "max-height:76px;resize:none}" in css_source
     assert "system-prompt-textarea::-webkit-resizer" not in css_source
-    assert 'custom.className = "system-prompt-textarea config-textarea";' in ui_source
-    assert 'remoteText.className = "system-prompt-textarea config-textarea";' in ui_source
-    assert 'browserText.className = "system-prompt-textarea config-textarea";' in ui_source
-    assert 'terminalText.className = "system-prompt-textarea config-textarea";' in ui_source
-    assert 'vncText.className = "system-prompt-textarea config-textarea";' in ui_source
-    assert 'spawnText.className = "system-prompt-textarea config-textarea";' in ui_source
     assert 'class="config-textarea" id="be-pairing" rows="3"' in ui_source
     assert 'class="config-textarea" id="backend-edit-pairing" rows="3"' in ui_source
     assert ui_source.count('class="config-textarea"') == 2
-    assert "custom.rows = 3;" in ui_source and "remoteText.rows = 3;" in ui_source and \
-        "browserText.rows = 3;" in ui_source and "terminalText.rows = 3;" in ui_source and \
-        "vncText.rows = 3;" in ui_source and "spawnText.rows = 3;" in ui_source
-
     start = ui_source.index("\n  systemPromptCard(") + 1
     brace = ui_source.index("{", start)
     depth = 0
@@ -3638,6 +3603,7 @@ const el=(tag,cls="",text="")=>new MockNode(tag,cls,text);
 const enhanceChoiceSelect=()=>{},refreshChoiceSelect=()=>{};
 const TOAST_LONG=7000;
 __BACKEND_NOTE__
+const nodeHasCapability=()=>false;
 const supported=new Set([0,1,2]);
 const backendSupportsSystemPrompt=bid=>supported.has(bid);
 let backendAllowed=true;
@@ -3676,21 +3642,20 @@ const card=view.systemPromptCard([
 ],payload("LOCAL","REMOTE DEFAULT","DEFAULT","TERMINAL DEFAULT","VNC DEFAULT",
   "SPAWN DEFAULT"),1);
 const nodeField=card.children[0],select=nodeField.children[1];
-const custom=card.children[1].children[1];
-const remoteSection=card.children[2],remoteWorkspace=remoteSection.children[1];
+const section=key=>card.children.find(child=>child.classList.contains("system-prompt-"+key));
+const custom=section("custom").children[1];
+const remoteSection=section("remote-workspace"),remoteWorkspace=remoteSection.children[1];
 const remoteReset=remoteSection.children[0].children[1];
-const browserSection=card.children[3],browser=browserSection.children[1];
+const browserSection=section("browser"),browser=browserSection.children[1];
 const browserReset=browserSection.children[0].children[1];
-const terminalSection=card.children[4],terminal=terminalSection.children[1];
+const terminalSection=section("terminal"),terminal=terminalSection.children[1];
 const terminalReset=terminalSection.children[0].children[1];
-const vncSection=card.children[5],vnc=vncSection.children[1];
+const vncSection=section("vnc"),vnc=vncSection.children[1];
 const vncReset=vncSection.children[0].children[1];
-const spawnSection=card.children[6],spawn=spawnSection.children[1];
+const spawnSection=section("spawn"),spawn=spawnSection.children[1];
 const spawnReset=spawnSection.children[0].children[1];
-// Task guidance: a section of its own, hidden for a payload without the field
-const tasksSection=card.children[7];
-// Preview guidance, hidden the same way, stands between it and the buttons
-const actions=card.children[9],save=actions.children[0],status=actions.children[1];
+const tasksSection=section("tasks");
+const actions=section("actions"),save=actions.children[0],status=actions.children[1];
 const before={custom:custom.value,remoteWorkspace:remoteWorkspace.value,
   browser:browser.value,terminal:terminal.value,vnc:vnc.value,spawn:spawn.value,
   status:status.textContent,

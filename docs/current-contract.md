@@ -43,6 +43,13 @@ still contain a value written before that release.
   recovery, and closed IDs still retain their reuse protection.
 - Tasks retain their durable relationships and isolated copies. The feature's
   detach-for-rollback command and rollback-only instructions are removed.
+- `system-prompt-mcp-v1` extends `GET /api/system-prompt` with `engines`,
+  `sessions`, `files` and their `_default` texts. PATCH accepts those three
+  policies and preserves omitted fields. The console hides them on older
+  nodes. The optional `engines_guidance`, `session_guidance` and
+  `files_guidance` meta records follow the same exact `{format: 1, text}`
+  contract as `preview_guidance`. Absence selects the default. See
+  [editable guidance](agent-bridges.md#editable-guidance).
 - `config.system_prompt` contains exactly `custom`, `remote_workspace`,
   `browser`, `terminal`, `vnc`, `spawn`, and `tasks`. A `config.json` written
   before the remote-screen policy must have `system_prompt.vnc` added by hand
@@ -303,8 +310,8 @@ still contain a value written before that release.
 - Since v1.0.662 the agent's session `search` results carry excerpts without
   the console's `\u0001`/`\u0002` highlight marks (`session_links.for_agent`;
   the console's own search keeps them for `<mark>`), and the Codex driver no
-  longer repeats in each turn's prompt the guidance of a bridge whose own
-  instructions carry it (`guidance_in_instructions`: session, files): Codex
+  longer repeats the bridges' built-in instructions in each turn's prompt.
+  The editable policies travel separately. Codex
   0.172.0 shows every MCP server's instructions to its model, whole, as the
   description of that server's tool namespace (probed through `exec` and
   `app-server` against a loopback stand-in API). No route, stored format or

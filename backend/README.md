@@ -641,9 +641,9 @@ stored in the node's database and defaults to off, including on upgrade.
 
 ## System prompts
 
-Each node stores its own custom prompt plus conditional remote-workspace,
-Browser, Terminal, remote-screen, spawned-agent and task guidance. The custom layer
-is added to every new model turn the node starts. The Browser layer is added
+Each node stores its own custom prompt, conditional remote-workspace guidance
+and a policy for each of the nine Puppy MCP bridges. The custom layer is
+added to every new model turn the node starts. The Browser layer is added
 only when Browser is enabled and the turn receives managed-browser tools. The
 Terminal layer is added only when the node offers shared-terminal tools, and its
 shipped policy tells models to use those tools only after an explicit user
@@ -658,6 +658,18 @@ task, receives, and keeps creating, messaging, stopping, applying and removing
 tasks user-requested. Active turns keep the prompt with which they started.
 `GET /api/system-prompt` carries `tasks` and `tasks_default` on nodes advertising
 `session-task-agent`, and `PATCH` accepts `tasks`; a request leaving it out keeps it.
+
+An attached console uses authenticated `GET` and `PATCH /api/system-prompt`
+on nodes advertising `system-prompt`. Each field accepts up to 32,768
+characters. The response includes a `_default` value for each policy.
+An empty string omits that policy on new turns without disabling the bridge.
+
+Nodes advertising `system-prompt-mcp-v1` also accept `engines` for readiness
+and quota monitoring, `sessions` for reading and coordinating conversations,
+and `files` for download links. Like `previews` for content shown in the
+console, these fields use optional database records. Saving a default
+removes its record. Omitted fields keep their values. See the
+[bridge policies](../docs/agent-bridges.md#editable-guidance).
 
 `config.system_prompt` holds exactly `custom`, `remote_workspace`, `browser`,
 `terminal`, `vnc`, `spawn`, and `tasks`. A `config.json` written before the
@@ -804,12 +816,6 @@ directive `@Spawn <an agent|N agents> [on <node>] using <engine> [<model>]
 tells the engine to take the task from the surrounding user request, before
 or after the directive. The sent-message token also accepts optional “to”
 or “and” wording.
-
-An attached console reads and edits these fields through authenticated
-`GET/PATCH /api/system-prompt`. Nodes advertise the additive `system-prompt`
-capability. The console requires every current prompt and default field. The API limits
-each field to 32,768 characters and returns Puppy's shipped conditional texts
-so the console can implement Reset to default without embedding second copies.
 
 ## Shared terminals
 

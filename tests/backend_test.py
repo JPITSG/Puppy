@@ -3522,6 +3522,7 @@ async def exercise_node(url: str, token: str, expected_version: str,
         assert "session-control-ws-v1" in ping["capabilities"]
         assert "node-state-stream-v1" in ping["capabilities"]
         assert "system-prompt" in ping["capabilities"]
+        assert "system-prompt-mcp-v1" in ping["capabilities"]
         assert "spawn-exec" in ping["capabilities"]
         assert "spawn-progress-limits" in ping["capabilities"]
         assert "spawn-client-job-ids" in ping["capabilities"]
@@ -3606,8 +3607,11 @@ async def exercise_node(url: str, token: str, expected_version: str,
             prompt_defaults["spawn"]
         assert prompt_defaults["spawn_default"] == prompt_defaults["spawn"]
         assert prompt_defaults["max_chars"] == 32768
+        policies = {"engines": "Check the balance.", "sessions": "", "files": "Offer downloads."}
+        for field in policies:
+            assert prompt_defaults[field] == prompt_defaults[field + "_default"] != ""
         async with http.patch(url + "/api/system-prompt", headers=good, ssl=pinned,
-                              json={"custom": "Use terse answers.",
+                              json={**policies, "custom": "Use terse answers.",
                                     "remote_workspace":
                                         "Treat the working tree as a synchronized mirror.",
                                     "browser": "Use the visible browser first.",
@@ -3616,6 +3620,8 @@ async def exercise_node(url: str, token: str, expected_version: str,
             saved_prompt = await response.json()
             assert response.status == 200, saved_prompt
         assert saved_prompt["system_prompt"]["custom"] == "Use terse answers."
+        for field, value in policies.items():
+            assert saved_prompt["system_prompt"][field] == value
         assert saved_prompt["system_prompt"]["remote_workspace"] == \
             "Treat the working tree as a synchronized mirror."
         assert saved_prompt["system_prompt"]["browser"] == "Use the visible browser first."
@@ -3631,8 +3637,8 @@ async def exercise_node(url: str, token: str, expected_version: str,
         async with http.get(url + "/api/system-prompt", ssl=pinned) as response:
             assert response.status == 401
         async with http.patch(url + "/api/system-prompt", headers=good, ssl=pinned,
-                              json={"custom": "",
-                                    "remote_workspace":
+                              json={**{key: prompt_defaults[key] for key in policies},
+                                    "custom": "", "remote_workspace":
                                         prompt_defaults["remote_workspace_default"],
                                     "browser": prompt_defaults["browser_default"],
                                     "terminal": prompt_defaults["terminal_default"],

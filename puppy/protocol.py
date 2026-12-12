@@ -62,6 +62,8 @@ TIMEOUT_SETTINGS_CAPABILITY = "timeout-settings"
 # text. Conditional guidance remains turn-scoped: remote-workspace text needs a
 # cross-node mirror, and browser text needs browser tools enabled for the turn.
 SYSTEM_PROMPT_CAPABILITY = "system-prompt"
+# The same route also carries the engines, sessions and files policies.
+SYSTEM_PROMPT_MCP_CAPABILITY = "system-prompt-mcp-v1"
 # GET on an upload id returns the stored image, so a preview outlives the
 # blob URL held by the page.
 UPLOAD_PREVIEW_CAPABILITY = "upload-preview"
@@ -427,6 +429,7 @@ BASE_CAPABILITIES = (
     TIMER_SETTINGS_CAPABILITY,
     TIMEOUT_SETTINGS_CAPABILITY,
     SYSTEM_PROMPT_CAPABILITY,
+    SYSTEM_PROMPT_MCP_CAPABILITY,
     WORKSPACE_PROVIDER_CAPABILITY,
     WORKSPACE_MIRROR_CAPABILITY,
     WORKSPACE_MIRROR_RESET_CAPABILITY,

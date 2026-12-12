@@ -1154,15 +1154,16 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   at a time. They use Puppy's latest observations and show their age and
   source. Checking starts no CLI, model request or account refresh.
   You can give the agent a time limit and a minimum percentage to keep.
-  Its instructions say to check before and during the work, allow a margin,
+  Its default guidance says to check before and during work, allow a margin,
   and stop at the first limit or pause if the balance cannot be verified.
   This relies on agent polling. Usage can change between checks. A weekly
   observation older than five minutes or without a reset time cannot confirm
   the balance for a limit. See [engine checks](docs/shared-usage.md#engine-checks-by-agents).
 
 All of this reaches the model through turn-bound MCP bridges Puppy starts for
-each prompt turn, on every engine. Editable policies live in Settings → System
-prompt. The engine, session and shared-file tools have built-in guidance.
+each prompt turn, on every engine. Each tool group has editable guidance in
+**Settings → System prompt**. The tools keep their built-in instructions
+about how calls work and which data they can access.
 On Claude Code the bridges' tools that only look - screenshots, page and
 screen snapshots, lists, reads and waits - are allowed up front, so in auto
 mode they run at once instead of each waiting for Claude Code's safety check;
@@ -1581,11 +1582,14 @@ backend name stays readable; long button labels wrap within the button.
   owning turn. Each field has an Apply control, and Reset to defaults restores
   the selected backend's defaults. A backend from before the background task
   limit keeps its other timeouts editable with that row disabled.
-- **System prompt** – a custom text added to every turn on that backend, and the
-  conditional guidance for remote workspaces, browsers, terminals, remote
-  screens, spawned agents, tasks and previews, each with a reset to Puppy's
-  default that is offered only while that field's text differs from the
-  default.
+- **System prompt** – choose a backend to edit your general prompt, remote
+  workspace guidance and the policies for all nine Puppy tool groups. In
+  order, these are Engines, Session, Task, Spawned agent, Browser, Terminal,
+  Remote screen, Preview and Shared file. Older backends show the policies
+  they support. Each policy has a **Reset to default** button enabled only
+  while the text differs from that backend's default. Leave a policy blank
+  to omit its guidance without disabling the tools. **Save prompt** applies
+  changes to new turns that receive the corresponding tools.
 - **Agent notes** – one size in KB (1024 bytes) for the sessions of every
   backend: a session whose `AGENTS.md` or `CLAUDE.md` is larger shows its notes
   mark in red. **0, the default, turns it off**. Sessions on a backend from

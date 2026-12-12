@@ -2272,7 +2272,7 @@ def register_execution_api(app: web.Application, include_terminal: bool = True) 
         runner.validate_persisted_queues(db.connect())
         # an unreadable background task limit refuses to start, unrepaired
         timeouts.validate_persisted(db.connect())
-        # and so does an unreadable preview policy (previews check their own)
+        # and so does an unreadable MCP policy
         system_prompts.validate_persisted(db.connect())
     app.on_startup.append(validate_records)
     operations.register(app)

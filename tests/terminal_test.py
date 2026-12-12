@@ -324,7 +324,7 @@ def check_static_contract() -> None:
     assert 'class="br-meta term-meta edge-scroll-viewport hidden"' in ui
     assert 'aria-label="Terminal identity"' in ui
     assert 'aria-label="Copy Terminal ID"' in ui
-    assert '"Terminal guidance"' in ui
+    assert 'field("terminal", "Terminal"' in ui
     assert 'case "terminal_activity":' in ui
     assert 'handleTerminalActivity(0, d.session_id, d.turn_id, d.terminal_id)' in ui
     assert 'backend.capabilities.includes("terminal-instances")' in ui

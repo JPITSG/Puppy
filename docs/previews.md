@@ -212,13 +212,10 @@ turn, never a tool turn, with `show_preview(path, name?, root?)` (a folder - its
 root+entry is the same preview, ID, link and token, and a reshow reloads the
 user's tab), `previews` (readOnly) and `close_preview`.
 
-Built-in `TOOL_INSTRUCTIONS`; the editable policy is
-`system_prompts.preview_prompt()` - the optional exact `preview_guidance` meta
-record (`{format:1, text}`, absent = `config.DEFAULT_PREVIEW_SYSTEM_PROMPT`, the
-default saved by deleting it, validated at startup on both runtimes and in a
-backup) rather than a config.json key, so adding it changed no node's config
-shape - in Settings → System prompt → Preview guidance (drawn only for a payload
-carrying `previews`, like Task guidance) and codex's `<puppy_preview_policy>`.
+Settings → System prompt → **Preview guidance** appears when the backend
+sends the `previews` field. The bridge takes its editable policy from
+`system_prompts.bridge_prompt("previews")`. Codex receives the text in
+`<puppy_preview_policy>`. The built-in `TOOL_INSTRUCTIONS` stay separate.
 
 ### The record
 

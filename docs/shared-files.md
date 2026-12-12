@@ -22,12 +22,11 @@ Put that link in your answer where the user should click; any link text works.
 ```
 
 The link's text is the agent's to choose; its target is the share's id. The
-tool's own guidance (built in, like the session bridge's, with no setting)
-tells the agent to share what the user asks for or what it made for them, to
-use only links the tool returned in this conversation, never to share
-credentials, and that the copy is taken when it shares: a changed file is
-shared again. Sharing the same unchanged file under the same name again
-answers the earlier share instead of a second copy.
+default **Shared file guidance** in Settings → System prompt tells the agent
+to share what the user asks for or what it made for them and to share a
+changed file again. The tool's built-in instructions require links returned
+in this conversation and forbid sharing credentials. Sharing the same
+unchanged file under the same name again returns the earlier share.
 
 Finding that out reads every byte once at most. A share is hashed (SHA-256)
 while it is copied, and the node remembers, in memory only, each share's
@@ -198,8 +197,9 @@ Files an agent shares as links that download are `puppy/shared_files.py` plus
 the turn-bound `puppy/files_agent.py` bridge (`puppy_files`, one tool
 `share_file(path, name?)`, like the browser, terminal and session bridges:
 mode-0600 same-uid socket in a 0700 `data/files/`, `tool_turn_active`, refused
-while `puppy_snapshot_busy`; built-in `TOOL_INSTRUCTIONS`/`ENGINE_GUIDANCE`, no
-setting - codex's `<puppy_files_policy>` block), passed as every driver's
+while `puppy_snapshot_busy`, with built-in `TOOL_INSTRUCTIONS` and an
+[editable policy](agent-bridges.md#editable-guidance) in Codex's
+`<puppy_files_policy>` block), passed as every driver's
 `files_mcp` on every prompt turn, never a tool turn.
 
 `share` copies one regular file (`resolve_source`: the raw execution cwd or

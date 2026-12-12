@@ -8,7 +8,10 @@ Cross-session work is owned by `session_links.py` (references and the
 controller-opened authenticated relay), `session_actions.py` (durable idempotent
 inbox/outbox requests through the ordinary queue), and `session_coordination.py`
 (finite dependency plans). `session_agent.py` exposes the same turn-bound MCP
-bridge to every driver. Node UUID/session-id references survive renames.
+bridge to every driver. Settings → System prompt → **Session guidance**
+covers how agents use references, cite findings and coordinate work.
+Changing this policy leaves the selection and access checks in place.
+Node UUID/session-id references survive renames.
 `session_aliases.py` owns optional exact-shape `session_alias.<CODE>` meta
 reservations (`{format:1, ref}`), including the `all` selection.
 
@@ -45,11 +48,12 @@ outcome - `unfinished` while it runs, a steered prompt with none), texts cut at
 `TURNS_PAGE`/`TURNS_MAX` turns and `TURNS_BUDGET` characters a page,
 `next_after_seq` until null; `_turn_text` reads a failed result's `error`.
 
-`TOOL_INSTRUCTIONS` tell the agent to go through a long history that way, check
-findings against later turns and the work, cite the source links and keep
-running notes against compaction. See the own-history section of
-`tests/session_links_test.py`, `tests/composer_ui_test.js` and the console
-browser suite's `--session-mention-only` lane.
+`TOOL_INSTRUCTIONS` explain how to page a long history and keep running
+notes against compaction. The default Session guidance asks agents to check
+findings against later turns and the work and cite the source links.
+See the own-history section of `tests/session_links_test.py`,
+`tests/composer_ui_test.js` and the console browser suite's
+`--session-mention-only` lane.
 
 ### What the tools answer
 

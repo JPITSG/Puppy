@@ -943,10 +943,9 @@ class ClaudeDriver(Driver):
             if allowed:
                 argv += ["--allowedTools", ",".join(allowed)]
         guidance = [] if tool_kind else [str(system_prompt or "").strip()]
-        # Claude Code shows each server's own instructions in its system
-        # prompt already; guidance those instructions carry is not repeated
-        guidance.extend(str(item.get("engine_guidance") or "").strip()
-                        for item in mcps if not item.get("guidance_in_instructions"))
+        # Claude Code already shows the server instructions. Append only
+        # the editable policy for each bridge present on this turn.
+        guidance.extend(str(item.get("engine_guidance") or "").strip() for item in mcps)
         guidance = "\n\n".join(part for part in guidance if part)
         if guidance:
             # Additive: preserve any system prompt the user or CLI already

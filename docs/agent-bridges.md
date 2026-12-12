@@ -8,23 +8,50 @@ files](shared-files.md), [previews](previews.md), [tasks](session-tasks.md),
 [spawned agents](spawned-agents.md) and [work across
 sessions](cross-session.md).
 
+## Editable guidance
+
+Settings → System prompt edits one policy per bridge on the backend running
+the model. The general prompt and remote workspace guidance come first.
+The remaining fields follow the order below. Each policy accompanies its
+bridge on new prompt turns. Blank text omits the policy. It leaves the
+bridge, tool descriptions and access checks in place.
+
+| Guidance | MCP server | API field | Storage |
+| --- | --- | --- | --- |
+| Engines | `puppy_engines` | `engines` | `engines_guidance` in meta |
+| Session | `puppy_session` | `sessions` | `session_guidance` in meta |
+| Task | `puppy_tasks` | `tasks` | `system_prompt.tasks` in config |
+| Spawned agent | `puppy_spawn` | `spawn` | `system_prompt.spawn` in config |
+| Browser | `puppy_browser` | `browser` | `system_prompt.browser` in config |
+| Terminal | `puppy_terminal` | `terminal` | `system_prompt.terminal` in config |
+| Remote screen | `puppy_vnc` | `vnc` | `system_prompt.vnc` in config |
+| Preview | `puppy_preview` | `previews` | `preview_guidance` in meta |
+| Shared file | `puppy_files` | `files` | `files_guidance` in meta |
+
+The node serves each text and its `_default` in `GET /api/system-prompt`.
+The console sends only supported fields in a PATCH. The optional meta
+records have exactly `{"format": 1, "text": "..."}`. An absent record
+selects the shipped default. Resetting and saving deletes the record.
+Both runtimes and backup validation check these records. A save validates
+all fields before writing, applies meta changes together and rolls them
+back if the config write fails.
+
 ## Shared rules
 
-Every bridge's MCP `instructions` are its built-in rules alone
-(`TOOL_INSTRUCTIONS`, a task role's text) and stay at or under
-`drivers.claude.MCP_INSTRUCTIONS_LIMIT` (4000): Claude Code shows them in its
-system prompt and cuts each server's at 4096 characters, so an editable policy
-prepended to them would push Puppy's own rules off the end. The policy rides
-each engine's system prompt alone as the descriptor's `engine_guidance`
-(claude's `--append-system-prompt`, codex's tagged blocks, opencode's agent
-prompt); a descriptor whose guidance its own instructions already carry says
-`guidance_in_instructions` (session, files, engines) and neither the claude driver nor
-the codex driver repeats it: Codex shows the model every MCP server's
-instructions, whole, as the description of the server's tool namespace
-(`mcp__<server>`, probed on 0.172.0 through `exec` and `app-server` against a
-loopback stand-in API, 9000 characters uncut), so its tagged blocks carry the
-editable policies alone - they ride every turn's message into the thread.
-OpenCode is unprobed and still gets every block.
+Each bridge's MCP `instructions` contain its built-in rules only
+(`TOOL_INSTRUCTIONS`, or a task role's text). Keep these within
+`drivers.claude.MCP_INSTRUCTIONS_LIMIT` (4000). Claude Code cuts each
+server's instructions at 4096 characters.
+
+The descriptor carries the editable text separately as `engine_guidance`.
+Claude Code receives it through `--append-system-prompt`, Codex through
+tagged blocks and OpenCode through its agent prompt. Claude Code and Codex
+already show the model the MCP instructions. Codex exposes them as the
+description of the server's tool namespace (`mcp__<server>`, probed on
+0.172.0 through `exec` and `app-server` against a loopback stand-in API,
+9000 characters uncut). OpenCode's handling of these instructions is
+unverified, so its agent prompt also retains the session and engine tool
+contracts from `tool_instructions`.
 
 ### Tools that only look
 

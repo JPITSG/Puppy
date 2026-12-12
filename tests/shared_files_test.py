@@ -746,23 +746,21 @@ def descriptors():
         claude = ClaudeDriver().build_cmd(session, True, "p", "t", files_mcp=descriptor)
         servers = json.loads(claude[claude.index("--mcp-config") + 1])["mcpServers"]
         assert servers["puppy_files"]["args"] == ["-m", "puppy.files_agent"]
-        # the server's own instructions say it all, and Claude Code shows them in
-        # its system prompt: the guidance is not added a second time there
-        assert "--append-system-prompt" not in claude
+        policy = config.DEFAULT_FILES_SYSTEM_PROMPT
+        assert claude[claude.index("--append-system-prompt") + 1] == policy
         assert "--allowedTools" not in claude, "sharing a file is never allowed up front"
         codex = CodexDriver()
         argv = codex.build_cmd(session, True, "p", "t", files_mcp=descriptor)
         assert any(arg.startswith("mcp_servers.puppy_files.command=") for arg in argv)
         prompt = codex.turn_context(session, True, "p", "t", files_mcp=descriptor)["prompt"]
-        # Codex shows the server's instructions as its tool namespace's
-        # description, so the prompt does not carry them a second time
-        assert "puppy_files_policy" not in prompt and files_agent.ENGINE_GUIDANCE not in prompt
+        assert "<puppy_files_policy>\n" + policy + "\n</puppy_files_policy>" in prompt
+        assert files_agent.TOOL_INSTRUCTIONS not in prompt
         assert codex.build_cmd(session, True, "p", "t", files_mcp=descriptor, tool={"tool": "compact"}) \
             == [codex.binary, "app-server", "--stdio"], "a maintenance turn gets no bridges"
         opencode = OpenCodeDriver()
         context = opencode.turn_context(session, True, "p", "t", files_mcp=descriptor)
         assert [server["name"] for server in context["mcp_servers"]] == ["puppy_files"]
-        assert files_agent.ENGINE_GUIDANCE in json.dumps(
+        assert policy in json.dumps(
             opencode.build_env(session, True, "p", "t", files_mcp=descriptor))
     finally:
         files_agent._server = None
