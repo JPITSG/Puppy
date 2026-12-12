@@ -1,0 +1,153 @@
+# Managed browsers
+
+Headless Chromium instances owned by a node, and the tools an agent drives them
+with. Measurements are in [embedded browser
+performance](browser-performance.md).
+
+## The browsers
+
+The managed headless browsers are node-owned: `puppy/browser.py` drives
+host-supplied Chromium/Chrome instances (PATH candidates or `PUPPY_BROWSER_BIN`,
+major >= 112) exclusively over `--remote-debugging-pipe` on fds 3/4 - never a
+DevTools TCP port, never a display server, no new dependencies. Each logical
+browser has a random four-character A-Z0-9 ID, isolated profile/process, and
+private catalog entry; closed-ID history is retained for 30 days to prevent
+immediate reuse - the ID only, never its storage: a closed browser's profile is
+discarded as soon as its process is down, and `_discard_closed_storage` sweeps
+at startup whatever a crash left behind, so "closed" always means "owns no
+storage".
+
+Keep the per-instance fixed argv, `--no-sandbox` exactly when euid is 0, the
+own-process-group spawn with INT-then-KILL, pidfile+cmdline stale reclaim scoped
+to that instance's profile, and the no-viewer idle stop.
+
+### Viewers
+
+Viewer sockets carry an active/inactive hint: only workspace-visible panes
+receive frames, the screencast pauses when none are active, and resume sends a
+fresh screenshot without stopping the Browser process. Per-instance `frame_flow`
+status is ephemeral instrumentation for received/captured/actually-forwarded
+frames and surface/decode/inactive/backpressure drops; preserve it before
+changing ACK pacing, quality, or frame rate.
+
+### Mouse input
+
+A mouse press is the page's until it is released (`BrowserView.wireMouse`): to
+Chromium a `mouseMoved` without a `button` is hovering whatever came before it,
+so every move names the held button and carries the `buttons` mask (DOM and
+DevTools count alike; `_dispatch_mouse` forwards a whole 0-31 mask, an older
+node's `button` alone still drags). The STAGE captures the pointer, never the
+screen: every frame `replaceWith`s the `<img>` and a capture dies with its
+element.
+
+While pressed the cursor logic stands down and the stage wears the screen's
+cursor; a release the stage never saw is made good on the next move, and a press
+begun outside stays a hover. A native drag of a link or image starts and ends in
+headless Chromium without wedging input (probed). See
+`tests/browser_input_ui_test.js` and the console suite's `--browser-drag-only`
+lane, whose real drags are the only thing that sees the frame swap.
+
+### Appearance and settings
+
+A fresh instance paints an identifying "ready" card into its launch tab with
+`Page.setDocumentContent`, so the URL stays `about:blank` and no history entry
+or network request is created; it is cosmetic and never fails a launch.
+`browser.color_scheme` is per-node config: viewers push the WebUI theme over the
+browser socket they already hold, and every attached page emulates that
+`prefers-color-scheme` (never Chromium's force-dark filter), so pages and the
+ready card match the user's theme even when the agent opened the browser with
+nobody watching.
+
+An unrecognised value must read as dark, never as an error. `browser.enabled` is
+per-node config whose enable POST is gated on the availability probe. Software
+WebGL is a separate, default-off opt-in: the optional meta row
+`browser.software_webgl` holds exactly JSON true. Settings uses POST
+`/api/browser/software-webgl` and the existing status stream on capable nodes.
+Only newly launched Chromium processes receive `--enable-unsafe-swiftshader`
+while it is on. The real console suite's `--browser-webgl-only` lane checks
+WebGL 1 and 2 pixel readback.
+
+### Routes and navigation
+
+Instance create/delete and ID-scoped screencast+input routes are registered in
+`register_execution_api` behind additive `browser`/`browser-instances`
+capabilities. Viewers always use an identified instance. A controller reaches
+remote browsers through the ordinary proxy and Chromium never binds a socket.
+Viewer navigation (address bar, back/forward, reload) must never await a commit
+inside the websocket read loop: it runs as a bounded background task while
+main-frame lifecycle events drive the additive `loading` status flag, and a
+transient failure answers as a non-terminal error (a toast), never a dead view.
+
+### Shared sign-ins
+
+`browser.shared_storage` is per-node config (additive `browser-shared-storage`
+capability, POST `/api/browser/shared-storage`): when on,
+`puppy/browser_store.py` three-way merges every browser's cookies against one
+private trunk at `data/browser/shared/` (per-browser baselines; local edits win
+conflicts; deletions propagate; partitioned cookies are never exported) and
+best-effort captures page localStorage, re-seeding it only into documents that
+lack the key.
+
+Sync stays event-debounced and bounded, never in a viewer or agent hot path, and
+turning the toggle off keeps the store file for a later re-enable.
+`data/browser/` (profiles, HOME, downloads, logs, ID history, the shared sign-in
+store) is deliberately outside snapshot coverage, like the engines' native
+credential/session stores.
+
+## Agent access
+
+Agent browser access lives in `puppy/browser_agent.py`: each enabled engine turn
+receives the same stdio MCP server and its hidden server instructions, backed by
+a mode-0600, same-uid Unix socket into the running node. Keep that bridge
+turn-bound, high-level (never raw CDP), optional when Browser is off, and
+non-persistent. The node keeps a session's default browser binding across turns
+and restarts; explicit IDs select existing browsers, explicit `new_browser`
+calls allocate another clean instance, and a closed default is replaced on the
+next unqualified call.
+
+MCP initialization must not affect the UI; each browser first used in a turn
+broadcasts one ephemeral identified `browser_activity` event so the controller
+inserts its tab beside the chat without taking focus. Accessibility snapshots
+traverse root/child AX calls incrementally under one time/node budget, with a
+bounded full-tree fallback for older Chromium; one oversized NUL-framed CDP
+message fails only its own pending call and never tears down the pipe.
+
+Directly verifiable actions avoid the generic navigation grace, scroll reads its
+actual position, and page text is inspected only for explicit text conditions.
+
+### What the tools promise
+
+An element's ref is its own for as long as its DOCUMENT stands -
+`agent_refs`/`agent_ref_ids` keyed by the main frame's `loaderId` from
+`Page.frameNavigated` (`agent_document`, `_agent_current_refs`,
+`_agent_ref_for`, a ref assigned only once it is shown, `MAX_AGENT_REFS`) - so a
+later, a queried or a scoped snapshot, a new title, a URL change within the
+document and a history step within it keep every ref, while a new document, a
+reload, an attach or a page switch starts at b1 again; never clear refs on a URL
+or title change.
+
+An action's own `wait_for` that runs out is its outcome (`WaitTimeout`,
+`_agent_awaited`: "Not observed: … (the input itself was sent)"), never the
+action's failure, and a navigation's load that runs late says it may still be
+loading; the standalone `wait_for` tool still answers a timeout as an error.
+Text waits fold case and runs of spacing in the page's own script;
+`_agent_wait_spec` refuses a key it does not know (`_WAIT_KEYS`) by name.
+
+`press` types a printable key's character (`_agent_key_text`: shifted a capital,
+with Alt, Control or Meta a shortcut that types nothing, `Space` by name) with
+its physical `code` (`_agent_key_code`). Every action takes `include_screenshot`
+beside `include_snapshot` (`_agent_extras`). The page's state before an action
+is a reference only (`_agent_before`: `BEFORE_STATE_TIMEOUT` 1.5 s, else the
+identity the node holds; identity reads `IDENTITY_TIMEOUT` 2 s; a wait's reads
+never outlast its deadline), so a busy page costs no ten seconds.
+
+A `Page.navigate` without a `loaderId` is within the current document and
+answers at once. Downloads are reported as events (`Browser.setDownloadBehavior`
+with `eventsEnabled`, retried without it, `_agent_download_began`/`_moved`,
+`MAX_AGENT_DOWNLOADS`): `net::ERR_ABORTED` with a download begun within
+`DOWNLOAD_NOTICE_MS` is the navigation's result ("started a download instead of
+opening a page"), and any action names a download it started.
+
+The tool list is kept small (17 KB): the actions' `wait_for` names its keys and
+points at the `wait_for` tool instead of repeating their schema, `browser_id` is
+one short line, and annotations leave MCP's defaults unsaid.

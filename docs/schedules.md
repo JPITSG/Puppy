@@ -168,3 +168,78 @@ reached through the node requests, and the routes. `node
 tests/schedules_ui_test.js` runs the sheet, the history and the editor against
 the fake DOM; the console browser suite's `--schedules-only` lane measures them
 in real layout.
+
+## Implementation notes
+
+Scheduled prompts are `puppy/schedules.py`, two halves in one module like
+`notify.py`. The node half (both runtimes, `register_node` in
+`register_execution_api`, additive `session-schedule-runs`):
+`web.create_session` - the refactored body of `h_session_create`, also the
+controller's in-process path for its own runs - takes an optional `schedule`
+`{id, name, run}` (`validate_run_marker`) and writes the exact
+`session_schedule.<sid>` record (`{format:1, schedule, name, run}`) before any
+list hears of the session; every session payload carries it as `schedule` (`{id,
+name, run, waiting}`, `decorate`/`run_payload`), the runner re-sends the list on
+approval changes for such sessions as it does for tasks, `db.delete_session`
+deletes it, `validate_runs_persisted` refuses one without its session.
+
+### The controller
+
+The controller half (full runtime only, `schedules.register` after
+`register_execution_api` so every startup check runs first): the exact
+`schedule.<id>` record (settings - `SETTING_KEYS`, `normalize_settings` the one
+reader, refusing rather than filling - plus `next_at`, `pending_at`,
+`scheduled_runs`) and `schedule_runs.<id>` (`{format:1, next_run, runs}`, at
+most `HISTORY_LIMIT` 50, one run active), validated by `start_worker` and
+`snapshots._validate_database`, never repaired; meta records, so no
+`config.json` key on any node.
+
+### Timing and runs
+
+Timing is wall clock in this instance's time zone, persisted as written
+(`once`/`interval` date+time, `daily`/ `weekly`/`monthly` times and days, `-1`
+the last day, five-field `cron` with Vixie's day rule and its `@` shortcuts) and
+turned into instants only by `next_occurrence`. The `Scheduler` (one worker,
+`tick(now)` synchronous and injectable for tests, every record change a
+load-modify-save with no await inside) decides due occurrences (`_advance`
+counts what came due while Puppy was down into one missed row), holds one
+pending occurrence (`pending_at`) behind a working run, an offline/old/missing
+backend or a snapshot, `late: run` starting it when it can, `late: skip`
+recording it skipped (beside a working run) or missed (past `LATE_GRACE`);
+starts a run as a new session through `_create`/`_send` - in process for bid 0,
+else `spawn_exec.node_request` (patchable, like titles) - with
+`compose_prompt`'s visible note (and the `NOTIFY:` instruction for notify
+`agent`); follows it through `observe` (every backend sessions list via
+`backends.add_sessions_observer`, a direct read past `READ_AGAIN_S`) or the
+local hub, settles it from its completion through the prompt index (`_answer`,
+`parse_flag`), enforces `limit_minutes`, and lets conversations past `keep` go
+(`_drop`, marker-checked).
+
+### Notices
+
+Notices (`_deliver`): `notices.record` server-side plus a `toast` frame with
+`recorded: true` (the console's `toast(..., {report: false})` never reports it
+again), and the completion alert command through `notify._fire` with the new
+`{message}` placeholder; `notify` skips its own completion alert for a run
+`schedules.claims`. A missed run is told once per streak, a skip never.
+
+### Routes and console
+
+Routes: `/api/schedules` (list, create, preview), `/{id}` (GET full with runs,
+PUT, PATCH enabled, DELETE `?conversations=1`), `/{id}/run`, `/{id}/stop`,
+`/{id}/runs/{n}`; the `schedules` topic rides `/api/state`. Backups carry the
+records; `reset_after_restore` counts every next run from the restore; deleting
+a backend turns its schedules off (`forget_backend`). The console: the footer's
+`#btn-schedules` (drawn `scheduleIcon`, between the bell and the usage chart;
+`busy`/`attention` while a run works or waits),
+`applySchedules`/`scheduleStateListeners`, `scheduledRunHidden` in
+`mergeSidebarRows` (hidden exactly while the schedule's `kept_runs` names the
+run), `modalSchedules` (keyed cards, the `be-auto` switch, the verbs with Delete
+last), `modalScheduleHistory` (facts, runs with the answer through `md()` folded
+to six lines, Open conversation only for a session this console knows as that
+run), `modalScheduleEditor` (the shared Composer with uploads blocked, the New
+session dialog's pickers, the kind's fields, the controller's `preview`),
+`modalDeleteSchedule`, and the chat head's `chip schedule`.
+
+See `tests/schedules_test.py`, `tests/schedules_ui_test.js` and the console
+browser suite's `--schedules-only` lane.

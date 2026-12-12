@@ -279,3 +279,133 @@ unknown key, a button that is not left/middle/right, a coordinate that is not
 a number, a view-only connection asked for input, or an unbound session asking
 for a screen it never named are all answered with what was wrong and what can
 be named instead.
+
+## Implementation notes
+
+The VNC client is Puppy itself: `puppy/vnc.py` dials a remote RFB server over a
+plain TCP socket and decodes its framebuffer on the node. No viewer, proxy,
+gateway, image library or DES package may be introduced - it is asyncio, zlib
+and the small in-module DES the RFB challenge needs. Instances are in-memory and
+node-owned with a random four-character A-Z0-9 ID; the list/create/delete routes
+and the ID-scoped viewer WebSocket are registered in `register_execution_api`
+behind the additive `vnc`/`vnc-instances` capabilities, and the catalog rides
+the state stream as `vnc_instances`.
+
+### The wire in code
+
+Contracts are pinned by the RFB specification and exercised against the stub
+server in `tests/vnc_test.py`: RFB 3.3/3.7/3.8, security types None and VNC
+Authentication, and the ZRLE, Hextile, Zlib, RRE, CopyRect and Raw encodings
+plus DesktopSize and LastRect. Never offer Tight (its JPEG sub-encoding would
+need an image decoder) or a cursor pseudo-encoding (the server must keep
+compositing the pointer, so the framebuffer stays complete).
+
+The client imposes the pixel format that makes a decoded pixel already RGBA - 32
+bpp, depth 24, little-endian, true colour, shifts 0/8/16 - and every decoder
+must stay free of per-pixel Python: whole runs, rows and tiles through C-level
+bytes operations, packed palettes through the doubling-built 256-entry table,
+and one buffered reader that pulls in chunks and serves synchronous slices with
+exact sizes (a larger `need` would block on bytes the server will not send until
+the next request).
+
+### Viewers
+
+Viewers receive damage rectangles, not frames: a 10-byte little-endian header
+plus raw RGBA for `pixels`, plus a source x/y and no payload for `copy`, so the
+console paints with `putImageData` and `drawImage` and never runs a codec or a
+decompressor. Deltas cannot be collapsed like a screencast, so an overloaded
+viewer's backlog is dropped and settled with one full frame once its socket
+drains. With no active viewer and no agent call in the last `AGENT_ATTENTION`
+(120 s, RDP's Suppress Output rule too) the update-request loop stops entirely.
+
+`vnc.idle_timeout` drops an unwatched connection but keeps its identity so
+reattaching redials; closing the tab closes it. A password lives only in the
+dialling process - never persisted, never returned by a route, never in a
+backup. A VNC connection is a view onto another machine, so it must never block
+a turn, a backup or a node upgrade.
+
+### The pane
+
+The console's `VncView` is a host for the managed browser's own surfaces
+(`br-bar`, `br-meta`, `br-ident`, `br-stats`, `br-stage`, `br-screen`,
+`br-type`, `term-dead`): add what a remote screen genuinely has that a browser
+does not, never a second styling of the same thing. A connection problem belongs
+in that pane, with its reason and a Reconnect button, never in a toast a redial
+would repeat; automatic redials back off and stop after `VNC_REDIALS`, and
+returning to the tab or pressing Reconnect restores that budget.
+
+### Agent access
+
+Agent access to those screens is `puppy/vnc_agent.py`: the same turn-bound stdio
+MCP shape as the browser and terminal bridges (mode-0600 same-uid socket,
+`tool_turn_active`, one ephemeral `vnc_activity` per screen so its tab appears
+beside the chat), offering `screens`, `connect`, `screenshot`, `move`, `click`,
+`drag`, `scroll`, `type`, `press`, `batch`, `wait` and `disconnect`. It adds no
+protocol: every tool is one high-level action on a connection the node already
+owns.
+
+A turn has no viewer: its calls keep the picture coming for `AGENT_ATTENTION`,
+`caught_up` says whether the framebuffer is the screen as it is (`_current()`),
+and `sync` turns the loop by hand. Every applied update is `_note_update`'s
+`damage_log` entry (its rectangles), so `watch(region, until, quiet, timeout,
+since, ignore)` waits on one region - `stable`, or `change` (a change after
+`since` that is not just the pointer the server draws near where it was or went,
+then quiet) - and never calls a window stable that it could not wait out.
+
+Every action and `wait` take a `screenshot` object (`{}` the defaults, `true`
+still read as that): the region of the chat's last picture
+(`instance.agent_views`), a wait for the action's own change (updates that had
+stopped are caught up with first), then `settle_ms`, and the text says what
+changed where or that nothing did; a picture identical to the last one this turn
+received of that region is a short note unless `force`. Options are checked
+before the action is sent, an argument a tool does not take is refused by name
+(`_arguments` accepts the aliases listed in `_ALIASES`), and
+`press` reads `Control+Alt+Delete`, punctuation names and the keypad
+(`agent_shortcut`, `_AGENT_KEYSYMS`, RDP's keypad scan codes).
+
+### Batches and picture coordinates
+
+`batch` is a short run of input with no picture between its steps: `actions`, at
+most `BATCH_ACTIONS` (10) objects naming their `action` (an input tool or
+`pause`) beside that tool's own arguments and aliases, drags and pauses together
+at most `BATCH_TIME_MS` (20 s), every step checked (`_batch_steps`,
+`_check_input`) before the first is sent and the steps numbered in the text;
+never let it grow pictures or waits between steps.
+
+The pointer tools and `batch` take `coordinates: image`: a position measured in
+the chat's last picture, which `_on_screen` turns into the middle of the screen
+pixels it stands for from the capture's region, `step`, image and screen sizes
+kept in `agent_views`, refusing a point outside the picture or a screen that
+changed size.
+
+### Screenshots
+
+A screenshot is a PNG built from the framebuffer with `zlib` alone -
+`agent_rows` strides whole pixels through one `memoryview` cast and drops the
+pad byte in one C-level pass ON THE LOOP (the reader paints that buffer; a
+worker reading it could mix two frames), and only the deflate of the copy runs
+in `jobs` - never an image library and never per-pixel Python. Coordinates are
+remote screen pixels unless `coordinates: image` says otherwise, and every
+capture states the screen size, the image size and the whole-number reduction
+factor, which `_picture_step` takes from what the engine's model reads at its
+own size: `Driver.picture_limits` (longest side, pixels, shortest side or 0) in
+every bridge's env as `PUPPY_IMAGE_LIMITS`, sent with each request as `pictures`
+and bounds-checked by `_picture_limits` (anything else is the default
+`AGENT_MAX_DIMENSION` 2000 / `AGENT_IMAGE_PIXELS` 3.75 MP: past twenty images in
+a conversation Claude's API holds every picture to those and would shrink a
+larger one, making the stated factor wrong).
+
+Codex is 6000 / 10.24 MP, its models' original detail, and `picture_detail`
+`original` makes `bridge_calls.image_block` add `_meta: {"codex/imageDetail":
+"original"}` to every image (probed on 0.172.0: a 2400x1300 picture reached the
+model unscaled); OpenCode's `model_picture_limits` gives an `anthropic/` model
+Claude's and every other provider, the default included, 2000 / 3.75 MP / 768 on
+the shorter side (OpenAI shrinks to 768 unless asked, and OpenCode asks
+nothing).
+
+Never derive these from anything but the driver. The session's selected screen
+is in-memory like the instances, an explicit ID always wins, and nothing is ever
+dialled that the user did not name. The composer's `@VNC` rows insert `@VNC
+<ID>` for an open connection or `@VNC <host[:port]> [password]` for one to dial;
+`modalVncShortcut` in `app.js` and the wording in `vnc_agent.TOOL_INSTRUCTIONS`
+must stay in lockstep. Its editable policy is `system_prompt.vnc`.

@@ -76,3 +76,72 @@ text independently of live catalogs so an offline engine does not prevent restor
 Empty permission delegates to the driver's original permission default. Fresh
 installations initialize this shape. Existing config and backup archives must
 already contain the complete current shape; runtime conversion is not supported.
+
+## Model catalogs, pickers and stars
+
+Per-engine starting choices live in the exact `engines.defaults` config map,
+exposed by `engine_defaults.py` and the additive `engine-defaults` GET/PUT API
+on both runtimes. They initialize new sessions and are captured into requested
+switches; never retrofit an existing session or queued switch. Tasks initially
+select Main's engine and use that backend's saved model, effort and permission
+defaults. Keep engine-native empty model/effort choices distinct, validate
+against the selected model's catalog, and preserve snapshot coverage.
+
+### Pickers
+
+Every picker asks one question through `engineOffersModel`/`isCustomModel`/
+`pendingModelRows` in `app.js`: "Custom…" is a model the engine does not offer,
+and a dynamic catalog that has not answered (`model_catalog_loaded !== true`) is
+serving its driver's provisional fallback list, which proves nothing - such a
+model is shown by name and its effort levels stay offered until the real list
+arrives, and a refresh that finally names it closes the custom box instead of
+keeping a catalogued model dressed up as hand-typed text.
+
+### Model spellings
+
+Driver-owned model-row `aliases` cover alternate request spellings (Claude's
+resolved IDs and `[1m]` selectors); exact values win, and pickers retain the
+saved request while using the matching label and per-model effort levels. A
+row's identity is its `resolved_model`, never the picker's spelling: Claude
+Code's `initialize` picker spells the current model as it was requested and
+spells an org-gated row (Fable) from its persisted
+`additionalModelOptionsCache`, written by whichever request last refreshed it,
+so one read says `fable[1m]` and a turn on another model says
+`claude-fable-5-1[1m]`.
+
+`ModelCatalog` (drivers/base.py) therefore carries every spelling the engine has
+shown for a resolved model forward as an alias across discoveries
+(`inherit_spellings`), a running turn's picker (`ingest`) adds spellings and
+never-named rows to the probe's list instead of replacing it, and
+`cover_model_spellings` - `web._engines_payload` hands every dynamic driver the
+saved default and each session's model (`_model_spellings`) after the refresh -
+asks the CLI itself what an unlisted spelling names (a `--model <spelling>`
+initialize probe, at most `MODEL_RESOLVE_LIMIT` per read and once per catalog)
+and keeps the answer only when it resolves to a listed model (`learn_spelling`);
+a spelling the CLI resolves to itself stays hand-typed.
+
+Never derive a family from the text of a spelling. See
+`tests/model_catalog_test.py`. `model_catalog_loaded` requires a successful
+catalog, never merely a failed attempt's check timestamp.
+
+### Stars
+
+The composer's three desktop lists also SET those defaults one field at a time:
+`openChoiceMenu`'s `stars` option (`{value, offered, title, pick}`, read again
+from a `live` spec) puts a `.choice-star` column at every row's left edge, the
+glyph's ink where the text would start and a footer row indented to the labels
+(`choice-indent`). The starred row is filled in the accent, the lit row shows an
+outline, and under `(hover:hover)` every offered row shows a faint one.
+
+A press on a star (or Shift+Enter on its row) is `pick`, shown at once
+(`starPending`, one at a time), with the list kept open and never the row's own
+pick. `SessionView.choiceStars(kind)` says what a list stars for the engine the
+pickers speak for: a model row by its catalog row (aliases included), no star on
+Custom… or pending rows, and effort only where the default model has the level.
+`saveEngineDefault` sends the full row to the defaults `PUT`, resets the effort
+when the new model lacks it, lands the answer through `rememberEngineDefaults`
+(shared with the dialog) and is one toast either way.
+
+Native selects (touch) carry no star. See the star section of
+`tests/live_controls_ui_test.js` and the console browser suite's
+`--engine-stars-only` lane.

@@ -1791,7 +1791,8 @@ These suites do not invoke an engine or spend subscription quota.
 and spend a little subscription quota; run them deliberately. The remaining
 `tests/*_test.py` and `tests/*_test.js` files cover engine defaults, model
 catalogs, agent notes, Git repository marks, timers, terminals, workspaces,
-tasks and the live controls in the same no-quota style.
+tasks and the live controls in the same no-quota style. The
+[testing guide](docs/testing.md) describes what each suite covers.
 
 ## License
 

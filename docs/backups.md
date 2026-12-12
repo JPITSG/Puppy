@@ -187,3 +187,69 @@ password controls or key storage are enabled now.
 Checks: `python3 tests/backup_schedule_test.py`,
 `python3 tests/snapshot_test.py`, `node tests/backup_schedule_ui_test.js`, and
 `python3 tests/console_browser_test.py --backup-schedule-only`.
+
+## Contracts in code
+
+`puppy/snapshots.py` owns the versioned full-WebUI backup format. Snapshots
+cover Puppy-owned durable data, managed scratch workspaces, and namespaced
+browser state; they intentionally never sweep ordinary project directories or
+external engine credential/native-session stores. Preserve idle gating, private
+staging, strict path/link/type/size and manifest validation, atomic
+database/directory replacement, exact current database/config shapes, rollback,
+and authenticated one-use downloads.
+
+Any new durable Puppy state must be reviewed for snapshot coverage and added to
+`tests/snapshot_test.py` when appropriate.
+
+### Working copies
+
+For a Git working copy, `_plan_scratch` and `_copy_scratch` include `.git`,
+the files listed by `git ls-files --cached --others --exclude-standard`,
+complete nested repositories and the root `SCRATCH_NOTES`. The backup reports
+ignored files through `_git_listing`, which counts each ignored directory as a
+single entry. If the directory is not the root of a Git work tree or Git
+cannot list it, the backup walks the entire directory.
+
+Links in `scratch/` are kept as written (`_safe_link_target`: absolute and
+escaping alike, never followed; the restore writes links last and refuses
+content beneath one) while uploads/tls/keeps keep the strict rule. What a backup
+cannot hold - sockets, pipes and devices (found by a walk of what Git does not
+ignore, `_ignored_by_git`), a file past the per-file bound, a bad name, another
+device - is left out by name, and a copy alone past the room left
+(`_ScratchFull`) goes whole into `scratch_missing`: never fail the whole backup
+for one working copy.
+
+`result["ignored"]`/`["left_out"]` read through `outcome()` into "Backup saved ·
+…" (warn only for left-out items) on the scheduler's history line and the export
+toast; the manifest shape and `FORMAT_VERSION` are unchanged. The storage
+estimate counts scratch through the same plan (`_scratch_bytes`).
+
+### Archive limit in code
+
+Archive size is a setting: the optional exact `backup_limit` meta record
+(`{format:1, archive_mib}`, 16-16384, absent = 512) owned by `backup_schedule`
+(`validate_limit`, `_load_limit`, `validate_limit_persisted` at startup and in
+`_validate_database`), saved by the card's Archive limit field in the same
+`meta_apply` as the schedule - never a fifth key in the schedule record, which
+would make every existing archive's database an older shape - and read once per
+backup or import by `snapshots.limits()`: the archive at it, a file at twice it
+and the unpacked contents at four times it, never below `MEMBER_FLOOR_BYTES` (1
+GiB) and `EXTRACTED_FLOOR_BYTES` (2 GiB); `over_archive_limit` names the size.
+
+A catalogue entry is bounded by `LIMIT_MAX_MIB`, never the limit in force, so
+lowering it keeps saved copies readable.
+
+### Deleting saved copies
+
+A saved copy is deleted by hand from its row's bin (`backup-delete`, after
+Download, behind a destructive `modalConfirm`) through `DELETE
+/api/snapshot/saved/{id}`: `Scheduler.delete` refuses during a backup, export,
+restore or another delete, holds `tick` off with `deleting` while `remove_saved`
+unlinks only the identity-checked file (`deleted`/`missing`/`kept`, never a
+replacement), then drops the entry and its history line in one save.
+
+A line with no copy behind it (failed, rotated) ends with the same bin, which
+clears it without a confirm through `DELETE /api/snapshot/history/{id}`
+(`Scheduler.forget`: synchronous, refused under the same conditions and for a
+line whose copy is still catalogued). See `tests/backup_schedule_test.py` and
+`tests/backup_schedule_ui_test.js`.

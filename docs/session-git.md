@@ -322,3 +322,201 @@ git_check_minutes`), and a backup archive exported before this change is
 refused without altering live data. New installations initialize the
 complete shape directly. Take a fresh backup after updating the live
 configuration.
+
+## Implementation notes
+
+The Git mark is the branch between a sidebar row's pin and its notes:
+`puppy/session_git.py` owns it on every node (registered in
+`register_execution_api` behind the additive `session-git` capability) and says
+two things - the session's working directory is inside a Git work tree, or it is
+not; and, inside one, whether the repository is holding uncommitted or unpushed
+work, the heads-up that turns the mark orange (`warn`, the console's one warn
+tone) with the counts in its label and the rundown in its hover tooltip.
+
+Discovery is `inspect(cwd)`: a `.git` directory holding `HEAD` or a `gitdir:`
+gitfile naming one, in the directory or a parent, stopping at the filesystem
+root, a mount boundary or a `GIT_CEILING_DIRECTORIES` entry - never a `git`
+process, so ownership rules cannot turn a repository into "no repository". The
+work state is the one thing `git` itself is asked, in the same inspection
+(`work_state`): `changes` is the number of paths `status --porcelain` lists
+(staged, unstaged, untracked; an untracked directory as one; the whole work tree
+whatever subdirectory the session sits in) and `unpushed` the commits on HEAD no
+remote-tracking branch holds (`rev-list --count HEAD --not --remotes`; `null`
+with no remote configured, 0 on an unborn branch); the same `status` call
+(`--porcelain=v2 --branch`) gives the rundown beside them, `branch` (the
+checked-out branch, `null` with HEAD detached) and the `DETAIL_KEYS` kinds
+`staged`/`unstaged`/`untracked`/`conflicts`, each path counted once so they add
+up to `changes`.
+
+Every run is read-only, non-interactive, `--no-optional-locks` (an engine
+mid-turn is never blocked), `core.fsmonitor=false`, its process group ended at
+`GIT_TIMEOUT`; a git that refuses, is missing or times out keeps `repo` true and
+puts the reason in `error` beside `null` counts - never a plain "no repository",
+never a heads-up.
+
+### Checking
+
+The answer is cached in memory per directory, never persisted or backed up: the
+worker re-checks every session's directory on the node's
+`timers.git_check_minutes` (default 15, edited with the other backend timers,
+`settings_changed()` re-aims the sleeping worker), `record(cwd)` on a session
+payload wakes it for a directory nobody has looked at, `request(cwd)` makes its
+next iteration look again at one directory something on this node changed - and
+does so with `fresh`, so an inspection that began before the change finishes for
+its own callers and a second one answers the request - `turn_finished(session)`
+is the runner's call at the end of every prompt that ran the engine (in the
+turn's finally block after the post-turn barrier, never for a tool turn, and
+never for a task: its clone is not the project, whose mark moves when the task
+is applied - `session_tasks.review` requests Main's directory - or its notes are
+written - `agent_notes.h_put` requests it), `POST
+/api/sessions/{sid}/git/refresh` re-checks one session at once (concurrent
+refreshes share one inspection; the full runtime's `state_change_guard` leaves
+it out of the mutation count because it changes nothing a backup copies),
+directories no session uses are forgotten at the next pass, and a changed
+record - mark, count, branch or kind - is published with the session list.
+
+### The mark
+
+Every session payload carries the additive `git` record (`null` until looked at;
+`{repo, checked_at}` plus `changes`/`unpushed` and the rundown for a repository;
+`error` when `repo` is null or the counts are, with no rundown). The console's
+`sessionGitMark` draws only what the record says; `sessionGitWork` turns the
+counts into the warn state and a repository without counts (an older node) or
+with `error` is a plain repository; `sessionGitTip` is the orange mark's
+`title` - the shared `#tip` bubble keeps its line breaks - one line naming the
+work and the branch, then the changes with their kinds ("3 changes · 1 staged, 1
+unstaged, 1 untracked", kept short enough for the bubble's width) and the
+unpushed commits, only what the record says, and a plain mark carries none -
+`sessionGitFocused` posts the refresh once per change of focus (sidebar
+selection, tab activation, pane focus, reload; never an unreachable backend; a
+failure changes nothing) and lands the answer through `sessionGitAnswered`,
+`sessionGitSame` treats a changed count, branch or kind as a changed record, and
+`sessionGitIcon` is the third glyph on the pin's grid.
+
+### The sheet in code
+
+A repository's mark opens its sheet: on the notes control's focusable-span
+vocabulary it is `role=button` (Enter/Space, pointerdown/contextmenu stopped, in
+the row's dragstart guard, the pin/notes hover, focus and press rules) exactly
+when the record says `repo` and the node advertises the additive
+`session-git-detail` capability, and a labelled image - a press on it a press on
+the row - otherwise. `GET /api/sessions/{sid}/git` (`session_git.detail`,
+registered beside the refresh) is one more inspection with `listing`:
+`inspect(cwd, listing=True)` adds the work tree's `root` and the `detail`
+`work_state` reads from the same `status --porcelain=v2 --branch -z` call
+(`_parse_status`: the header's oid/branch/upstream/ahead/behind and one `(kind,
+code, path, origin)` row per listed path, exact under `-z`) plus `git log HEAD
+--not --remotes` (`_commits`: hash, subject, author, time, NUL-framed), bounded
+by `DETAIL_PATHS`/`DETAIL_COMMITS` with `more_paths`/`more_commits`; the cache
+keeps the record alone (`_store` strips `_LISTING_KEYS`), the fresh record is
+stored and published like a refresh, and `_check`'s `listing` flag (the
+`_listing` set) lets a listing inspection serve a plain check while a plain one
+is waited out and repeated for a listing.
+
+`modalSessionGit` is the sheet: the facts directly under the title at the shared
+modal header's 12px step, with no session name or location intro.
+`.session-git-facts` carries no margin of its own in the sheet's flex column.
+The facts use the linked-workspace sheet's voice and the lists use the review
+sheet's list surface (`.session-git-list`, in the scrollbar inset list): the
+row's record paints the facts and the captions at once, the read fills the root
+(only when it differs from the session's directory), the upstream, the paths
+grouped by kind (`SESSION_GIT_KIND_NAMES`, per-group grid columns,
+`sessionGitWhat` wording git's codes -
+`SESSION_GIT_VERBS`/`_SINCE`/`_CONFLICTS`) and the commits (hash, subject,
+`author · fmtStamp`, stepping under the subject at the 560px breakpoint),
+`sessionGitState` is the State fact's wording and tone (`sessionGitHeadline`
+shared with the tooltip), the answer lands on the row through
+`sessionGitAnswered` before the held session object so a changed record redraws,
+Refresh is one press one read, a failed read keeps the last listing with the
+error inline, and the dialog's `reopen` is `navigationSessionDialog`.
+
+### History
+
+Under the two lists stands the History, behind the additive `session-git-log`
+capability: the short log of everything on HEAD, read a page at a time through
+`GET /api/sessions/{sid}/git/log?skip=&limit=` (`h_history` → `history()` →
+`_log_page` in a thread: `rev-list --count HEAD` for the `total`, `_commits(cwd,
+"HEAD", skip=, limit=)` for the page - the same NUL-framed reader the unpushed
+list uses, its bound resolved at call time so tests can patch `DETAIL_COMMITS` -
+and `more`; `LOG_PAGE` 100 is the most a page holds, `skip`/`limit` outside
+their bounds a 400, git's refusal a 409, an unborn branch a total of 0; the read
+is a GET and so outside the mutation count).
+
+In `modalSessionGit` the section is drawn only where
+`backendSupportsSessionGitLog` says the node serves it: `fillHistory` draws the
+commits read so far through the unpushed list's own `commitRow` on one
+`.sgl-commits` grid (the hash in `.sgl-hash`, which takes the facts' value
+colour - `--txt2`, the Upstream fact's "origin/main · 1 ahead" - in both lists,
+the subject at full strength, `author · fmtStamp` in `.sgl-meta`, stepping under
+the subject at the 560px breakpoint), so the two commit lists read as one,
+inside a list carrying `session-git-log` (an identity for the tests, no styling
+of its own), with the foot (`renderHistoryFoot`: `Loading…`, `Load N more` as a
+`.sgl-load` button in the quiet text-action voice, `Could not read the history ·
+<reason>` with `Try again`, `No commits yet`); `loadHistory` asks for the next
+`SESSION_GIT_LOG_PAGE` commits from `history.commits.length` on when the list is
+scrolled to within `SESSION_GIT_LOG_NEAR` of its foot or the foot is pressed,
+one page in flight at a time, appending rows to that grid in place so the
+reader's scroll position holds; `restartHistory` in `land()` starts the history
+over on every read and bumps `historyGeneration`, which drops a page that
+answers for a history since replaced; the first page is asked for from `land()`,
+never before the read.
+
+The console browser suite's Git lane patches `_log_page` with `demo_log` (250
+invented commits an hour apart down from a fixed moment, the newest's subject
+long enough to wrap), measures the rows against the unpushed list's grid, and
+reads the next page by a real wheel scroll; the sidebar suite's sheet section
+covers the rest.
+
+### Push and Revert
+
+The sheet's Push and Revert are the module's only writes, behind the additive
+`session-git-actions` capability: `POST /api/sessions/{sid}/git/{push|revert}`
+(`h_action`, `@operations.cancellable`, run through
+`session_tasks.durable_workspace_operation` so a closed tab never abandons a
+push) → `act()`, which refuses a task's copy, a mirrored workspace and a
+draining Puppy, takes one fresh listing look for the root and the refusals (no
+repository, git's refusal, nothing to push/revert), then runs the action inside
+`session_tasks.workspace_operation(root)` - the same project lock an apply
+takes, so a running or queued turn anywhere in the project or a task being
+prepared/applied refuses it and a prompt sent meanwhile waits - calls
+`operations.commit()` and answers one more fresh look stored and published like
+a refresh plus `pushed` (`to`, `commits`) or `reverted` (`changes`).
+
+`_push` sends an explicit refspec to `_push_target` - the upstream's
+remote/merge ref, else `remote.pushDefault` or the only remote with
+`--set-upstream` - never forced, git's credentials as it finds them
+non-interactively, the rejected ref's line as the reason (`_push_reason`); the
+listing's additive `detail.push_to` (`_push_label`) is how the console knows
+there is somewhere to push. `_revert(root, cwd)` is `reset --hard HEAD` (or
+`read-tree --empty` on an unborn branch) then `clean -fd` from the root - never
+`-x`, so ignored files (Puppy's own `data/`) survive, never `-ff`, so a nested
+repository does - and puts the session's own directory back if the clean took
+it.
+
+Every action command goes through `_action_git` (`operations.run_process`,
+`ACTION_TIMEOUT` 300 s, the group ended on cancel or deadline). In
+`modalSessionGit`, `renderActions` keeps a button in the row exactly while it
+applies (`canRevert`: changes > 0; `canPush`: unpushed > 0 and
+`detail.push_to`), Push `btn-pri` last and Revert `btn-danger` first with
+`margin-right:auto` like the engine-defaults Reset, Refresh a plain button; on a
+phone the quantity selector in `app.css` makes four buttons two lines of two.
+
+Push is one press one request through `operation: "Pushing"` (a cancel is
+followed by a read); Revert goes through a destructive `modalConfirm` naming the
+count, the branch, the kinds and the root; `begin`/`end` hold the row and return
+focus to the pressed button or to Close when it is gone; success is an `ok`
+toast ("Pushed 2 commits to origin/main", "Reverted 3 changes"), a refusal stays
+in `.form-error`. See the actions section of `tests/session_git_test.py` (real
+bare remote, both runtimes, the cancel) and the sidebar and console browser
+suites.
+
+### The timer in code
+
+The Timers card's `TIMER_OPTIONAL_KEYS` lets a backend from before the timer
+keep its other six editable with that row disabled and left out of fleet
+propagation. Adding to `config.timers` is a persisted-shape change: the operator
+adds the key to every node's `config.json` by hand. See
+`tests/session_git_test.py` (real scratch repositories, the listing, git's
+refusals, the sheet's route and its coalescing on both runtimes, and
+fixture-engine turns through the runner) and the sidebar suite's Git mark,
+tooltip and sheet sections.

@@ -50,31 +50,30 @@ bounded, transient, expire ten minutes after completion and are not persisted
 or included in backups. Active records are never evicted.
 
 Cancellation is cooperative. Worker copies, Git processes and compressed
-archive streams check it; cancellation-safe asynchronous waits cancel and drain
-their child. `run_process` ends a child that a cancel or its deadline stops
-through `end_group`: SIGTERM to its process group first, and SIGKILL to whatever
-is left `TERM_GRACE` (2 s) later. Git answers SIGTERM by taking away the lock
-files it holds, which a SIGKILL leaves behind for good: until v1.0.665 a
-cancelled task apply left its private index's lock, and every later review or
-apply of that task was refused with git's "File exists". A child's input
-(`run_process(input=...)`) is an unlinked temporary file it reads at its own
-pace, never a pipe: Python's `communicate` sends input only in the call that
-carries it, and a pipe fed by the first 0.1 s wait alone stalled any child
-that had not read it all by then - until v1.0.667 git, given a large project's
-file list for a task's snapshot of Main, waited out its ten-minute deadline. Threads retain their owning operation and locks until cleanup
-finishes. `commit()` arbitrates cancellation under the same lock before an
-irreversible step. A refused cancellation is presented as Finishing with Close,
-not as success. Accepted cancellation keeps the dialog visible until the owner
-reports cleanup complete. Failed cancellation remains visible and retryable.
-A lost HTTP reply triggers best-effort cancellation without claiming rollback.
-A relayed operation (the controller's proxy sees its `X-Puppy-Operation`
-header) waits for its answer up to `PROXY_OPERATION_TIMEOUT` (six hours) rather
-than the 60 seconds of an ordinary relayed request: until v1.0.665 a task review
-or apply still working after a minute was cut off and its backend called
-offline. The task review, apply, refresh, removal and creation requests carry
-no deadline of their own in the console either: their dialog's clock and Cancel
-belong to the person, where a 120- or 180-second deadline used to cancel work
-that was still under way.
+archive streams check for cancellation. Asynchronous waits cancel and drain
+their child. When a child is cancelled or exceeds its deadline, `run_process`
+calls `operations.end_group`. It sends SIGTERM to the process group so Git
+can remove its locks, then SIGKILL to any survivors after `TERM_GRACE` (2 s).
+
+For `run_process(input=...)`, `_input_file` gives the child an unlinked
+temporary file it can read at its own pace. Python's `communicate` writes to
+a pipe only during the call that supplies the input. If that first wait times
+out before the child reads a long file list, a command such as
+`git update-index --stdin` can stall waiting for the rest.
+
+Threads keep their operation and locks until cleanup finishes. `commit()`
+arbitrates cancellation under the same lock before an irreversible step.
+If the operation has committed, the dialog shows Finishing with Close. An
+accepted cancellation keeps the dialog visible until the owner reports cleanup
+complete. Failed cancellation remains visible and retryable. A lost HTTP reply
+triggers best-effort cancellation without claiming rollback.
+
+The controller allows a relayed request with the `X-Puppy-Operation` header
+up to `backends.PROXY_OPERATION_TIMEOUT` (six hours). An ordinary relayed
+request has a 60-second timeout. The console leaves task review, apply,
+refresh, removal and creation to the node's deadlines and the dialog's
+Cancel control.
+
 Waiting for session, project or sync ownership is also cancellable, as is waiting
 to hear whether a [drive answers](silent-drives.md); a waiter
 never releases another operation's lock. When Puppy stops it waits for accepted
@@ -106,6 +105,19 @@ sign-in navigation while a restore is replacing authentication state. The API
 helper combines caller abort signals with deadlines, including while reading JSON.
 The separate public auth page exposes no console assets or instance identity.
 
+The `.operation-line` element gives the step `role="status"` and uses
+`formatSessionActivity` for the clock. Without a reported step it shows
+“Working…” beside the clock.
+
+During a task clone, `session_tasks._clone` runs Git with `--progress --no-local`
+and sends stderr to an unlinked temporary file. The `tick` callback reads
+the latest output. `_clone_progress` recognizes the phases in `CLONE_PHASES`
+under `LC_ALL=C.UTF-8` and `LANGUAGE=`. During compression, it reports how
+many objects remain because the last few large objects can take much of the
+time. On failure, `_clone_error` strips progress lines from the diagnostic.
+The local clone optimization can race with changes in the source repository,
+even with `--no-hardlinks`.
+
 The other additive capabilities are:
 
 - `browser-navigation-stop`: viewer socket message `{type:"stop_loading"}`.
@@ -132,8 +144,11 @@ runtimes, cookie-authenticated backup/restore staging cleanup, command child
 termination, updater output retention and side-question isolation.
 `tests/operation_ui_test.js` exercises real request and modal code against a
 hand-turned clock: the deferred dialog and the quick operation that never opens
-one, the step, its figures and the running clock, keyboard and backdrop cancellation, cleanup waits, failed cancellation,
-commit races, older nodes, abort deadlines and browser loading controls.
+one, the step, its figures and the running clock, keyboard and backdrop
+cancellation, cleanup waits, failed cancellation, commit races, older nodes,
+abort deadlines and browser loading controls. See also `creation_progress` in
+`tests/session_tasks_test.py` and the console browser suite's `--operations-only`
+lane (`OPERATION_SHOT=<dir>` saves screenshots).
 Existing task, auth, UI, backend, browser, snapshot, workspace, notification and
 listener suites cover the surrounding behavior without paid engine turns. The
 separate existing `side_question_test.py` is a live integration test and uses

@@ -1,0 +1,192 @@
+# The conversation view
+
+What a transcript's reader controls and what its cards show, beyond the messages
+themselves.
+
+## The prompt gutter
+
+The prompt gutter is `PromptGutter` (its own section before `SessionView` in
+`app.js`, one per conversation view, `view.promptGutter`): a numbered
+`.prompt-pin` beside every prompt bubble on the page (`.msg-user` with
+`data-seq`, `data-at`, `data-excerpt` and `data-steering` from
+`buildEventNode`), in a `.prompt-pins` layer inside `.chat-scroll` - which is
+`position:relative` for it - so pins scroll with their prompts; a number stands
+in a capsule as wide as its digits (`min-width` 22px, 5px either side, tabular
+figures), and a steered prompt is an 8px violet (`--viz-7`) bead with no number
+and no time.
+
+A `.prompt-thread` stands still between two `.prompt-plate` buttons fixed at the
+pane's ends (`.prompt-plates`, over the view), starting and ending under them:
+it lives in the view's root just before `.chat-scroll`, painting under the
+scroller's content, so no scroll ever moves it. A scroll costs `follow()` one
+read of the scroller and class writes only (a pin behind a plate or the list
+button is `tucked`, the read one `on`); `render` reads every place before it
+writes and measures the pins' heights once, the pins layer is
+`overflow-anchor:none` so a pin is never a scroll anchor, and `ordered()` keeps
+the index sorted and numbered until it changes, so neither sorts. Numbers count
+the session's prompts with steers aside.
+
+### The prompt index
+
+The index is the node's: `puppy/prompt_index.py` serves `GET
+/api/sessions/{sid}/prompts` (registered in `register_execution_api` behind the
+additive `session-prompt-index` capability) - one `[seq, ts, steered, excerpt]`
+row per prompt, oldest first, `PAGE_LIMIT` per page with `more`, after an
+`after_seq` cursor, with the session's prompt `total` - reading only a
+`SCAN_LIMIT` slice of each prompt inside SQLite (`json_extract`, with a Python
+fallback where SQLite has no JSON functions; a payload that is not JSON or a
+text that is not a string lists as no text), and `excerpt` is the line a prompt
+is listed by: its first line that is not an attachment marker, collapsed and cut
+to `EXCERPT_LIMIT`, or the files' names when it has no text - the console's
+`promptExcerpt` says the same for prompts on the page.
+
+`refreshIndex` (every socket snapshot) reads after `indexSeq`, the newest prompt
+the node answered for, and whole again only when the prompts it holds up to
+there no longer match `total` (events are append-only and go only with their
+session); a node with only `session-prompt-history` is read through its
+kind=user event pages, whole; prompts on the page join live.
+
+### The plates
+
+The plates reach history not loaded yet: `neighbour` takes the nearest prompt on
+the page whose landing would actually move the transcript, else the index's
+beyond `oldestSeq`/`newestSeq`, and greys the top plate with none. The bottom
+plate is "Next prompt" while `neighbour(1)` names one and "Newest message" past
+it: a press with no next prompt, and the second press of a double click
+(`event.detail >= 2`, the first having stepped already), is
+`SessionView.goToNewest` - the foot, or `returnToTail(false)` from a detached
+window, bumping `_jumpSequence` so a step still loading lands nowhere - and it
+greys only at the foot of an attached transcript.
+
+`SessionView.jumpToPrompt` loads through `loadAround` (the paging/window
+`jumpToSeq` uses) and `land` puts the prompt `PROMPT_LANDING` under the top of
+the pane - clear of the list button - with one `search-flash` at a time; a step
+records no navigation entry. The lit pin is the last prompt at the reading line,
+or the last in view at the transcript's end; `current` is its seq, or the newest
+prompt before the page when none of the page's is.
+
+### The prompt list
+
+The `.prompt-list-button` under the top plate opens the prompt list
+(`openList`): a `choice-menu prompt-list dyn` float whose `_anchor` is the
+button, so the shared floats close it (a press outside, another menu, a resize)
+and `liveList()` lets go of one they took away; Escape, a pick and the button
+itself close it too, and a transcript scroll never does. It holds a filter
+(`combobox`, the keys' home: Up/Down/PageUp/PageDown move the active row, Enter
+lands it, Escape clears a filter and then closes, focus only where
+`focusOnShow()`) and a `listbox` of one-line rows (number or steer bead,
+excerpt, `fmtStamp`) windowed on one measured row height - only the rows in view
+and `PROMPT_LIST_OVERSCAN` either side exist - opening on `current`, lit and
+centred.
+
+Every capsule is `--prompt-list-cap`, the capsule of the session's largest
+number, and the number column `--prompt-list-num` that capsule plus its answer
+mark, both measured by `fit()` (again only when that number gains a digit or the
+marks come or go), so every capsule is one width and every first line starts in
+one column; a steer's bead stands under the capsules, hanging on a faint violet
+rail (`rail-up`/ `rail-down`) from the row above only where `ordered()`'s
+`places` say the two rows are neighbours in the session, never across a row a
+filter put between them; the filter matches the excerpt or a prompt's number
+(`#12`), a new index under the same filter keeps the active row, and a pick is
+`jumpToPrompt` with focus back on the button.
+
+### Answer marks
+
+Behind the additive `session-prompt-answers` capability (always for the local
+node, `gutter.answers`) each index row goes on with `answer_seq` and `outcome`:
+`prompt_index._turns` runs a prompt's turn to the next prompt that was not
+steered and ends it at its first result that is not a session tool's
+(`ok`/`bad`, the answer the last assistant before an ok result, else the
+result), else at its last interruption (`stopped`) or error (`bad`), else `""` -
+one `_ends` scan of seq/kind and a result's or interruption's keys, never the
+messages.
+
+In the list each number stands in a `.prompt-list-pair` with a
+`.prompt-list-mark` (`answerState`: tick `ok`, cross `bad`, dash `stopped` in
+the tone colours, `busy` - a spinner - for the newest prompt, `ordered().last`,
+while the view runs and its outcome is not `ok`; none for a steer or a turn with
+no answer); the number and the row land the prompt, the mark and Shift+Enter
+`jumpToAnswer` (`gutterStep`, the same landing, revealing a filtered card) and a
+spinner `goToNewest` (still working goes to the very bottom of the thread), and
+under `(hover:hover)` the number and the mark each take the accent fill on their
+own, the lit capsule deepening.
+
+Only the newest prompt's turn can change, so `readPromptIndex` re-reads from
+`openTurn()` - 1; `answersMoved()` (`turn_done`, a new prompt joining past
+`indexSeq`) reads at once under an open list, else on its next opening, and
+`runChanged()` (from `updateRunState`) redraws its marks.
+
+### Room for the gutter
+
+The gutter takes `--prompt-gutter` (`PROMPT_GUTTER`) only when the column's own
+margin is narrower than a pin's reach, and `.chat-scroll`, `.composer`,
+`.queue-strip` and `.approval` all add it on the left so every column stays
+aligned; it is hidden (its list closed) below `PROMPT_GUTTER_MIN_WIDTH`, with no
+prompts, or with Questions filtered out - "no prompts" meaning the session's
+index holds none, never the page: a long turn's prompt can sit above the 200
+events a page loads, and the gutter stays with its plates reaching it.
+
+A hidden transcript (a tab switched away from, `clientHeight` 0) is not a narrow
+one: `render` leaves its gutter as it was, because releasing the room there and
+taking it back on show re-wrapped the column under the landing and left a tab
+short of its foot; a real change of room keeps a reader at the exact foot on it.
+See `tests/prompt_gutter_ui_test.js`, `tests/prompt_index_test.py` and the
+console browser suite's `--prompt-gutter-only` lane.
+
+## The reader's place
+
+A conversation's scroll position is the reader's place, and it is the
+`SessionView`'s own: `captureScroll()` reads it while the box is laid out (the
+exact tail, or the first message still below the box's top edge and its height
+there - an anchor, never a bare pixel offset, so a resized window or a
+re-rendered card above it still puts the same message on screen) and keeps it
+while the view is hidden; `restoreScroll()` hands one back (taken at once by a
+view on the screen, held by one that is not); `onVisibility(false)` is the one
+hide signal (the task strip's `select` and the workspace rebuild's
+`onVisibility` both send it) and `onShow` the one show signal, which lands only
+a view coming ONTO the screen - re-selecting the current tab, closing a
+neighbour or re-attaching the workspace under the reader never moves the
+transcript.
+
+`land()` is the whole policy: an idle conversation (or a detached history
+window) goes back to its place; a running turn, newer messages than the place
+knew of (`newest` against `newestSeq`), or no place at all is the tail.
+History's `navigationCapture`/`navigationApply` carry the same place and restore
+it unconditionally. Nothing is persisted: a closed tab or a reload starts at the
+tail. A conversation put on display by anything but its own selection (its tab
+closed, its task vanished) lands through `refreshTasks`'s `shown` tracking. See
+`tests/reading_place_ui_test.js` and the console browser suite's reading place
+section.
+
+## Chat log filters
+
+Chat log filters are personal presentation, one inline disclosure in the header
+and sidebar session menus. `chatLogMenu` owns Questions/Answers/Tools check rows
+(`chat-log-choice`, the menu's own tick box in its column, indented on a rail
+under the row's label that each row draws itself - a tee into every choice, a
+rounded elbow into the last; Up/Down wrap between them); picks retain focus and
+keep the menu open, with no navigation entry or network mutation.
+
+The mount-namespaced `puppy.chatLog.<bid>.<sid>` value is exactly one digit 0..7
+(question/answer/tool bits 1/2/4); absent means all, malformed values are
+refused, and blocked storage uses the page's memory. Main and tasks have
+independent choices. `SessionView` hides existing nodes through root classes so
+live pairing and history cursors remain intact. Folded task containers, notices
+and pending approval/question forms stay; their conversation entries follow the
+corresponding filters.
+
+Preserve a visible scroll anchor or the exact tail; explicit message jumps
+reveal one target card temporarily without changing the preference. See
+`tests/chat_filter_ui_test.js` and the console suite's `--chat-filter-only`
+lane.
+
+## A tool card's input
+
+A tool card's INPUT is `displayInput` (beside `displayValue`): within
+`toolCardNode`'s 12000 characters it is the pretty JSON as ever; past them every
+key still shows - the long strings are cut, each with "…" inside its own quotes,
+to the one length found by halving that lets the whole fit, never under
+`TOOL_INPUT_STRING_FLOOR` (200), so a long command can never take its
+description or timeout out of sight; what will not fit even so is cut as text as
+before. The head's one line (`toolSummary`) is unchanged. See the input section
+of `tests/tool_result_ui_test.js`.

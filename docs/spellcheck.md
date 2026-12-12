@@ -203,7 +203,11 @@ dictionary** is `POST /api/spelling/words {"word"}` and **Remove from
 dictionary** `DELETE /api/spelling/words/{word}`; each answers the list as it
 now is (the same revision-stamped payload as the stream, so neither can
 rewind the other), a refusal is a `bad` toast, and nothing about the list is
-kept in browser storage.
+kept in browser storage. A console that has to read the list over HTTP first
+tries again after `SPELL_RETRY_MS`, and the tools menu's row says that the read
+failed. These routes are left out of the mutation count
+(`state_change_guard`), because the record is one atomic row the backup copies
+whole; a busy backup still refuses them.
 
 ## Learning
 

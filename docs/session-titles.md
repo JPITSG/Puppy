@@ -142,3 +142,65 @@ public state rides `/api/state` and the `titles` topic of the updates stream
 as `{"enabled", "configured", "backend", "engine", "model"}`, and a failed
 title is one `{"type": "toast", "level": "warn", "text"}` frame on the same
 stream.
+
+## Implementation notes
+
+Generated session titles are `puppy/session_titles.py`, two halves in one module
+like `notify.py`. The node half (both runtimes, registered in
+`register_execution_api` behind the additive `session-titles` capability) keeps
+the exact `session_title.<sid>` meta record - `armed` when a session is created
+unnamed with `auto_title: true` (`h_session_create`, `session_tasks.create`,
+forwarded by `workspace_links.create_linked_session`), `requested` with the
+bounded message (`title_text`: marker lines keep only their file names) and the
+placeholder name once the first prompt arrives (`first_prompt` from
+`runner.send_message`'s naming branch; `request` at a task's creation, which is
+named up front) - carries it on every session payload as the additive
+`auto_title` (`{state, requested_at}`, never the text; `decorate` reads the list
+in one query), serves `GET`/`POST /api/sessions/{sid}/title` (`settle`: the name
+lands only while the session still carries the placeholder, an error keeps it,
+either way the record goes and the list and `session_meta` are broadcast), and
+runs the job itself through `POST /api/titles/jobs` - `start_job`: a spawn job
+(`spawn_exec.prepare_request` with `guidance=False`, owner `("title",)`) in the
+empty private `job_cwd()` (`data/titles/`, so no agent notes or repository are
+read), `JOB_IDLE_S`/`JOB_RUNTIME_S`, polled and cancelled through the spawn job
+routes.
+
+Validate the records at startup and on restore (`validate_persisted`: exact
+shape, existing session), delete them with the session, never repair them.
+
+### The controller
+
+The controller half owns the exact `config.titles` section
+(`normalize_titles`/`set_titles`; the switch, `backend` 0 = this instance,
+`engine` in `TITLE_ENGINES` or empty = inert, `model`/`effort` canonical text,
+`prompt` with `TITLE_PLACEHOLDER` `{message}` - `build_prompt` appends the
+message when it is absent), the routes `GET`/`PUT /api/titles`, `POST
+/api/titles/toggle` and the cancellable `POST /api/titles/test` (full runtime
+only; `public_state` rides `/api/state` and the `titles` stream topic), and the
+consumer: `start_worker` registers `observe_sessions` with
+`backends.add_sessions_observer` (every sessions payload a backend answers with,
+stream or proxied read), local requests schedule themselves in `_request`, and
+`_generate` decides one verdict per `(bid, sid, requested_at)` (`_decide`: off →
+settled silently; `_read` the text; `_run_job` locally in-process or on the
+chosen backend through `spawn_exec.node_request`/`refresh_remote`, cancelled
+past `GENERATE_TIMEOUT_S` or when the wait is cancelled; `clean_title` on a
+`done` answer only) and settles it - a verdict is kept in `_verdicts` until the
+session's node has taken it, a transient failure (unreachable, 409, 429,
+502, 503) is deferred `RETRY_S` and retried by the sweep, a settled key is
+remembered so a replayed payload asks nothing, and a title that did not come is
+one `warn` toast frame on the updates stream, never a second model run.
+
+### The console
+
+The console: `state.titles` (`titlesPublicState`), the `titlesStateListeners`
+fan-out, `titlesOfferedFor` (the switch on with an engine, and the session's
+backend advertising the capability), `wireAutoTitleChoice` under both creation
+dialogs' Name field (checked by default, disabled under a typed name; the check
+alone, with no note under it, and the New task dialog carries no hint lines
+under its pickers), the Settings card `titleSettingsCard` on the alert card's
+shape (its four pickers are the engine-defaults dialog's, `Try it` posts the
+unsaved values with the sample, and its prompt's Reset to default, like every
+system prompt field's, is offered only while the prompt - trimmed, as Save sends
+it - differs from the default), and `titlePending` marking `.titling` - the
+shimmer - on the sidebar name, the tab title and the task tab. See
+`tests/session_titles_test.py` and `tests/titles_ui_test.js`.

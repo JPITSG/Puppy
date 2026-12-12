@@ -195,3 +195,88 @@ by model, nested subagents, early exits and title jobs.
 `node tests/token_usage_ui_test.js` runs the
 sheet against the fake DOM, and the console browser suite's lane runs it in
 a real browser on both themes and a phone. No engine, network or quota.
+
+## Implementation notes
+
+Token usage is `puppy/token_usage.py` on every node, registered in
+`register_execution_api` behind the additive `token-usage` capability (`GET
+/api/token-usage?since=&until=&step=&offset=`, a read outside the mutation
+count). The ledger is one exact-shape meta record per UTC day,
+`token_usage.<YYYY-MM-DD>` = `{format:2, rows:[[ref, at, session, source,
+engine, model, input, output, cache_read, cache_write, reasoning]]}`: rows
+ordered by (at, ref, model), a (ref, model) pair once, `at` inside its day,
+source `turn`/`spawn`/`title`, whole counts with one of the first four
+non-zero - validated by `register`'s startup hook and
+`snapshots._validate_database`, never repaired.
+
+It is meta records and never a table on purpose: `db.require_current_schema`
+refuses any schema but its own, so an extra table would stop a rolled-back
+backend upgrade from starting, while a prefix older code never reads is
+invisible to it.
+
+### Writers
+
+Writers never raise: `runner` hands every persisted `result` event to
+`record_turn` (ref `turn:<sid>:<seq>`, the session's engine and `last_model or
+model`) and `spawn_exec`'s `_finish` every job to `record_job` (ref
+`spawn:<id>:<created>`, with `#<round>` for a reply's later round; owner
+`("title",)` is source `title`, `("turn", sid, …)` that session's `spawn`,
+`("remote",)` a spawn of no session here). `counts()` makes the driver
+vocabulary disjoint - Codex's cache reads (`cached_input_tokens`) and writes
+(`cache_write_input_tokens`) both come out of its inclusive input, while the
+other drivers report cache reads and creation beside their fresh input;
+reasoning is a part of output.
+
+Codex's `final_usage` reads its local rollout off-loop, taking the latest
+`turn_token_usage` for the exact thread and turn, including compaction. Only a
+native child's own records naming the parent turn count with it. An unavailable
+receipt falls back to live notifications. Session stops/timeouts/EOF and metered
+retries can use the interruption, error or retry event as the ledger ref. The
+spawn executor reads usage for every verdict, including cancellation.
+
+The claude driver carries `modelUsage` as the result's optional `model_usage`
+(per model, cumulative per process), which `_model_rows` splits a turn by when
+it covers the turn's usage. `store` adds only refs their day does not hold, in
+one `BEGIN IMMEDIATE`, so a second reporter or a re-run import never counts
+twice.
+
+### The report in code
+
+`report()` sums buckets per (step, engine, model), totals, the `TOP_SESSIONS`
+heaviest sessions (names, deleted ones, a task's Main) and `jobs` per source;
+its `turns` count turns only, a job's entry its runs.
+
+### The sheet in code
+
+In the console `#btn-usage` (the drawn `usageIcon`, between the schedules clock
+and the tray) opens `modalTokenUsage` (its own reopen factory): `usageNodes()`
+names every node it cannot ask in `.tu-notes`, `load()` reads one range per
+press with a generation guard, `usageSpan` asks by the hour for a rolling 24
+hours at the browser's offset, by the hour from the first local midnight
+(7/30/90 days), or by the day at the browser's offset (All, `USAGE_ALL_SPAN`).
+
+`usageUnit`/`usageBuckets` draw hours, days, Monday weeks or months, a model
+series is its engine plus the name its catalog gives the row its spelling names
+(`usageModelId`: an alias, the resolved id and one model two backends' catalogs
+file under different rows are one series, never grouped by the raw text; the
+engine is named only where two engines share a name), `usageSeries` +
+`usageAssignSlots` keep a key's slot in `usageSlots` for the page's life
+(engines wear `USAGE_ENGINE_SLOTS`, past `USAGE_SLOTS` the tail folds into
+Other), and `drawUsageChart` draws a pixel SVG at the plot's width - columns at
+most 24px, the stack standing on the baseline, the 2px surface gap taken off the
+top of every segment with another above it, the 4px rounded end on the stack's
+top alone, dates at least 72px apart.
+
+The readout above the plot follows hover, a tap, the arrows, Home/End, and
+Escape while a column is read, and never changes its height, or the plot under
+it would jump: every series stays in its place for every column (a quiet one
+`.none`, reading nought in the help colour), each figure is `5ch` wide and the
+head one line. The breakdown is the chart's table view; a sessions row opens
+only a session `findSessionMeta` knows. The palette is
+`--viz-1..8`/`--viz-other` per theme, validated with the dataviz validator
+on #12141a and #ffffff - never eyeball a change - and text never wears a series
+colour.
+
+The browser keeps `puppy.usage.range|by|measure`, exact strings or the default.
+See `tests/token_usage_test.py`, `tests/token_usage_ui_test.js` and the console
+browser suite's lane.

@@ -440,18 +440,303 @@ their own inside the copy's git dir (`puppy-review-index-…`,
 whatever git left in it, so an interrupted one never leaves the next a lock to
 trip over. Before it starts, each clears what an operation that never got to
 clean up left under those names, and the scratch ref's lock
-(`refs/puppy/snapshot/head.lock`): before v1.0.665 the index had one fixed name
-per purpose, and the lock a killed command left on it (after a cancelled
-apply, say) refused every later review or apply of that task with git's
-"File exists". Git's own `index.lock` is never Puppy's to remove, and nothing a
-running operation of this process holds is touched. Hashing a copy's working
+(`refs/puppy/snapshot/head.lock`). Cleanup leaves Git's own `index.lock`
+and any files held by a running operation alone. Hashing a copy's working
 files, diffing them and checking or applying the patch to Main have
 `TREE_SECONDS` (600) each. The review dialog names each step and each wait -
 for another task operation of the same Main, or for another operation on Main's
-project - and has no deadline of its own: until v1.0.665 the console cancelled a
-review still running after two minutes and an apply after three.
+project - and has no deadline of its own.
 A merge of Main into a task (a conflict round, or the task's own `sync_main`)
 keeps its inputs at `refs/puppy/sync/{base,task,main}` inside that copy, moves
 `refs/puppy/base` and the record's `base` to the Main snapshot, and appends an
 `info` row of subtype `session_task_sync` (its text, Git name-status `files`
 and the `conflicts` it left) to the task's transcript.
+
+## Implementation notes
+
+Inner session tasks live in `session_tasks.py`, behind additive `session-tasks`.
+Child conversations are ordinary sessions with exact-shape `session_task.<sid>`
+meta records and independent Git clones in owned temporary workspaces. Never
+migrate existing session/config shapes or silently reset a missing task copy.
+The parent alone appears in the sidebar; task views keep separate sockets,
+drafts, queues and approvals under `SessionWorkspaceView`. Use `liveViews()` for
+operations on leaf conversations and outer `state.views` for pane layout.
+
+### The task strip
+
+The strip's right end is the Tasks button, the selected task's two verbs and +:
+Review (`task-review-button`, `reviewIcon` - an eye on the 12-grid -
+`reviewSelectedTask` → the shared `modalReviewTask`) and the bin
+(`task-remove-button`, `trashIcon` - a lidded can with two slats, its own
+drawing rather than the notification pill's tapered `binIcon` -
+`removeSelectedTask`: the shared `removeTask` confirm and request, one press one
+request), the destructive verb last as in every inline strip.
+
+Both glyphs take the Tasks button's 1.1 stroke, so the three drawn verbs read as
+one set. Both stand only while the selected conversation is a task (never Main,
+never a selection the node's list has not named) and are labelled `<Verb>
+<name>` like the tab's close mark; each is `disabled` on its own rule and never
+hidden for a task, so the strip never shifts under the pointer: Review exactly
+when the menu's row is (`taskReviewable`), the bin unless `taskRemovable` says
+the node would take the task back (not running - an approval wait is running -
+and not queued).
+
+The Tasks sheet's Remove is disabled on that same rule. They are the strip's
+`icon-btn` face with drawn glyphs, the console's `:disabled` look (which also
+takes the pointer away, so a greyed bin paints no tone), and the bin alone takes
+`--err` under the pointer like the queue strip's remove and the menu's danger
+row; a verb that goes grey or away from under the focus it held passes that
+focus to the selected tab. See `tests/task_strip_ui_test.js` and the console
+browser suite's lane.
+
+### Task tab spacing
+
+A task tab's items - the dot, the name, the apply mark, the state words and the
+close cross - stand one `--tab-gap` (8px) apart measured on their INK, never
+their boxes, so the gaps read equal. Each box holds empty room of its own and
+takes it back with a negative margin: the cross is 6.5px of drawing in an 18px
+button (5.75px each side, both sides, so it ends as far from the tab's right
+edge as the dot starts from its left) and the mark's arrow stands 1.7px in from
+its 12 box's left and 1.45px from its right (its path less its stroke).
+
+Change either glyph's drawing and its margin with it. A name cut short by
+`text-overflow` stops at the last glyph that leaves room for its ellipsis and
+leaves a gap the flex gap never counted, so `fitTabTitles` (after every strip
+render and on show - a hidden strip has no layout - never in the fake DOM, which
+cannot measure) sizes the box to its ink with a `Range` and takes back the
+ellipsis glyph's own side room, which it measures large so a small size's
+rounding does not count; the tab, as wide as its content, gives the room back.
+
+The state's animated dots keep all three in layout, so the tab never changes
+width while one to three show; the third hangs `.27em` (a period) into the gap
+before the cross, which makes that gap the equal one while two dots show, a dot
+wider with one and a dot narrower with three. What stays unequal is the letters'
+own side room, about a pixel. See `tests/console_browser_test.py
+--task-tab-spacing-only`.
+
+### The status bar setting
+
+"Show status bar" (`sessions.show_meta`) is the SESSION's setting: a task tab's
+head strip shows and hides with Main's, its payload and list row report Main's
+value (`session_payload`, `session_tasks.decorate`), a `show_meta` write aimed
+at a task is refused, and a task's own column is never read. In the console
+`sessionMetaOwner` names the row the setting lives on (Main's list row for a
+task), `sessionViewShowsMeta` is what a view's strip follows (Main's own socket
+payload wins over the list; a task never reads its own), `setSessionShowsMeta`
+is the one setter behind every menu row (it lands the answer on the list row,
+Main's view and - through `renderSidebar` → `refreshTasks` →
+`syncMetaVisibility` - every task view before the stream brings the list), and
+the sidebar's row on the session is the way back once the strips and their ⋮ are
+hidden. See `tests/status_bar_ui_test.js` and the status bar section of
+`tests/session_tasks_test.py`.
+
+### Starting a task beside a busy Main
+
+Apply and refresh require an idle local source project; task copies run
+together. Creation does too, except beside a turn running or queued in the
+project (`_project_busy`) when `_from_commit`'s fresh look
+(`session_git.refresh(parent, fresh=True)`, stored and published like a focus
+refresh) says `changes == 0` - the local state alone; unpushed commits never
+matter: then `_copy_project(root, path, committed=True)` keeps the clone's own
+checkout of the last commit - never reading the working files a turn may be
+writing - copies only ignored root notes (`NOTES`) from Main, and
+`_checkout_size` holds it to `COPY_FILES`/`COPY_BYTES` and the relative-symlink
+rule.
+
+Unchecked work, or no commit (`_last_commit` None), refuses with its cause
+(`BUSY_PROJECT` + the reason); `_busy_roots` still owns the root during the
+copy. Uncommitted work raises `UncommittedChanges`, whose 409 carries
+`uncommitted` (the look's count, kinds and branch, the commit and subject)
+unless creation says `leave_uncommitted: true` (additive
+`session-task-from-commit`): then the same committed start, nothing of Main's
+uncommitted work read, and the task's start named from the clone
+(`_last_commit(path, base + "^")`; a commit Main made meanwhile is counted
+again, and nothing is named when it took everything) in Main's `Task started: …
+· from the last commit …` row, a `session_task` row in the task ahead of its
+prompt (the console's `Started from Main's last commit` heading, warn) and a
+note first in the record's existing `context` (first-turn excerpts) - no
+persisted shape changed.
+
+The New task dialog makes it an offer, never a fallback: `offerTaskFromCommit`
+is a `modalConfirm` over the dialog with `cancelFirst` (Cancel focused for an
+ordinary choice), declined it leaves the refusal on the form, accepted it
+resends the same request id with the flag. `new_task` from Main's agent always
+passes the flag and names what was left out (`create(..., started={})`).
+`sync_main` keeps its refusal. `snapshot_in_place` in
+`tests/session_tasks_test.py` holds `_snapshot_into` to the clone-and-copy
+snapshot's tree in both modes (modified, staged, deleted, untracked,
+force-added, executable, symlinked, ignored and noted files), Main and the task
+repository left as they were, and the copy's refusals.
+
+See `busy_main_creation` and `leave_uncommitted_creation` in
+`tests/session_tasks_test.py`, the offer in `tests/task_config_ui_test.js` and
+the console browser suite's `--task-from-commit-only` lane.
+
+### Refresh from Main
+
+`session-task-refresh` adds POST `.../tasks/{tid}/refresh` and **Refresh from
+Main** immediately below Review changes in the task menu. Reuse the source
+snapshot and workspace guards; no branch, project, language or engine special
+cases. Refuse task deltas, staged edits (even a net-clean worktree), queued/held
+work and ignored-file collisions. Keep the task path, native conversation and
+draft; advance HEAD/index and the existing baseline to the captured Main files.
+
+The `session_task_refresh` transcript event supplies per-turn re-read guidance
+until an ordinary successful result (never a maintenance result); no persisted
+schema changes. The command adds no history stop; shared operation progress owns
+cancellation. See `tests/task_refresh_test.py`, `tests/task_menu_ui_test.js` and
+the console browser suite's `--task-refresh-only` lane.
+
+### Applying and conflicts
+
+Review tokens guard apply, Git checks refuse conflicting edits, and clone/apply
+operations block backups/upgrades. The per-review, default-on Resolve conflicts
+switch is behind additive `session-task-conflict-resolution`: only a failed
+apply check may send one follow-up through the task's ordinary conversation. The
+shared task guidance authorizes read-only Main inspection for conflict/drift
+resolution (including manual follow-ups) and supplies its current cwd on every
+turn; the resolution prompt also supplies the repository root.
+
+Prefer pinned snapshots, retain engine permissions, use `git
+--no-optional-locks` for Main inspection, and keep all edits, Git writes and
+tests inside the task copy. Pin its previous base, reviewed tree and fresh Main
+snapshot under `refs/puppy/resolve/<token>/`; advance the review baseline to
+that Main snapshot without touching either working tree/index, then require
+another user review and apply. Refused dispatch restores the old baseline.
+
+Never auto-apply unseen resolutions or retry agent turns in a loop - the one
+exception is a task the user set to Apply to Main when done, whose rounds are
+bounded. Serialize applies by repository root as well as parent id so competing
+tasks see earlier applies. Preserve snapshot coverage for records and
+independent Git objects.
+
+### Private indexes and locks
+
+Private indexes live in a folder per operation (`_private_index`, prefixes
+`PRIVATE_INDEXES`) removed with it whatever git left; each operation first
+clears what a dead one left under those names and
+`refs/puppy/snapshot/head.lock`, never git's own `index.lock` nor a folder in
+`_private_live`. Never go back to one fixed index name per purpose. Work-tree
+hashing, diffs and Main's apply check get `TREE_SECONDS` (600), and `review`
+names every step and wait through `operations.report` (`_waiting`).
+
+See `interrupted_indexes` in `tests/session_tasks_test.py` and `git_locks`/
+`relayed_operation_deadline` in `tests/operations_test.py`.
+`session_operation(sid, what)` names its holder in `_holders` (`_held_by`: what
+and since when); a look that only reads (`changes`, so the task's `status`)
+takes the lock through `_look` within `LOOK_PATIENCE` (5 s) or is refused naming
+the holder - never waits out an operation. The bridge's four lasting calls pass
+`durable_workspace_operation(..., report=(sid, what, task_id))`. When the
+caller's budget expires, `_report_late` records the outcome in a
+`session_task` row. The console renders it through `sessionTaskUpdateNode`
+as `Task operation finished: …` or `Task operation did not finish: … · <reason>`.
+
+See `large_main_snapshot` in `tests/session_tasks_test.py`,
+`looks_and_late_reports` in `tests/task_agent_test.py` and `slow_reader_input`
+in `tests/operations_test.py`.
+
+### Removing and folding
+
+Removing a task goes through `POST .../tasks/{tid}/remove` (additive
+`session-task-fold`): with `fold` on (the console's default, one checkbox that
+also governs failed/stopped tasks) `session_tasks.remove` appends one `info` row
+of subtype `session_task_archive` to Main BEFORE `web.remove_session` deletes
+the task, and a retry finds `already_folded` instead of writing twice. The
+archive is the uncapped condensed conversation (user/assistant/aside/tool
+one-liners/errors/switches, never thinking, tool results or `result` rows, so
+Main's undo scan and prompt recall ignore it) plus the file lists applied rows
+now carry as `files`.
+
+`search`, `handoff` and `session_links` render it through
+`archive_text`/`state_phrase`; the console folds it into a lazily built
+tool-card. The per-Main `session_tasks_digest.<sid>` ledger (exact `true` = on,
+default off, `tasks_digest` PATCH, "Model sees folded tasks") makes `guidance()`
+name the newest folded tasks; validate it and delete it with its session like
+the disabled ledger.
+
+### Apply when done and the task tools, in code
+
+Apply to Main when done and the task tools. The switch is the optional exact
+`session_task_auto_apply.<sid>` meta record (`{format:1, armed_at, rounds,
+resolving}`, absent = off), behind additive `session-task-auto-apply`: `POST
+.../tasks/{tid}/auto-apply {enabled}` (answers `{session}`), creation's
+`auto_apply`, and the task payload's `auto_apply` (`phase`
+working/resolving/waiting/applying/paused/held and the in-memory `note`).
+
+Validate it in `validate_persisted` (an existing task only), delete it in
+`db.delete_session`, never repair it.
+
+#### The worker
+
+`session_tasks`'s worker (one per node, started in `lifecycle`, woken by
+`wake_auto()` from `finished()` and every settled turn, polled every
+`AUTO_POLL`; every Main is a look of its own, `_auto_parent`, waited for
+`AUTO_PATIENCE` so one that is kept at it keeps no other, and a failure because
+Main's folder went is a wait, never `_give_up`) takes Main's finished, idle,
+successful armed tasks in completion order and applies them through
+`durable_workspace_operation` + `workspace_operation(root, park=True)`: the
+plain patch when `git apply --check` passes, else `_sync_snapshot`
+(`_snapshot_into`: Main's files as one commit built in the task's own
+repository - HEAD fetched, the files through a private index - the very tree
+`_copy_project`'s clone made, which a sync, a refresh and a resolution no longer
+make; only creation clones Main) + `_merge_trees` (`git merge-tree --write-tree
+--merge-base`, Git 2.40+) in the task's repository, applying `diff(snapshot,
+merged)` when clean - it can never revert Main - with the baseline set to the
+task's tree as after any apply; then `remove(..., fold=True)`.
+
+Clean ones go first; only then does `_auto_round` run for the conflicted,
+against a fresh snapshot: `_sync_checkout` writes the merge into the copy
+(markers labelled `refs/puppy/sync/task|main`, stages 1-3 unmerged in the copy's
+own index built aside and swapped in under `index.lock`, ignored-file collisions
+refused, full rollback), `_synced` moves the baseline on the event loop and
+emits `session_task_sync`, and one follow-up is sent (`_round_prompt`), at most
+`AUTO_ROUNDS` (8); `_give_up` turns the switch off with a Main row.
+
+Unmerged paths or added lines with Puppy's own markers (`MARKERS`) are never
+applied. Main counts busy whenever a turn works in its project, except a turn
+parked in the bridge's `wait` (`parked()`): `_project_busy` collects it in
+`relied` and `workspace_operation` holds that wait's return (`_hold`/`_release`,
+`HOLD_LIMIT`) until the apply is over - check and hold with no await between.
+
+#### The bridge
+
+`puppy/task_agent.py` provides the `puppy_tasks` bridge behind the additive
+`session-task-agent` capability. It checks `tool_turn_active` and uses a
+mode-0600 socket under `data/tasks/` restricted to the same user ID.
+Each driver receives `task_mcp` on prompt turns for tasks and for Main when
+Tasks is on and the project is local. Tool turns receive no bridge.
+
+`role_for` selects which tools the agent can use. Both roles have `tasks`,
+`read`, `wait` and `apply_when_done`. Main also has `changes`, `new_task`,
+`send`, `stop`, `refresh` and `remove`. A task also has `status` and
+`sync_main`. The Codex driver includes the `<puppy_task_policy>` block.
+
+Its editable policy is `system_prompt.tasks` (`DEFAULT_TASKS_SYSTEM_PROMPT`,
+Settings' **Task guidance**, drawn only for a payload carrying `tasks`). `wait`
+blocks up to `WAIT_MAX` (300) inside its call's budget less `HOLD_RESERVE` for
+`HOLD_LIMIT` (`_wait_limit`; Codex is told `CALL_SECONDS` 370), wakes for every
+published session list (`runner.sessions_changed()`, resolved by
+`broadcast_sessions`) with a look every `WAIT_LOOK_EVERY` (2 s) for what
+publishes nothing, and returns at once when the user steers the waiting turn.
+
+`read` runs through `session_links._reads` in `workers.history` (never on the
+loop), takes `view` events or turns, and `read`/`changes` name one task
+(`_one`); a folded task is named as such with its archive's seq (`_missing`).
+`create(..., caller)` and `refresh(..., caller)` exclude the blocked Main turn
+from the busy check because they only read Main. `new_task` refuses engine
+choices with the valid values.
+
+#### Mentions and the switch
+
+Mentions: `@Task-NAME-<sid>` (`taskMentionText`, the session mention's slug),
+`@All tasks`, `@New task [using <engine> [<model>] [at <effort> effort]]` (the
+spawn wizard with `kind: "task"` from its engine step, "Same as Main" first)
+and, in a task's chat, `@Apply when done` - `MENTION_TOKEN_RE`,
+`composerTaskRole`, the chat host's `tasks: true` and
+`task_agent.MAIN_INSTRUCTIONS`/`TASK_INSTRUCTIONS` stay in lockstep. The
+console's switch is the task menu's check row under Refresh from Main
+(`setTaskAutoApply`, answer landed on the list row), the New task dialog's
+`#nt-auto`, the tab's `.t-auto` drawn mark (`applyWhenDoneIcon`) and state words
+from `taskAutoLabel` (Resolving/Applying/Waiting), and the Tasks sheet's
+`taskAutoApplyLine`. See `tests/task_agent_test.py` and
+`tests/task_auto_apply_ui_test.js`.

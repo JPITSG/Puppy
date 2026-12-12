@@ -199,3 +199,81 @@ the frame filling its stage on a desktop and a phone in both themes, a tab
 switch that leaves the page as it was, a reshow that reloads it, the link, a
 wrong token and Stop. `tests/dead_mount_test.py` checks the preview routes and
 tools against a drive that hangs.
+
+## Implementation notes
+
+Previews, which replace the web servers an agent would otherwise start to show a
+page, are `puppy/previews.py` plus the turn-bound `puppy/preview_agent.py`
+bridge: `puppy_preview`, the files bridge's shape (mode-0600 same-uid socket in
+a 0700 `data/previews/`, `tool_turn_active`, refused while
+`puppy_snapshot_busy`), passed as every driver's `preview_mcp` on every prompt
+turn, never a tool turn, with `show_preview(path, name?, root?)` (a folder - its
+`index.html`, else a listing - or a file in the folder it serves; the same
+root+entry is the same preview, ID, link and token, and a reshow reloads the
+user's tab), `previews` (readOnly) and `close_preview`.
+
+Built-in `TOOL_INSTRUCTIONS`; the editable policy is
+`system_prompts.preview_prompt()` - the optional exact `preview_guidance` meta
+record (`{format:1, text}`, absent = `config.DEFAULT_PREVIEW_SYSTEM_PROMPT`, the
+default saved by deleting it, validated at startup on both runtimes and in a
+backup) rather than a config.json key, so adding it changed no node's config
+shape - in Settings → System prompt → Preview guidance (drawn only for a payload
+carrying `previews`, like Task guidance) and codex's `<puppy_preview_policy>`.
+
+### The record
+
+The record is the exact `session_previews.<sid>` (`{format:1, items:[{id, token,
+base cwd|temp, root, entry, name, created_at, shown_at}]}`, oldest first, at
+most `MAX_PREVIEWS` 20, ids and tokens unique on the node; a `cwd` root is
+relative to the session's folder so a move carries it), validated by
+`previews.register`'s startup hook and `snapshots._validate_database`, never
+repaired, deleted in `db.delete_session`.
+
+### What may be shown, in code
+
+What may be shown is `resolve` (inside the working folder - itself unless it is
+home or `/` - or strictly inside the temp folder; `_never`: the data folder
+unless the root is in it, CLI homes, hidden home entries, `SYSTEM_LOCATIONS`; no
+hidden names) and per request `_look` (`places.nearby` - a link out of the root,
+hidden or never served is the plain 404 - then `_open_inside` with `O_NOFOLLOW`;
+listings through `nearby` too); every touch through `places`, a silent drive
+a 503.
+
+### Serving, in code
+
+Every answer carries `PREVIEW_HEADERS`: `Content-Security-Policy: sandbox`
+WITHOUT `allow-same-origin` (the page never runs as the console's origin) plus
+`frame-ancestors 'self'`, nosniff, no-referrer, ACAO `*` (an opaque origin's own
+fetches are CORS), ETag/304 with `private, no-cache`, gzip up to 16 MiB, files
+up to 256 MiB in 2 MiB `places.ask` reads, a relative 301 for a folder's slash,
+no ranges. A sandboxed page's requests carry no cookie (`SameSite=Strict`), so
+the address's 192-bit token is the key: `/preview/<bid>/<token>/` on the full
+runtime only (`register_public`, `/preview/` in `auth.PUBLIC_PREFIXES`; a wrong
+token is the same 404 "Not found" naming nothing), the node's `GET|HEAD
+/api/previews/{token}/{path}` behind its own auth, relayed by
+`backends.relay_preview` (a stream under the controller's headers, ETag and gzip
+passed through with `auto_decompress` off, relative redirects only, path names
+checked first, an unreachable backend a 503 naming none).
+
+Tokens reach only the signed-in console, from `GET
+/api/sessions/{sid}/previews`; the agent and transcript see the ID
+(`puppy-preview:K3QZ`). `DELETE .../previews/{id}` is the console's Stop.
+Capability `session-previews`. `SessionHub.preview_activity` announces every
+show and close (`event` id for the two sockets, `closed`, `name`).
+
+### The console in code
+
+Console: tab type `preview` (`p:<bid>:<ID>`, `storedTabs` keeps `previewId` +
+`sid`), `PreviewView` on the browser's surfaces (bar: Reload, the folder in
+full, `pv-open` a window of its own, `pv-stop` behind a destructive confirm; the
+ident, session and state pills; a fresh `<iframe sandbox=PREVIEW_SANDBOX
+referrerpolicy=no-referrer>` per load so a reload adds no history step),
+`handlePreviewActivity` (beside its chat without focus, reload, end, a session
+window forwarding), links (`MD_URI_PATTERN` + `puppy-preview`,
+`previewLinkInto`, one read per session giving modified clicks the real
+address), `previewChipsInto` on show_preview's card, `previewIcon` in
+`toolIconNode`.
+
+A `keepAlive` view is parked and moved back with `Element.moveBefore` during a
+workspace rebuild (`movesAlive`, `viewParking`, `placeKeptViews`), so a tab
+switch never reloads its page; without `moveBefore` it reloads as before.

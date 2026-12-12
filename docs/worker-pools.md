@@ -145,3 +145,44 @@ and in `io` as well, and is expected to answer.
 
 When Puppy stops, whatever is still under way fifteen seconds after its last part
 has ended is logged and left behind.
+
+## Implementation notes
+
+Threads are pools with one kind of work each: `puppy/workers.py`, on both
+runtimes (`workers.register` first in `register_execution_api`, its `_lifecycle`
+inserted at `cleanup_ctx[0]`, so every startup hook has them). The event loop's
+default pool is also aiohttp's - every script, gzipped answer and large
+WebSocket frame goes through it, so long work filling it locks everybody out. So
+`io` (32 threads whatever the host, `install(loop)`) is for short work on
+Puppy's own bounded storage and on bytes in memory ONLY; `jobs` 16
+(`operations.to_thread` runs there), `history` 4, `host` 4, `search` 4 and
+`index` 1 take the rest, and whatever is outside Puppy's own storage belongs to
+no pool (`places`, see [drives that stop answering](silent-drives.md)).
+
+Call `await workers.<pool>.run(function, *args)`; it does not carry the caller's
+context, which cleanup relies on, and `run_in_context` is
+`operations.to_thread`'s alone. Nowhere else an executor, `asyncio.to_thread`, a
+hand-made thread or a blocking `os.waitpid` (`workers.child_exit` polls a
+child): `tests/workers_test.py` reads the sources, and its `IO_WORK` and
+`OWN_THREADS` lists are where an exception is argued for.
+
+### Lanes in code
+
+A pool bounds threads, a `Lane` callers: so many places, fewer per key, the rest
+in order on the loop (futures made when needed, never an asyncio primitive made
+at import), `Busy` after `wait` or with a full line; `run`'s place is free when
+its thread has ended, and `abandoned` asks that work to stop, while `hold` gives
+one to the caller for as long as it keeps it. Agents' conversation reads go
+through `session_links._reads` (2).
+
+### The watchdog and shutdown
+
+`Watchdog` (one daemon thread per app) asks the loop and `io` for a sign of life
+every 5 s; after 10 s it logs every pool (function names and times, never
+arguments) and every thread's stack, and on the full runtime keeps a notice with
+a `recorded` toast. It reports and never acts. Both entry points run through
+`workers.run_app(app, grace)`: accepted task and move operations are waited for
+while their drives answer (`session_tasks._kept`, asked every `LEAVE_SECONDS`,
+20), other operations that long, and `_Exit` logs and leaves whatever is left
+`EXIT_SECONDS` (15) after the last part - Python itself would wait for its
+worker threads for ever. Nothing here is persisted or configurable.

@@ -152,3 +152,35 @@ session, input on both input paths, Suppress Output following viewers and
 agents, the routes on both runtimes and the agent bridge. No Windows server,
 engine, network or quota is used. The certificate is a throwaway one made by
 the `openssl` command for the run.
+
+## Implementation notes
+
+Windows Remote Desktop is the same system: `puppy/rdp.py`'s `RdpInstance`
+subclasses `VncInstance` and replaces only the wire (`_open_stream`,
+`_handshake`, `_run`, `_request_update`, `_resize`, `_close_socket`, `_pointer`,
+`_key`, `_wheel`, `agent_scroll`, `touch`, the viewer hooks), so the registry,
+IDs, catalog, viewer socket, frames, idle timer, pane and agent tools are the
+VNC ones. `VncInstance.kind`/`protocol` name the wire in every message, payload
+(`protocol`, plus RDP's `username`, `security`, `certificate`, `server`) and
+screen line; `VncRegistry.create(protocol=, username=, width=, height=)` and
+`_request_spec` (port 3389, no display shorthand, a VNC request with a user name
+or size refused) carry it, behind the additive `rdp` capability.
+
+All stdlib: TLS through `ssl.MemoryBIO` (`_Wire`, which drains what TLS already
+buffered before reading the socket), CredSSP 2-6 with NTLMv2 and the certificate
+key bound in (the password is sealed and sent only after the server's proof
+verifies), an in-module MD4 and RC4. Never offer legacy RDP security, drawing
+orders, caches, codecs, 32 bpp or virtual channels: plain bitmaps (Interleaved
+RLE 15/16/24 and uncompressed) are all the decoder takes, decoded in runs
+(`rle_decode`, never per pixel).
+
+Suppress Output is the "nobody watching" rule (`_sync_display`: an active
+viewer, or `AGENT_ATTENTION` after an agent call). The license exchange of an
+RDS host with licensing is refused by name, not implemented. The agent bridge's
+per-tool screen parameter is `screen_id`; `@RDP <ID>` and `@RDP host[:port]
+[user [password]]` are the mentions, built by `modalVncShortcut(..., "rdp")` and
+stated in `vnc_agent.TOOL_INSTRUCTIONS` in lockstep.
+
+The console derives a tab's protocol from the catalog and its viewer status
+(`vncProtocolOf`, `SCREEN_PROTOCOLS`), never from storage. Live checks against a
+real server take its address as an argument only.

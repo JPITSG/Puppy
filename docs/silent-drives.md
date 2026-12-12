@@ -126,3 +126,58 @@ Nothing here is persisted or configurable, and there is no capability.
 `tests/dead_mount_test.py` first catches every touch of a project made by the
 event loop's own thread and then, as root with `/dev/fuse`, uses a drive that
 really hangs.
+
+## Implementation notes
+
+Places are the files and folders outside Puppy's own storage, and
+`puppy/places.py` is the ONLY way to one, in both runtimes: a drive that stops
+answering does not fail, it keeps whoever touches it in the kernel, past any
+signal - on the loop it freezes everybody, in a pool it takes the thread, and in
+Puppy's process at all it keeps the process from ending, so that a restart hangs
+(probed with FUSE: an uncollectable zombie). Never a stat, open, listdir,
+realpath, `Path.resolve`, close or program start in a project from the event
+loop, and never one from a thread that has not arrived.
+
+`await places.ask(path, function, *args, within, limit, patience)` arrives, then
+works; `places.visit(path)` is the arrival alone and answers a `Place` (`path`,
+`real`, `directory`, `foreign`), for work that then runs in `jobs`
+(`operations.to_thread`). Arriving follows the path one name at a time
+(`place_scout.follow`, links included) so the mount being touched is always
+known, and asks a foreign mount a `statvfs` (names may come from a cache).
+
+On Puppy's own mounts (`own_paths`: the root, BASE_DIR, DATA_DIR, the Python,
+and what they resolve to) a daemon thread does it and never leaves them;
+anywhere else `place_scout` does, a small `-I -S` process with the standard
+library alone, one per loop, started on first use, replaced when it dies, closed
+by `_lifecycle` - a stuck scout is simply left behind.
+
+### When a drive is silent
+
+`NotAnswering` (an OSError, so its handlers come before `except OSError`) after
+`TOUCH_SECONDS` (10), and the mount the scout stands on is *silent* (`_overdue`,
+by kernel mount id from `/proc/self/mountinfo`, so a remount is a new one) until
+that very call is back: nobody else is sent there, `_Lane`s of `MOUNT_PLACES`
+(8) hold the line, `on_return` callbacks run, and a function whose caller was
+refused never runs. Work under way is asked after every `TOUCH_SECONDS`
+(`patience` for a backup's copy).
+
+### Staying on a mount
+
+A thread that has arrived stays on that mount: `nearby(path, base)` follows a
+link found inside a project and says None when it leads to another drive, which
+then has to answer too before anybody goes there
+(`agent_notes.measure(elsewhere)` + `Monitor.note_there`, a worktree's
+`session_git._LeadsTo`), and `mounted(path)` knows a mount point without
+touching it; `launch(place, argv)` starts a program in a foreign folder through
+`/bin/sh` (`cd -- "$0" && exec "$@"`), and git is always `git -C <folder>`,
+never `cwd=`: a child that enters the folder before it is the program still
+holds Puppy's listening socket, and the loop waits for it.
+
+Locks shared with the loop are never held over a named path (`web_tls._lock`),
+and waiting for one in a thread is bounded (`shared_files._session_lock`).
+Refusals are 409 with the reason, 503 for a tool image. Known limits, described
+above: work already inside a drive when it dies keeps its thread; own storage is
+expected to answer. See `tests/places_test.py` and `tests/dead_mount_test.py`
+(its `Guard` catches a touch from the loop's thread and any program started
+inside a project - add a new route or job that touches one to its
+`reading()`/`needing()`).

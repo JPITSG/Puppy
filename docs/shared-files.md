@@ -191,3 +191,61 @@ of it.
 - `python3 tests/console_browser_test.py --shared-files-only`: real layout on
   a desktop and a phone in both themes and real downloads checked byte for
   byte.
+
+## Implementation notes
+
+Files an agent shares as links that download are `puppy/shared_files.py` plus
+the turn-bound `puppy/files_agent.py` bridge (`puppy_files`, one tool
+`share_file(path, name?)`, like the browser, terminal and session bridges:
+mode-0600 same-uid socket in a 0700 `data/files/`, `tool_turn_active`, refused
+while `puppy_snapshot_busy`; built-in `TOOL_INSTRUCTIONS`/`ENGINE_GUIDANCE`, no
+setting - codex's `<puppy_files_policy>` block), passed as every driver's
+`files_mcp` on every prompt turn, never a tool turn.
+
+`share` copies one regular file (`resolve_source`: the raw execution cwd or
+`temp_root()`; never `DATA_DIR` unless the cwd is inside it and the file inside
+the cwd, never `terminal.cli_home_root()`, never a hidden entry directly in
+`$HOME` unless the cwd is in it, never `SYSTEM_LOCATIONS`; `_open_source` walks
+the resolved path with `O_NOFOLLOW` and matches dev/inode) into
+`data/uploads/<sid>/f<32 hex>/<name>` (`FILE_ID`, 0700/0600, `O_EXCL`, fsynced;
+`file_name` is the agent's name or the given path's basename, never URL-decoded,
+Cc/Cf made `_`), one share at a time per session (`_session_lock`), reusing an
+identical name+size+sha256 share - every byte read once at most: hashed while
+copied, an untouched source known by its identity (`_identity`, remembered only
+when `SETTLED_SECONDS` older than the read, for coarse clocks), earlier shares'
+digests remembered in memory (`_known`, `KNOWN_SHARES`) and read once per
+process otherwise, a duplicate copy dropped before its fsync, and the source
+hashed first only when no copy would fit - capped by `MAX_FILE_BYTES` 256 MiB,
+`MAX_SESSION_BYTES` 1 GiB and `MAX_TURN_SHARES` 20, and answers
+`[name](puppy-file:<id>)` for the agent to write.
+
+The copy counts in `uploads._active_uploads` until its thread ends (released
+through `call_soon_threadsafe`, never by the waiting request). Not an upload id,
+so never orphan-swept nor served by the upload routes; deleted with the session,
+in backups with the uploads tree, moved to Main by `shared_files.adopt` in
+`session_tasks.remove` when folding.
+
+### Routes in code
+
+Routes on both runtimes behind the additive `session-shared-files` capability:
+`GET /api/sessions/{sid}/files` (list) and `GET|HEAD .../files/{id}` - only ever
+`DOWNLOAD_HEADERS` (octet-stream, attachment with RFC 5987 name, nosniff,
+`default-src 'none'; sandbox`, private no-store, CORP, no-referrer) through
+`FileResponse`. `backends.proxy` streams these through `_proxy_download`
+(`SHARED_FILE_PROXY_PATH`) with the controller's own download headers, failover
+only before the backend answers, a mid-file failure closing the connection so it
+never completes short; every buffered relay adds `RELAY_SAFETY_HEADERS`.
+
+### The console in code
+
+The console: `MD_URI_PATTERN` (DOMPurify 3.1.6's own rule plus `puppy-file`),
+`decorateMarkdownLinks(root, source)` with a `{bid, sid}` source at the
+assistant bubble, the task archive and a schedule run's answer (no source, an
+incapable backend: words only), the shared-files section before
+`PLAIN_CODE_LANGS` (`sharedFileRecord`, one batched list read per session,
+`paintSharedFileLink`'s unavailable state, `sharedFileClick` explaining instead
+of downloading), the share tool's card chips by `/share_file$/` on the tool name
+(`sharedFileChipsInto`) and `toolIconNode`'s download glyph.
+
+See `tests/shared_files_test.py`, `tests/shared_files_ui_test.js` and the
+console browser suite's `--shared-files-only` lane.
