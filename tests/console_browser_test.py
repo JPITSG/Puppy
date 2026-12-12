@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 import shlex
 import shutil
+import socket
 import stat
 import sys
 import time
@@ -29,6 +30,7 @@ from tests.scratch import private_root
 ROOT = private_root("console-")
 os.environ["PUPPY_DATA"] = str(ROOT / "data")
 
+import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from puppy import agent_notes, auth, backends, browser, config, db, host_metrics, notices, runner, search, session_directories, session_git, session_tasks, session_aliases, terminal, token_usage, uploads, workspaces
@@ -2128,6 +2130,141 @@ async def avif_attachment_checks(instance):
     await until(instance, "demoView.composer.attachments.length === 0")
     shutil.rmtree(source.parent, ignore_errors=True)
     print("avif attachment checks passed")
+
+
+async def upload_progress_checks(instance):
+    """An uploading chip says how far its file has got. Four files picked
+    through the prompt box's own file input to a node that reads them slowly,
+    on a desktop and a phone in both themes: every chip's figure
+    climbs from the browser's own account of the bytes it has sent, in the
+    chip that was there, and never says 100%. On a wide picture it stands
+    after the word, on a narrower one and a sliver alone, always whole inside
+    the picture; a file card carries it before the size. Nothing moves while
+    it counts, nor when it goes. UPLOAD_SHOT names a directory to save what
+    each looks like."""
+    page = instance.page_session
+    shots = os.environ.get("UPLOAD_SHOT")
+    lane = ROOT / "upload-lane"
+    lane.mkdir(parents=True, exist_ok=True)
+    # more than the sockets between them hold, after a PNG's end where nothing reads it
+    ballast = os.urandom(7 << 20)
+    files = []
+    for name, width, height, colour in (("wide.png", 960, 540, (88, 126, 170)), ("photo.png", 800, 600, (150, 120, 92)),
+                                        ("tall.png", 450, 1000, (104, 140, 104))):
+        (lane / name).write_bytes(demo_png(width, height, colour) + ballast)
+        files.append(str(lane / name))
+    (lane / "notes.txt").write_bytes(ballast)
+    files.append(str(lane / "notes.txt"))
+    boxes = """demoView.composer.attachments.map(a => {
+        const chip = [...demoView.composer.attachStrip.children].find(c => c._attachment === a);
+        const box = n => { if (!n || getComputedStyle(n).display === 'none') return null;
+            const r = n.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+        const size = chip.querySelector('.attach-file-size');
+        return {name: a.name, same: chip === uploadSeen[a.name].chip, chip: box(chip),
+            picture: box(chip.querySelector('.attach-thumb')), note: box(chip.querySelector('.attach-note')),
+            word: box(chip.querySelector('.attach-word')), figure: box(chip.querySelector('.attach-percent')),
+            shown: chip.querySelector('.attach-percent')?.textContent || '', size: size ? size.textContent : '',
+            bytes: fmtBytes(a.size), sizeBox: box(size),
+            view: !!chip.querySelector('.attach-view') && document.elementFromPoint(
+                (box(chip)[0] + box(chip)[2]) / 2, box(chip)[3] - 10)?.closest('.attach-view') !== null}; })"""
+
+    # The node's end of an upload, taken a little at a time while `slow` is
+    # on, from a socket that holds little: the rest waits in the browser,
+    # whose count is of what has left it.
+    slow, read_chunks = [False], aiohttp.StreamReader.iter_chunked
+
+    def read_slowly(reader, size):
+        async def chunks():
+            connection = reader._protocol.transport
+            if slow[0] and connection is not None:
+                connection.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+            async for chunk in read_chunks(reader, 32 * 1024):
+                if slow[0]:
+                    await asyncio.sleep(0.03)
+                yield chunk
+        return chunks()
+
+    aiohttp.StreamReader.iter_chunked = read_slowly
+    try:
+        for width, height, scale, mobile, theme in ((1440, 900, 1, False, "dark"), (1440, 900, 1, False, "light"),
+                                                    (390, 844, 2, True, "dark"), (360, 740, 2, True, "light")):
+            where = (width, theme)
+            await instance.call("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile}, session=page)
+            await evaluate(instance, "applyTheme(" + json.dumps(theme) + "); if (typeof closeDrawer === 'function')"
+                                     " closeDrawer(); demoView.composer.replace(''); true")
+            slow[0] = True
+            # each chip's own element as it is first drawn, and every figure it ever showed
+            await evaluate(instance, """(() => { window.uploadSeen = {};
+                const strip = demoView.composer.attachStrip;
+                const note = () => { for (const chip of strip.children) {
+                    const a = chip._attachment, figure = chip.querySelector('.attach-percent');
+                    if (!a || !figure) continue;
+                    const seen = uploadSeen[a.name] ||= {figures: []};
+                    seen.chip = chip;
+                    if (seen.figures.at(-1) !== figure.textContent) seen.figures.push(figure.textContent);
+                } };
+                window.uploadWatch = new MutationObserver(note);
+                uploadWatch.observe(strip, {childList: true, subtree: true, characterData: true});
+                return true; })()""")
+            handle = await instance.call("Runtime.evaluate", {"expression": "demoView.composer.fileInput"}, session=page)
+            await instance.call("DOM.setFileInputFiles", {
+                "files": files, "objectId": handle["result"]["objectId"]}, session=page)
+            await until(instance, "demoView.composer.attachments.length === 4 && "
+                                  "Object.values(uploadSeen).every(seen => seen.figures.length >= 4)")
+            climbed = await evaluate(instance, """Object.values(uploadSeen)
+                .map(seen => seen.figures.map(figure => parseInt(figure, 10)))""")
+            for seen in climbed:
+                assert seen[0] == 0 and seen == sorted(seen) and len(set(seen)) == len(seen) and seen[-1] <= 99, \
+                    ("the figure climbs", where, climbed)
+            mid = await evaluate(instance, boxes)
+            if shots:
+                data = await instance.call("Page.captureScreenshot", {"format": "png"}, session=page)
+                Path(shots, "upload-{}-{}.png".format(width, theme)).write_bytes(base64.b64decode(data["data"]))
+            # one digit and two, read in one go so no progress lands between
+            figures = await evaluate(instance, """[0, 7, 10, 42, 99].map(n => {
+                for (const a of demoView.composer.attachments)
+                    demoView.composer.showUploadProgress(a, n, 100);
+                return """ + boxes + "; })")
+            for row in figures:
+                for a, b in zip(row, figures[0]):
+                    assert a["same"] and [a["chip"], a["note"], a["word"], a["figure"], a["sizeBox"]] == \
+                        [b["chip"], b["note"], b["word"], b["figure"], b["sizeBox"]], ("nothing moves", where, a, b)
+            assert [[a["shown"] for a in row] for row in figures] == [[str(n) + "%"] * 4 for n in (0, 7, 10, 42, 99)]
+            for a in mid:
+                assert a["same"] and a["shown"].endswith("%") and 0 < int(a["shown"][:-1]) <= 99, (where, a)
+                if a["name"] == "notes.txt":
+                    assert a["size"] == "Uploading {} · {}".format(a["shown"], a["bytes"]), (where, a)
+                    assert a["sizeBox"][3] - a["sizeBox"][1] < 16, ("on one line", where, a)
+                    assert a["sizeBox"][2] <= a["chip"][2] - 28, ("clear of the remove button", where, a)
+                    continue
+                picture, box, figure = a["picture"], a["note"], a["figure"]
+                assert picture[0] <= box[0] and box[2] <= picture[2] and box[3] <= picture[3] - 3, \
+                    ("the note is whole, inside its picture", where, a)
+                assert box[0] <= figure[0] and figure[2] <= box[2], ("and the figure in the note", where, a)
+                assert a["view"], ("a press on the note is a press on the picture", where, a)
+                assert bool(a["word"]) == (a["name"] == "wide.png"), ("the word where there is room", where, a)
+                if a["name"] == "tall.png":
+                    assert abs((box[0] + box[2]) - (picture[0] + picture[2])) <= 1, ("centred on a sliver", where, a)
+                else:
+                    assert abs(box[0] - picture[0] - 4) < 0.6, (where, a)
+            slow[0] = False
+            await until(instance, "!demoView.composer.sendBlocker() && demoView.composer.attachments.every(a => a.path)")
+            done = await evaluate(instance, """({left: demoView.composer.attachStrip.querySelectorAll('.attach-percent,.attach-state').length,
+                chips: [...demoView.composer.attachStrip.children].map(c => { const r = c.getBoundingClientRect();
+                    return [r.left, r.top, r.right, r.bottom]; })})""")
+            assert done["left"] == 0, ("the note goes with the upload", where, done)
+            assert done["chips"] == [a["chip"] for a in mid], ("and leaves every chip where it was", where, done, mid)
+            await evaluate(instance, "uploadWatch.disconnect(); for (const a of [...demoView.composer.attachments])"
+                                     " demoView.composer.removeAttachment(a, true); demoView.composer.replace(''); true")
+    finally:
+        aiohttp.StreamReader.iter_chunked = read_chunks
+        await evaluate(instance, "if (window.uploadWatch) uploadWatch.disconnect(); delete window.uploadSeen;"
+                                 " delete window.uploadWatch; applyTheme('dark'); true")
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=page)
+        shutil.rmtree(lane, ignore_errors=True)
+    print("upload progress checks passed")
 
 
 async def composer_resize_checks(instance):
@@ -8501,17 +8638,17 @@ async def attachment_steering_checks(instance, hub):
             await evaluate(instance, """demoView.composer.uploadFile(new File(['Original'], 'first.txt', {type:'text/plain'}))""")
             await until(instance, "!demoView.composer.sendBlocker()")
             await evaluate(instance, """attachmentProbe.body=null; demoView.steer();
-                attachmentProbe.fetch=window.fetch;
-                window.fetch=(url,opts)=>String(url).endsWith('/upload') ? new Promise((resolve,reject)=>{
-                    attachmentProbe.upload=()=>attachmentProbe.fetch.call(window,url,opts).then(resolve,reject);
-                }) : attachmentProbe.fetch.call(window,url,opts);
+                attachmentProbe.post=window.postUpload;
+                window.postUpload=(url,opts)=>new Promise((resolve,reject)=>{
+                    attachmentProbe.upload=()=>attachmentProbe.post(url,opts).then(resolve,reject);
+                });
                 demoView.composer.uploadFile(new File(['Next'], 'second.txt', {type:'text/plain'})); true""")
             await until(instance, "!!attachmentProbe.body && !!attachmentProbe.upload")
             assert await evaluate(instance, "demoView.composer.attachments[1].uploading && demoView.steerBtn.disabled")
             await evaluate(instance, "attachmentProbe.release({ok:true,status:'sent'}); true")
             await until(instance, "!demoView.steerPending")
             assert await evaluate(instance, "demoView.composer.attachments.length===2 && demoView.composer.attachments[1].uploading")
-            await evaluate(instance, "window.fetch=attachmentProbe.fetch; attachmentProbe.upload(); true")
+            await evaluate(instance, "window.postUpload=attachmentProbe.post; attachmentProbe.upload(); true")
             await until(instance, "!demoView.composer.sendBlocker() && !demoView.steerBtn.disabled")
             assert await evaluate(instance, "demoView.composer.attachments[1].name==='second.txt'")
     finally:
@@ -8519,7 +8656,7 @@ async def attachment_steering_checks(instance, hub):
             setattr(hub, key, value)
         for viewer in list(hub.watchers):
             await hub.attach_with_snapshot(viewer)
-        await evaluate(instance, """if(attachmentProbe.fetch) window.fetch=attachmentProbe.fetch;
+        await evaluate(instance, """if(attachmentProbe.post) window.postUpload=attachmentProbe.post;
             demoView.sendActiveTurnControl=attachmentProbe.send;
             demoView.composer.replace(attachmentProbe.draft); demoView.saveDraft();
             demoView.status='idle'; demoView.setSteeringState({}); demoView.updateRunState();
@@ -12930,6 +13067,9 @@ async def main(args):
             if args.avif_only:
                 await avif_attachment_checks(instances[0])
                 return
+            if args.upload_progress_only:
+                await upload_progress_checks(instances[0])
+                return
             if args.composer_resize_only:
                 await composer_resize_checks(instances[0])
                 return
@@ -13020,6 +13160,7 @@ async def main(args):
             await shared_file_checks(instances[0])
             await preview_checks(instances[0], sid)
             await avif_attachment_checks(instances[0])
+            await upload_progress_checks(instances[0])
             await composer_resize_checks(instances[0])
             await task_tools_checks(instances[0])
             await task_from_commit_checks(instances[0])
@@ -13067,6 +13208,7 @@ if __name__ == "__main__":
     parser.add_argument("--folder-pause-only", action="store_true")
     parser.add_argument("--avif-only", action="store_true")
     parser.add_argument("--composer-resize-only", action="store_true")
+    parser.add_argument("--upload-progress-only", action="store_true")
     parser.add_argument("--popout-only", action="store_true")
     parser.add_argument("--running-only", action="store_true")
     parser.add_argument("--background-tasks-only", action="store_true")

@@ -297,4 +297,45 @@ function fire(node, type, init = {}) {
   return event;
 }
 
-module.exports = { FakeDocument, FakeElement, FakeEvent, fire };
+/* The XMLHttpRequest an upload goes over, under the test's hand: every one
+   sent is given to `began` as { url, init, progress, resolve, fail }, where
+   `init` reads like a fetch's, `progress` says how many bytes have gone,
+   `resolve` takes a fetch-shaped answer and `fail` ends it with none. An
+   aborted one answers nothing more, as in a browser. */
+function fakeUploads(began) {
+  return class FakeXMLHttpRequest {
+    constructor() { this.upload = {}; this.status = 0; this.responseText = ""; this.responseURL = ""; }
+    open(method, url) {
+      this.init = { method, headers: {}, body: null, signal: { aborted: false } };
+      this.url = url;
+    }
+    setRequestHeader(name, value) { this.init.headers[name] = value; }
+    send(body) {
+      this.init.body = body;
+      const ended = () => this.ended || !(this.ended = true);
+      began({
+        url: this.url, init: this.init,
+        progress: (loaded, total) => {
+          if (!this.ended && this.upload.onprogress) this.upload.onprogress({ loaded, total, lengthComputable: true });
+        },
+        resolve: async response => {
+          const body = await response.json();
+          if (ended()) return;
+          this.status = response.status;
+          this.responseURL = "https://puppy.example" + (response.url || this.url);
+          this.responseText = JSON.stringify(body);
+          this.onload();
+        },
+        fail: () => { if (!ended()) this.onerror(); },
+      });
+    }
+    abort() {
+      this.init.signal.aborted = true;
+      if (this.ended) return;
+      this.ended = true;
+      this.onabort();
+    }
+  };
+}
+
+module.exports = { FakeDocument, FakeElement, FakeEvent, fakeUploads, fire };

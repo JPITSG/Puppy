@@ -9,7 +9,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
-const { FakeDocument, FakeEvent, fire } = require("./fake_dom.js");
+const { FakeDocument, FakeEvent, fakeUploads, fire } = require("./fake_dom.js");
 const source = fs.readFileSync(path.join(__dirname, "../puppy/static/app.js"), "utf8");
 const between = (from, to) => {
   const start = source.indexOf(from), end = source.indexOf(to, start);
@@ -97,7 +97,7 @@ const context = vm.createContext({
   Event: FakeEvent, console, crypto: require("node:crypto").webcrypto,
   URL: { createObjectURL: () => "blob:fake", revokeObjectURL: () => {} },
   AbortController, setTimeout, clearTimeout, getComputedStyle: () => ({}),
-  fetch: (url, init) => new Promise(resolve => fetches.push({ url, init, resolve })),
+  XMLHttpRequest: fakeUploads(upload => fetches.push(upload)),
   refreshChoiceSelect, provSpec, renderSidebar, enginePayloadListeners, state, sessionsFor, modal, api,
   modalConfirm,
   rememberEnginePayload, ENGINE_POLL_TIMEOUT,

@@ -13,6 +13,19 @@ the "@" mention list, attachment handling (paste, drop, +, previews, marker
 lines), sent-message recall, spelling or the key contract. Change the class (and
 `tests/composer_ui_test.js`), not one host, so every box picks it up.
 
+### Uploads
+
+An upload goes over `postUpload`, an XMLHttpRequest because fetch cannot report
+what it has sent: `showUploadProgress` writes the whole percent over the chip's
+own `.attach-percent` - never a `renderAttachments`, which persists the draft -
+and keeps it on the attachment for a strip rebuilt meanwhile; 99 is the most it
+says, the node's answer is the rest. `.attach-state` is a layer sized to the
+chip so its container query can drop the word on a picture too narrow for both;
+nothing moves while it counts.
+
+Loopback sockets hold ~6 MB, so a test that wants a real climb reads slowly (the
+console browser suite's `--upload-progress-only` lane, `UPLOAD_SHOT=<dir>`).
+
 ### The folder list
 
 A word opening with `./` or `../` (`composerFolderContext`) opens the folder

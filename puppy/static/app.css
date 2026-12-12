@@ -2376,9 +2376,19 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .attach-chip .attach-view .attach-thumb{transition:transform var(--t-slow) var(--ease),filter var(--t-base) var(--ease)}
 @media (hover:hover){.attach-chip .attach-view:hover .attach-thumb{transform:scale(1.04);filter:brightness(1.06)}}
 .attach-chip .attach-view:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
-.attach-chip .attach-state{
-  position:absolute;left:4px;bottom:4px;padding:3px 5px;border-radius:var(--btn-r);pointer-events:none;
-  background:rgba(6,9,14,.72);color:#fff;font:var(--fs-2xs)/1 var(--mono);letter-spacing:.03em;
+/* An uploading picture's note. Its layer covers the chip only to be the size
+   the note is fitted to: a picture too narrow for "Uploading 42%" keeps the
+   figure, which is what changes, and a sliver centres it. The figure is as
+   wide at 7% as at 42%, so nothing moves while it counts. */
+.attach-chip .attach-state{position:absolute;inset:0;pointer-events:none;container:attach-state/inline-size}
+.attach-note{
+  position:absolute;left:4px;bottom:4px;display:flex;gap:4px;padding:3px 4px;border-radius:var(--btn-r);
+  background:rgba(6,9,14,.72);color:#fff;font:var(--fs-2xs)/1 var(--mono);letter-spacing:.03em;white-space:nowrap;
+}
+.attach-percent{display:inline-block;min-width:3ch;letter-spacing:0;text-align:right}
+@container attach-state (max-width:92px){.attach-word{display:none}}
+@container attach-state (max-width:36px){
+  .attach-note{left:50%;padding:3px 2px;letter-spacing:0;transform:translateX(-50%)}
 }
 .attach-chip.file{
   width:min(230px,72vw);min-width:145px;min-height:54px;align-items:center;gap:8px;

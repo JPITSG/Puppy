@@ -549,8 +549,9 @@ list, its build script and the rules behind every correction are described in
 
 **Attachments** go in with the `+` button, a paste, or a drop from your file
 manager: images, documents, archives, source, anything. Files stream straight to
-the session's backend and stay private under `data/uploads/`. Images preview in
-the transcript. An AVIF picture, which none of the engines can open, is
+the session's backend, each one's preview or card showing the percentage sent
+so far, and stay private under `data/uploads/`. Images preview in the
+transcript. An AVIF picture, which none of the engines can open, is
 converted by the browser as it is attached: the session receives a PNG of it at
 its own size and under its own name (a JPEG when the PNG would pass the
 backend's upload limit), so it previews, opens and takes marks like any other

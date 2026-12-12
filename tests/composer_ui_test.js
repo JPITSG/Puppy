@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
-const { FakeDocument, FakeElement, FakeEvent, fire } = require("./fake_dom.js");
+const { FakeDocument, FakeElement, FakeEvent, fakeUploads, fire } = require("./fake_dom.js");
 const source = fs.readFileSync(path.join(__dirname, "../puppy/static/app.js"), "utf8");
 const between = (from, to) => {
   const start = source.indexOf(from), end = source.indexOf(to, start);
@@ -94,7 +94,7 @@ const context = vm.createContext({
   Event: FakeEvent, console,
   URL: { createObjectURL: () => "blob:fake-" + (++blobs), revokeObjectURL: () => {} },
   AbortController, setTimeout, clearTimeout, getComputedStyle: () => ({}),
-  fetch: (url, init) => new Promise(resolve => calls.fetch.push({ url, init, resolve })),
+  XMLHttpRequest: fakeUploads(upload => calls.fetch.push(upload)),
   api: async (bid, route, options = {}) => {
     calls.api.push({ bid, route, ...options });
     if (route.endsWith('/loop')) {
@@ -1295,7 +1295,17 @@ const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE")
   mark = calls.api.length;
   late.composer.destroy({ discardUploads: true });
   assert.ok(pending.init.signal.aborted);
-  const idl = completeUpload(pending);
+  completeUpload(pending);
+  await settle();
+  assert.deepEqual(deletes(mark), [], "a cancelled upload answers nothing more");
+  // one that cannot be cancelled is discarded when its answer comes
+  const landed = makeBox();
+  paste(landed.ta);
+  const landing = calls.fetch[calls.fetch.length - 1];
+  landed.composer.attachments[0].controller = null;
+  mark = calls.api.length;
+  landed.composer.destroy({ discardUploads: true });
+  const idl = completeUpload(landing);
   await settle();
   assert.deepEqual(deletes(mark), [`sessions/10/upload/${idl}`]);
   assert.equal(document.listeners.selectionchange.length, Composer.live.size,
@@ -2211,6 +2221,110 @@ const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE")
     FakeElement.prototype.getContext = savedContext;
     FakeElement.prototype.toBlob = savedBlob;
   }
+  /* How far each upload has got stands in its chip: written over the figure
+     that is there, never by rebuilding the strip, and never 100% before the
+     node has answered. */
+  {
+    const box = makeBox();
+    const from = calls.fetch.length;
+    paste(box.ta);
+    const upload = calls.fetch[from];
+    const chips = () => box.box.querySelectorAll(".attach-chip");
+    const figure = (at = 0) => chips()[at].querySelector(".attach-percent").textContent;
+    const chip = chips()[0];
+    assert.equal(upload.init.method, "POST");
+    assert.equal(chip.querySelector(".attach-state").textContent, "Uploading0%", "the word and the figure, apart in the note");
+    assert.equal(chip.querySelector(".attach-word").textContent, "Uploading");
+    const updated = box.events.updated, edited = box.events.edited;
+    for (const [sent, total, shown] of [[0, 1000, "0%"], [68, 1000, "6%"], [429, 1000, "42%"], [999, 1000, "99%"],
+                                        [1000, 1000, "99%"]]) {
+      upload.progress(sent, total);
+      assert.equal(figure(), shown, sent + " of " + total);
+    }
+    assert.ok(chips()[0] === chip, "the chip is the same one all along");
+    assert.deepEqual([box.events.updated, box.events.edited], [updated, edited], "and the host hears of nothing");
+    upload.progress(5, 0);
+    assert.equal(figure(), "99%", "a total nobody knows says nothing");
+
+    // a second file rebuilds the strip: each keeps its own figure, a file card too
+    upload.progress(500, 1000);
+    const notes = { name: "notes.txt", size: 5, type: "text/plain" };
+    paste(box.ta, notes);
+    const other = calls.fetch[from + 1];
+    assert.equal(figure(0), "50%", "the rebuilt chip draws what its upload had reached");
+    assert.equal(chips()[1].querySelector(".attach-file-size").textContent, "Uploading 0% · 5 B");
+    other.progress(3, 10);
+    assert.equal(chips()[1].querySelector(".attach-file-size").textContent, "Uploading 30% · 5 B");
+    upload.progress(750, 1000);
+    assert.deepEqual([figure(0), figure(1)], ["75%", "30%"]);
+
+    // the picture ahead of it removed: its figure is still found, and the cancelled one says nothing
+    let toasts = calls.toasts.length;
+    chips()[0].querySelector(".attach-x").onclick();
+    assert.ok(upload.init.signal.aborted, "removing a chip stops its upload");
+    upload.progress(900, 1000);
+    other.progress(6, 10);
+    assert.equal(chips().length, 1);
+    assert.equal(figure(0), "60%");
+    await settle();
+    assert.equal(calls.toasts.length, toasts, "a cancelled upload is no failure");
+
+    // stored: the figure goes with the word
+    completeUpload(other);
+    await settle();
+    assert.equal(box.box.querySelector(".attach-percent"), null);
+    assert.equal(chips()[0].querySelector(".attach-file-size").textContent, "5 B");
+    box.composer.take();
+
+    // a picture whose preview fails while it uploads becomes the card, at its own figure
+    paste(box.ta);
+    const broken = calls.fetch.at(-1);
+    broken.progress(1, 4);
+    chips()[0].querySelector(".attach-thumb").onerror();
+    assert.equal(chips()[0].querySelector(".attach-file-size").textContent, "Uploading 25% · 5 B");
+    broken.progress(2, 4);
+    assert.equal(chips()[0].querySelector(".attach-file-size").textContent, "Uploading 50% · 5 B");
+    completeUpload(broken);
+    await settle();
+    box.composer.take();
+
+    // no answer, a refusal, an answer that is not one, and one from somewhere else
+    for (const [end, reason] of [
+      [entry => entry.fail(), "the connection was lost"],
+      [entry => entry.resolve({ ok: false, status: 413, json: async () => ({ error: "too large" }) }), "too large"],
+      [entry => entry.resolve({ ok: false, status: 502, json: async () => null }), "HTTP 502"],
+      [entry => entry.resolve({ ok: true, status: 200, json: async () => null }), "backend returned an invalid upload response"],
+      [entry => entry.resolve({ ok: true, status: 200, url: "/login", json: async () => ({ path: "/x", upload_id: "1" }) }),
+        "the upload was redirected"],
+    ]) {
+      toasts = calls.toasts.length;
+      paste(box.ta);
+      calls.fetch.at(-1).progress(1, 2);
+      end(calls.fetch.at(-1));
+      await settle();
+      assert.equal(box.composer.attachments.length, 0, reason);
+      assert.deepEqual(calls.toasts.slice(toasts).map(t => t.text), ["Could not upload shot.png · " + reason]);
+    }
+
+    // a marked copy counts from its own start
+    paste(box.ta);
+    calls.fetch.at(-1).progress(9, 10);
+    completeUpload(calls.fetch.at(-1));
+    await settle();
+    const savedMarks = context.imageWithMarks;
+    context.imageWithMarks = async () => ({ type: "image/png", size: 9 });
+    const at = calls.fetch.length;
+    box.composer.applyMarks(box.composer.attachments[0], [{ kind: "box", w: 6, x: 1, y: 1, width: 5, height: 5 }]);
+    assert.equal(figure(), "0%");
+    await settle();
+    calls.fetch[at].progress(1, 3);
+    assert.equal(figure(), "33%");
+    completeUpload(calls.fetch[at]);
+    await settle();
+    assert.equal(box.box.querySelector(".attach-percent"), null);
+    context.imageWithMarks = savedMarks;
+    box.composer.destroy();
+  }
   /* A chat's box is drawn taller by its top edge: the grip is the chat
      host's alone, follows a drag between one line and the room its host
      leaves, and lets the size go on a double click and with every send. */
@@ -2289,6 +2403,8 @@ const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE")
   console.log("PASS: a chat's box is drawn taller or shorter by its top edge, between one line and the host's " +
               "room, and a double click or any send (Enter, Queue, Steer, Ask) hands back its condensed size");
 
+  console.log("PASS: an uploading chip counts its own percentage in place - on a picture, a file card, a rebuilt " +
+    "strip and a marked copy - never 100% before the node answers, and every way an upload ends is said once");
   console.log("PASS: an AVIF is drawn and sent as a PNG of the picture (a JPEG on white past the upload limit), " +
               "previewed, marked and sent as an image; untyped .avif names count; one the browser cannot draw or " +
               "that fits neither way goes as the file it is with the reason; one let go mid-draw sends nothing");

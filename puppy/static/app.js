@@ -17863,8 +17863,7 @@ class Composer {
     const controller = attachment.controller;
     const under = attachment.original ? storedUpload(attachment.original.path) : null;
     try {
-      const response = await fetch(apiPath(this.host.bid, `sessions/${this.host.sid}/upload`), {
-        method: "POST",
+      const response = await postUpload(apiPath(this.host.bid, `sessions/${this.host.sid}/upload`), {
         headers: {
           "Content-Type": attachment.contentType,
           "X-Puppy-Filename": encodeURIComponent(attachment.name),
@@ -17872,10 +17871,10 @@ class Composer {
           ...(under && under.sid === Number(this.host.sid) ? { "X-Puppy-Original": under.id } : {}),
         },
         body: file,
-        redirect: "error",
-        ...(controller ? { signal: controller.signal } : {}),
+        signal: controller ? controller.signal : null,
+        progress: (sent, total) => this.showUploadProgress(attachment, sent, total),
       });
-      const result = await response.json().catch(() => null);
+      const result = response.result;
       const policy = rememberUploadSettings(this.host.bid, result && result.uploads);
       if (policy) this.uploadPolicy = policy;
       if (!response.ok) throw new Error((result && result.error) || `HTTP ${response.status}`);
@@ -17901,6 +17900,20 @@ class Composer {
     } catch (error) {
       return { error, aborted: !!(controller && controller.signal.aborted) };
     }
+  }
+
+  /* How far one upload has got, written over the figure its chip already
+     shows: the strip is never rebuilt for it, and one that is meanwhile
+     draws the same figure. It stops at 99 - the node still has to store the
+     last bytes and answer, and that answer is what ends the upload. */
+  showUploadProgress(attachment, sent, total) {
+    if (attachment.removed || !attachment.uploading || !(total > 0)) return;
+    const percent = Math.max(0, Math.min(99, Math.floor(sent / total * 100)));
+    if (percent === attachment.percent) return;
+    attachment.percent = percent;
+    const chip = [...this.attachStrip.children].find(node => node._attachment === attachment);
+    const figure = chip && chip.querySelector(".attach-percent");
+    if (figure) figure.textContent = percent + "%";
   }
 
   /* `after` is an earlier discard to wait for: a node keeps a picture while
@@ -18038,6 +18051,7 @@ class Composer {
       const chip = attachmentChipNode(a, a.preview
         ? (a.url || uploadPreviewUrl(this.host.bid, a.path)) : "", a.uploading,
         {checkUrl: a.path ? uploadPreviewUrl(this.host.bid, a.path) : ""});
+      chip._attachment = a;
       const view = chip.querySelector(".attach-view");
       if (view) {
         const markable = this.markable(a), shown = markable && a.original || a;   // what the viewer opens
@@ -19171,20 +19185,61 @@ function parseAttachmentMarker(line) {
 
 /* Markers are the message's trailing block; anything above them is the prose the
    composer should show. A message that was only attachments recalls as chips. */
+/* One file's bytes POSTed with the sending watched, which fetch has no way
+   to do: `progress(sent, total)` as they go, then the status and the JSON the
+   node answered with (null when it was none). Rejects when there is no
+   answer, on the signal's abort, and on a redirect - an upload belongs to
+   the address it was sent to. */
+function postUpload(url, { headers, body, signal, progress }) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) { reject(new Error("cancelled")); return; }
+    const xhr = new XMLHttpRequest();
+    const stop = () => xhr.abort();
+    const settle = (finish, value) => {
+      if (signal) signal.removeEventListener("abort", stop);
+      finish(value);
+    };
+    xhr.open("POST", url);
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    xhr.upload.onprogress = event => progress(event.loaded, event.total);
+    xhr.onload = () => {
+      if (xhr.responseURL && !xhr.responseURL.endsWith(url)) {
+        settle(reject, new Error("the upload was redirected"));
+        return;
+      }
+      let result = null;
+      try { result = JSON.parse(xhr.responseText); } catch (_) { /* the status says what it can */ }
+      settle(resolve, { ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, result });
+    };
+    xhr.onerror = () => settle(reject, new Error("the connection was lost"));
+    xhr.onabort = () => settle(reject, new Error("cancelled"));
+    if (signal) signal.addEventListener("abort", stop, { once: true });
+    xhr.send(body);
+  });
+}
+
 /* One attachment chip. The composer strip and a sent message both build from
    here so the two presentations cannot drift apart. `url` is the preview to
    show; "" gives the named-file card, which is also what an image falls back
    to once its local preview is gone. */
 function attachmentChipNode(a, url, uploading = false, { lazy = false, unavailable = null, checkUrl = url } = {}) {
   const chip = el("span", "attach-chip");
+  // how much of an upload has gone; Composer.showUploadProgress keeps it current
+  const percent = () => el("span", "attach-percent", (a.percent || 0) + "%");
   const asFile = () => {
     chip.className = "attach-chip file" + (uploading ? " uploading" : "");
     const icon = el("span", "attach-file-icon");
     icon.appendChild(attachmentFileIcon());
     const copy = el("span", "attach-file-copy");
     copy.appendChild(el("span", "attach-file-name", a.name));
-    copy.appendChild(el("span", "attach-file-size",
-      `${uploading ? "Uploading · " : ""}${a.sizeText || fmtBytes(a.size)}`));
+    const size = el("span", "attach-file-size");
+    if (uploading) {
+      size.appendChild(document.createTextNode("Uploading "));
+      size.appendChild(percent());
+      size.appendChild(document.createTextNode(" · "));
+    }
+    size.appendChild(document.createTextNode(a.sizeText || fmtBytes(a.size)));
+    copy.appendChild(size);
     chip.appendChild(icon);
     chip.appendChild(copy);
   };
@@ -19213,7 +19268,14 @@ function attachmentChipNode(a, url, uploading = false, { lazy = false, unavailab
   img.src = url;
   view.appendChild(img);
   chip.appendChild(view);
-  if (uploading) chip.appendChild(el("span", "attach-state", "Uploading"));
+  if (uploading) {
+    const state = el("span", "attach-state");
+    const note = el("span", "attach-note");
+    note.appendChild(el("span", "attach-word", "Uploading"));
+    note.appendChild(percent());
+    state.appendChild(note);
+    chip.appendChild(state);
+  }
   return chip;
 }
 
