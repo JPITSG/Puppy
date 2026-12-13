@@ -27314,7 +27314,7 @@ class SessionView {
         <p class="hint"></p>
         <p class="form-error hidden" role="alert"></p>
         <div class="m-btns">
-          <button type="button" class="btn">Cancel</button>
+          <button type="button" class="btn" id="cw-cancel">Cancel</button>
           <button type="submit" class="btn btn-pri" disabled>Save</button>
         </div>
       </form>`, "context-window-modal", () => {
@@ -27324,7 +27324,7 @@ class SessionView {
     const form = m.querySelector("form"), copy = m.querySelector(".modal-copy");
     const select = form.querySelector("select"), custom = form.querySelector("input");
     const save = form.querySelector(".btn-pri"), error = form.querySelector(".form-error");
-    form.querySelector("button[type=button]").onclick = close;
+    form.querySelector("#cw-cancel").onclick = close;
     const render = data => {
       if (!m.isConnected) return;
       if (!data || this.contextWindowTarget() !== data.target) {

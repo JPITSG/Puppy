@@ -737,6 +737,28 @@ async def context_window_checks(instance):
         .find(n => n._choiceValue === 'context-window')"""
     dialog = "document.querySelector('.context-window-modal')"
 
+    async def click(selector):
+        point = await evaluate(instance, """(() => {
+            const r=document.querySelector(%s).getBoundingClientRect();
+            return {x:r.left+r.width/2, y:r.top+r.height/2};
+        })()""" % json.dumps(selector))
+        for kind in ("mousePressed", "mouseReleased"):
+            await instance.call("Input.dispatchMouseEvent", dict(point, type=kind, button="left", clickCount=1),
+                                session=instance.page_session)
+
+    async def choose(value, phone):
+        if phone:
+            # The OS owns the native picker. Deliver its change to the select.
+            await evaluate(instance, """(() => {const s=%s.querySelector('select');
+                s.value=%s; s.dispatchEvent(new Event('change', {bubbles:true}))})()""" %
+                           (dialog, json.dumps(value)))
+        else:
+            await click(".context-window-modal .choice-arrow")
+            assert await evaluate(instance, "!!%s?.querySelector('.choice-button[aria-expanded=true]')" % dialog), \
+                "The arrow should open the size list and leave the dialog open"
+            await click('.choice-menu .choice-option[data-choice-value="%s"]' % value)
+        assert await evaluate(instance, "%s?.querySelector('select').value===%s" % (dialog, json.dumps(value)))
+
     async def open_window():
         await evaluate(instance, "windowView.composer.toolsButton.click()")
         await until(instance, "!!" + row)
@@ -762,11 +784,18 @@ async def context_window_checks(instance):
                         await evaluate(instance, "applyTheme('%s'); prefersNativeChoices=()=>%s; true" %
                                        (theme, json.dumps(phone)))
                         await open_window()
+                        await choose("500000", phone)
+                        assert await evaluate(instance, "!%s.querySelector('.btn-pri').disabled" % dialog)
+                        await click(".context-window-modal .m-btns button[type=button]")
+                        await until(instance, "!%s" % dialog)
+                        assert db.get_session(sid)["context_window"] == 0
+                        await open_window()
+                        assert await evaluate(instance, "%s.querySelector('select').value==='0'" % dialog)
+                        await choose("custom", phone)
                         assert await evaluate(instance, """(() => {
                             const m=%s, form=m.querySelector('form'), s=form.querySelector('select');
                             if(m.scrollWidth>m.clientWidth || m.scrollHeight>m.clientHeight ||
-                               s.value!=='0' || s.options.length!==4) return false;
-                            s.value='custom'; s.dispatchEvent(new Event('change'));
+                               s.options.length!==4) return false;
                             const input=form.querySelector('input'), save=form.querySelector('.btn-pri');
                             input.value='900000'; input.dispatchEvent(new Event('input'));
                             if(!save.disabled || !form.querySelector('.form-error:not(.hidden)')) return false;
@@ -779,7 +808,7 @@ async def context_window_checks(instance):
                                                        session=instance.page_session)
                             Path(os.environ["WINDOW_SHOT"], "window-%s-%s-%s.png" %
                                  (key, width, theme)).write_bytes(base64.b64decode(shot["data"]))
-                        await evaluate(instance, "%s.querySelector('.btn-pri').click()" % dialog)
+                        await click(".context-window-modal .btn-pri")
                         await until(instance, "!%s && windowView.session.context_window===412345" % dialog)
                         assert db.get_session(sid)["context_window"] == 412345
                         await open_window()
@@ -789,8 +818,8 @@ async def context_window_checks(instance):
                             await until(instance, "!%s" % dialog)
                             await evaluate(instance, "history.forward()")
                             await until(instance, "%s?.querySelector('input').value==='412345'" % dialog)
-                        await evaluate(instance, """(() => {const m=%s,s=m.querySelector('select');
-                            s.value='0';s.dispatchEvent(new Event('change'));m.querySelector('.btn-pri').click()})()""" % dialog)
+                        await choose("0", phone)
+                        await click(".context-window-modal .btn-pri")
                         await until(instance, "!%s && windowView.session.context_window===0" % dialog)
                         assert db.get_session(sid)["context_window"] == 0
                 probe.return_value = None
@@ -801,7 +830,7 @@ async def context_window_checks(instance):
     finally:
         await evaluate(instance, "prefersNativeChoices=savedWindowNative; applyTheme('dark'); activateTab('s:0:1'); true")
         await instance.call("Emulation.clearDeviceMetricsOverride", {}, session=instance.page_session)
-    print("PASS: verified context windows, validation, reset, Back/Forward and lost support on desktop and phone", flush=True)
+    print("PASS: context window picker, Cancel, validation, reset, Back/Forward and lost support on desktop and phone", flush=True)
 
 
 async def engine_star_checks(instance, capture=False):

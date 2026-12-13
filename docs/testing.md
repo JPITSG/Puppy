@@ -722,9 +722,11 @@ nodes and stale replies. `node tests/queue_strip_ui_test.js` covers a
 window change moved away from its model.
 
 `python3 tests/console_browser_test.py --context-window-only` opens the
-wrench and dialog on desktop and phone in both themes. It checks bounds,
-saving and resetting, Back and Forward, and the menu after support disappears.
-The CLI replies are stubbed.
+wrench and dialog on desktop and phone in both themes. It clicks the desktop
+arrow and list items, simulates a native selection on phones, and checks
+that Cancel discards the choice on both. It also checks bounds, saving and
+resetting, Back and Forward, and the menu after support disappears. The CLI
+replies are stubbed.
 
 ## Engine updates
 
