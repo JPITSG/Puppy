@@ -686,6 +686,8 @@ class Driver:
     # that request through its live model catalog; callers never learn or
     # persist a vendor service-tier identifier.
     supports_fast_mode = False
+    # Opt in to a no-turn check, never to an unconditional UI control.
+    supports_context_window = False
     model_catalog_timeout_seconds = 15.0
     # Loading a native session in a replacement temporary workspace is unsafe
     # for engines which bind permissions and tool routing to the creation cwd.
@@ -985,6 +987,46 @@ class Driver:
     def fast_mode_hint(self, model: str) -> str:
         """Catalog-owned description of Fast for display, if available."""
         return ""
+
+    async def context_window_options(self, model: str, tokens: int = 0):
+        """Fresh proof for the picker, a save or a launch. Unlike model names,
+        a launch option must never come from a stale or fallback catalog."""
+        if not self.supports_context_window or cli_upgrade.is_running(self.key) or \
+                type(tokens) is not int or not 0 <= tokens <= 2**31 - 1:
+            return None
+        binary = self.resolved_binary()
+        if not binary:
+            return None
+        # Share simultaneous checks across viewers, never a completed result.
+        loop = asyncio.get_running_loop()
+        key = (loop, binary, model, tokens)
+        checks = self.__dict__.setdefault("_window_checks", {})
+
+        async def check():
+            try:
+                options = await asyncio.wait_for(
+                    self._probe_context_window(binary, model, tokens),
+                    timeout=self.model_catalog_timeout(False))
+                if not options or cli_upgrade.is_running(self.key):
+                    return None
+                low, high = options["minimum"], options["maximum"]
+                if type(low) is int and type(high) is int and 0 < low < high <= 2**31 - 1 and \
+                        (not tokens or low <= tokens <= high):
+                    return options
+            except Exception as exc:
+                # The probe can see private CLI configuration. Never echo it.
+                log.debug("%s context window check failed (%s)", self.key,
+                          type(exc).__name__)
+                return None
+            finally:
+                checks.pop(key, None)
+
+        if key not in checks:
+            checks[key] = loop.create_task(check())
+        return await asyncio.shield(checks[key])
+
+    async def _probe_context_window(self, binary, model, tokens):
+        return None
 
     def build_cmd(self, session: dict, first_turn: bool, prompt: str, pinned_id: str,
                   browser_mcp=None, system_prompt: str = "",

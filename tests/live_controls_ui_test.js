@@ -144,6 +144,36 @@ function engineCatalog(fast = false) {
   const view = sessionView();
   state.views.chat = view;
   const anchor = mount(el("button"));
+  // The driver opt-in permits a live check only. An older node, an
+  // unfamiliar reply and a reply for the previous model give no row.
+  const windowView = sessionView(7);
+  state.remoteOk[7] = true;
+  state.engCache[7] = engineCatalog();
+  state.engCache[7][0].supports_context_window = true;
+  assert.equal(await windowView.readContextWindow(), null);
+  assert.equal(requests.length, 0);
+  state.backends[0].capabilities.push("session-context-window-v1");
+  apiReply = { window: { kind: "context", engine: "engine", model: "model",
+    minimum: 250000, maximum: "900000", tokens: 0 } };
+  assert.equal(await windowView.readContextWindow(), null);
+  apiReply.window.maximum = 900000;
+  const verified = await windowView.readContextWindow();
+  const windowVisible = () => windowView.toolsMenuSpec(verified).opts.some(r => r.value === "context-window");
+  assert.ok(windowVisible());
+  windowView.session.model = "other";
+  assert.ok(!windowVisible());
+  assert.equal(await windowView.readContextWindow(), null);
+  windowView.session.model = "model";
+  state.engCache[7][0].upgrade_state = "running";
+  assert.ok(!windowVisible());
+  state.engCache[7][0].upgrade_state = "idle";
+  state.engCache[7][0].version = "3.0";
+  assert.ok(!windowVisible());
+  state.backends[0].capabilities.pop();
+  delete state.engCache[7];
+  state.remoteOk[7] = false;
+  apiReply = {};
+  requests.length = 0;
   // The same composer on an updated OpenCode node enables compact alone;
   // an older node's empty offer must continue to disable it.
   const opencode = { key: "opencode", label: "OpenCode", tool_options: [] };

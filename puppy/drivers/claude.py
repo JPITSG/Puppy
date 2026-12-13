@@ -505,6 +505,11 @@ async def _read_model_catalog(binary: str, model: str = "") -> list:
     model it resolves to (observed on 2.1.273: a spelling it knows lands on
     that model's row, an unknown one becomes a row resolving to itself).
     """
+    payload = await _model_probe(binary, model)
+    return parse_model_catalog(payload.get("models"))
+
+
+async def _model_probe(binary, model, window=0):
     argv = [
         binary, "-p", "--output-format", "stream-json",
         "--input-format", "stream-json", "--verbose",
@@ -513,12 +518,16 @@ async def _read_model_catalog(binary: str, model: str = "") -> list:
     ]
     if model:
         argv += ["--model", model]
+    if window:
+        argv += ["--autocompact", str(window)]
     process = await driver_base.start_probe(argv, writable_stdin=True)
     total = 0
-    try:
+
+    async def control(request_id, request):
+        nonlocal total
         body = json.dumps({
-            "type": "control_request", "request_id": _MODEL_REQUEST_ID,
-            "request": {"subtype": "initialize", "hooks": None},
+            "type": "control_request", "request_id": request_id,
+            "request": request,
         }, separators=(",", ":")).encode("utf-8") + b"\n"
         process.stdin.write(body)
         await process.stdin.drain()
@@ -536,15 +545,23 @@ async def _read_model_catalog(binary: str, model: str = "") -> list:
             response = event.get("response") if isinstance(event, dict) and \
                 event.get("type") == "control_response" else None
             if not isinstance(response, dict) or \
-                    response.get("request_id") != _MODEL_REQUEST_ID:
+                    response.get("request_id") != request_id:
                 continue
             if response.get("subtype") != "success":
                 raise RuntimeError(str(response.get("error") or
                                        "Claude refused model discovery")[:400])
             payload = response.get("response")
             payload = payload if isinstance(payload, dict) else {}
-            return parse_model_catalog(payload.get("models"))
+            return payload
         raise RuntimeError("Claude returned too many unrelated model messages")
+
+    try:
+        picker = await control(_MODEL_REQUEST_ID, {"subtype": "initialize", "hooks": None})
+        if not window:
+            return picker
+        if not isinstance(picker.get("models"), list) or not picker["models"]:
+            return None
+        return await control("puppy-window", {"subtype": "get_context_usage"})
     finally:
         await driver_base.end_probe(process)
 
@@ -684,6 +701,7 @@ class ClaudeDriver(Driver):
     # (probed on 2.1.332: only such a server's tools reach the API request)
     defers_mcp_tools = True
     dynamic_model_options = True
+    supports_context_window = True
     release_source = {"kind": "npm", "package": "@anthropic-ai/claude-code"}
     upgrade_source = {"kind": "self", "args": ["update"]}
 
@@ -711,6 +729,45 @@ class ClaudeDriver(Driver):
             raise RuntimeError("Claude binary not found")
         return driver_base.ModelCatalogResult(
             await _read_model_catalog(binary), source="engine")
+
+    async def _probe_context_window(self, binary, model, tokens):
+        # 2.1.346: --model also creates synthetic picker rows for arbitrary
+        # names. Only accept a resolution already in the engine's picker.
+        rows = await _read_model_catalog(binary)
+        # With no --model the configured model can differ from the
+        # picker's default. Both readings must name the same listed model.
+        known = {row["resolved_model"] for row in rows if row.get("resolved_model")}
+        resolved = None
+        if model:
+            row = self.model_option(model, rows) or self.model_option(model, self._model_catalog_state().options)
+            resolved = (row or {}).get("resolved_model")
+        if model and resolved not in known:
+            return None
+        # get_context_usage reports the clamped auto-compact window, not
+        # native capacity. Check two distinct sizes so an ignored flag or an
+        # existing user setting can never pass as working support.
+        maximum = None
+        size = 1000000
+        for _ in range(2):
+            usage = await _model_probe(binary, model, size)
+            if not usage or usage.get("model") not in known:
+                return None
+            resolved = resolved or usage["model"]
+            limit = usage.get("maxTokens")
+            threshold = usage.get("autoCompactThreshold")
+            if usage.get("isAutoCompactEnabled") is not True or \
+                    usage.get("autocompactSource") != "settings" or \
+                    type(limit) is not int or type(usage.get("rawMaxTokens")) is not int or \
+                    limit != usage["rawMaxTokens"] or type(threshold) is not int or \
+                    not 0 < threshold < limit <= size or usage.get("model") != resolved:
+                return None
+            if maximum is None:
+                maximum = limit
+                size = tokens if tokens and tokens != maximum else 100000
+            elif limit != size or limit == maximum:
+                return None
+        return {"kind": "compaction", "minimum": 100000,
+                "maximum": maximum, "suggested": 600000}
 
     async def cover_model_spellings(self, spellings) -> None:
         """Ask the CLI which listed model each unlisted spelling names.
@@ -912,6 +969,8 @@ class ClaudeDriver(Driver):
                 "--verbose",
                 "--permission-mode", session.get("permission_mode") or self.default_permission(),
                 "--permission-prompt-tool", "stdio"]
+        if not tool_kind and session.get("_verified_context_window"):
+            argv += ["--autocompact", str(session["_verified_context_window"])]
         # a folder in Puppy's own storage reads its own notes, never those
         # of the project that storage happens to sit in (own_folder)
         folder = driver_base.own_folder(session.get("cwd"))

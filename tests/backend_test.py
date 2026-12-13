@@ -3535,6 +3535,7 @@ async def exercise_node(url: str, token: str, expected_version: str,
         assert "session-event-window" in ping["capabilities"]
         assert "session-tools" in ping["capabilities"]
         assert "session-fast-mode" in ping["capabilities"]
+        assert "session-context-window-v1" in ping["capabilities"]
         assert "session-agent-notes" in ping["capabilities"]
         assert "session-git" in ping["capabilities"]
         assert "session-git-detail" in ping["capabilities"]
@@ -3800,6 +3801,9 @@ async def exercise_node(url: str, token: str, expected_version: str,
         assert by_key["codex"]["supports_fast_mode"] is True
         assert by_key["claude"]["supports_fast_mode"] is False
         assert by_key["opencode"]["supports_fast_mode"] is False
+        assert by_key["codex"]["supports_context_window"] is True
+        assert by_key["claude"]["supports_context_window"] is True
+        assert by_key["opencode"]["supports_context_window"] is False
         for model in by_key["codex"]["model_options"]:
             assert "service_tiers" not in model
             assert isinstance(model["fast_mode_available"], bool)
@@ -6402,7 +6406,7 @@ async def exercise_engine_switch_queue(url: str, token: str, runner, db) -> None
             {"model": "sonnet", "engine": "claude"})["error"]
         assert h.pending_config() == {
             "engine": "codex", "model": "o-mini", "effort": "",
-            "permission_mode": codex_custom_permission, "fast_mode": "off"}
+            "permission_mode": codex_custom_permission, "fast_mode": "off", "context_window": "0"}
 
         # Re-picking collapses into the same pending row, resetting its
         # complete configuration to the newly chosen target's defaults.

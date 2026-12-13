@@ -253,6 +253,16 @@ reading anywhere further up is never pulled away from it.
   the CLI itself, so a catalogued model never reads as Custom… because a
   later turn spelled it differently. A catalog that has never
   loaded successfully keeps unlisted saved choices visible by ID until it does.
+- **Context window per session.** Open the wrench in the chat and give the
+  backend a moment to check the selected model. **Context window** appears
+  only when the installed CLI confirms support. Choose **Engine default**,
+  **Extended** where offered, **Maximum**, or **Custom** for an exact token
+  count within the displayed range. Codex sets the model window and can
+  reserve part of it. Claude Code sets the window for automatic compaction,
+  leaving the model's native capacity unchanged. Larger windows can increase
+  usage. The choice waits behind pending work and resets on a model or engine
+  change. If a later check fails, the turn uses the engine default and the
+  transcript explains why. See [context windows](docs/engines.md#context-windows).
 - **Engine defaults per backend.** Save the starting permission, model and
   effort for each engine; new sessions, tasks and engine switches start from them.
   On a desktop, the composer's Permissions, Model and Effort lists star the
@@ -1720,6 +1730,7 @@ node tests/drag_scroll_ui_test.js    # the lists a reorder drag scrolls, and the
 node tests/menu_dismiss_ui_test.js   # menu dismissal, toggles and open dropdowns
 node tests/navigation_ui_test.js    # browser Back/Forward, dialogs and cancellation ownership
 python3 tests/session_loop_test.py  # loop batches, queue controls, bounds and both runtimes
+python3 tests/context_window_test.py # window probes, per-session choices and queued turns
 node tests/composer_ui_test.js       # the shared prompt box, its "@" list and folder list
 node tests/backend_settings_ui_test.js # backend forms, removal errors and retry
 node tests/task_config_ui_test.js    # the New task dialog

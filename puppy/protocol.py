@@ -202,6 +202,8 @@ SESSION_TOOLS_CAPABILITY = "session-tools"
 # a model whose live catalog supplies a Fast service tier may enable it; the
 # opaque native tier is never part of this wire contract.
 SESSION_FAST_MODE_CAPABILITY = "session-fast-mode"
+# GET/PUT on a session's context-window. Only a fresh GET can offer it.
+SESSION_CONTEXT_WINDOW_CAPABILITY = "session-context-window-v1"
 # GET/PUT /api/sessions/{sid}/agent-notes read and replace the AGENTS.md and
 # CLAUDE.md files in a session's working directory (exactly those two names,
 # bounded in size), and every session payload carries the additive
@@ -447,6 +449,7 @@ BASE_CAPABILITIES = (
     SESSION_PROMPT_ANSWERS_CAPABILITY,
     SESSION_TOOLS_CAPABILITY,
     SESSION_FAST_MODE_CAPABILITY,
+    SESSION_CONTEXT_WINDOW_CAPABILITY,
     SESSION_AGENT_NOTES_CAPABILITY,
     SESSION_GIT_CAPABILITY,
     SESSION_GIT_DETAIL_CAPABILITY,

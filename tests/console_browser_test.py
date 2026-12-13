@@ -731,6 +731,79 @@ async def model_alias_checks(instance):
     print("PASS: saved Fable context alias is named in New task, New session and Engine defaults on desktop and phone; request and Max effort preserved", flush=True)
 
 
+async def context_window_checks(instance):
+    """The real wrench, session route and history. No engine runs."""
+    row = """[...document.querySelectorAll('.composer-choice-menu .choice-option')]
+        .find(n => n._choiceValue === 'context-window')"""
+    dialog = "document.querySelector('.context-window-modal')"
+
+    async def open_window():
+        await evaluate(instance, "windowView.composer.toolsButton.click()")
+        await until(instance, "!!" + row)
+        assert await evaluate(instance, """(() => {const r=(%s).getBoundingClientRect();
+            return r.width>0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight})()""" % row)
+        await evaluate(instance, "(%s).click()" % row)
+        await until(instance, "!!%s?.querySelector('form:not(.hidden)')" % dialog)
+
+    await evaluate(instance, "window.savedWindowNative=prefersNativeChoices; true")
+    try:
+        for sid, key, kind in ((1, "claude", "compaction"), (2, "codex", "context")):
+            driver = get_driver(key)
+            await evaluate(instance, "openSessionTab(0,%d,findSessionMeta(0,%d)); "
+                           "window.windowView=sessionViewFor(0,%d); true" % (sid, sid, sid))
+            await until(instance, "!!windowView?.draftReady")
+            offer = {"kind": kind, "minimum": 200000, "maximum": 800000, "suggested": 500000}
+            with patch.object(driver, "context_window_options", AsyncMock(return_value=offer)) as probe:
+                for width, height, phone in ((1440, 900, False), (390, 844, True)):
+                    await instance.call("Emulation.setDeviceMetricsOverride", {
+                        "width": width, "height": height, "deviceScaleFactor": 1,
+                        "mobile": phone}, session=instance.page_session)
+                    for theme in ("light", "dark"):
+                        await evaluate(instance, "applyTheme('%s'); prefersNativeChoices=()=>%s; true" %
+                                       (theme, json.dumps(phone)))
+                        await open_window()
+                        assert await evaluate(instance, """(() => {
+                            const m=%s, form=m.querySelector('form'), s=form.querySelector('select');
+                            if(m.scrollWidth>m.clientWidth || m.scrollHeight>m.clientHeight ||
+                               s.value!=='0' || s.options.length!==4) return false;
+                            s.value='custom'; s.dispatchEvent(new Event('change'));
+                            const input=form.querySelector('input'), save=form.querySelector('.btn-pri');
+                            input.value='900000'; input.dispatchEvent(new Event('input'));
+                            if(!save.disabled || !form.querySelector('.form-error:not(.hidden)')) return false;
+                            input.value='412345'; input.dispatchEvent(new Event('input'));
+                            return !save.disabled && input.offsetWidth && m.scrollWidth<=m.clientWidth &&
+                                m.scrollHeight<=m.clientHeight && (m.textContent.includes('compacted')===%s);
+                        })()""" % (dialog, json.dumps(kind == "compaction")))
+                        if os.environ.get("WINDOW_SHOT"):
+                            shot = await instance.call("Page.captureScreenshot", {"format": "png"},
+                                                       session=instance.page_session)
+                            Path(os.environ["WINDOW_SHOT"], "window-%s-%s-%s.png" %
+                                 (key, width, theme)).write_bytes(base64.b64decode(shot["data"]))
+                        await evaluate(instance, "%s.querySelector('.btn-pri').click()" % dialog)
+                        await until(instance, "!%s && windowView.session.context_window===412345" % dialog)
+                        assert db.get_session(sid)["context_window"] == 412345
+                        await open_window()
+                        assert await evaluate(instance, "%s.querySelector('input').value==='412345'" % dialog)
+                        if not phone and theme == "light":
+                            await evaluate(instance, "history.back()")
+                            await until(instance, "!%s" % dialog)
+                            await evaluate(instance, "history.forward()")
+                            await until(instance, "%s?.querySelector('input').value==='412345'" % dialog)
+                        await evaluate(instance, """(() => {const m=%s,s=m.querySelector('select');
+                            s.value='0';s.dispatchEvent(new Event('change'));m.querySelector('.btn-pri').click()})()""" % dialog)
+                        await until(instance, "!%s && windowView.session.context_window===0" % dialog)
+                        assert db.get_session(sid)["context_window"] == 0
+                probe.return_value = None
+                await evaluate(instance, "windowView.composer.toolsButton.click()")
+                await asyncio.sleep(.2)
+                assert not await evaluate(instance, "!!" + row)
+                await evaluate(instance, "closeChoiceMenu()")
+    finally:
+        await evaluate(instance, "prefersNativeChoices=savedWindowNative; applyTheme('dark'); activateTab('s:0:1'); true")
+        await instance.call("Emulation.clearDeviceMetricsOverride", {}, session=instance.page_session)
+    print("PASS: verified context windows, validation, reset, Back/Forward and lost support on desktop and phone", flush=True)
+
+
 async def engine_star_checks(instance, capture=False):
     """The composer's Permissions / Model / Effort lists star what new sessions
     start with (the engine defaults), in real layout over the node's own
@@ -13027,6 +13100,9 @@ async def main(args):
             if args.model_substitute_only:
                 await model_substitute_checks(instances[0], args.screenshots)
                 return
+            if args.context_window_only:
+                await context_window_checks(instances[0])
+                return
             if args.engine_stars_only:
                 await engine_star_checks(instances[0], bool(os.environ.get("STAR_SHOT")))
                 return
@@ -13167,6 +13243,7 @@ async def main(args):
             await quota_checks(instances[0])
             await engine_activity_checks(instances[0])
             await model_alias_checks(instances[0])
+            await context_window_checks(instances[0])
             await engine_star_checks(instances[0])
             await model_substitute_checks(instances[0], args.screenshots)
             await background_task_list_checks(instances[0])
@@ -13215,6 +13292,7 @@ if __name__ == "__main__":
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--navigation-only", action="store_true")
     parser.add_argument("--model-substitute-only", action="store_true")
+    parser.add_argument("--context-window-only", action="store_true")
     parser.add_argument("--engine-stars-only", action="store_true")
     parser.add_argument("--notices-only", action="store_true")
     parser.add_argument("--host-panel-only", action="store_true")

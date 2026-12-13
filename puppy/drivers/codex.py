@@ -483,10 +483,16 @@ async def _read_account_rate_limits(binary: str, timeout: float = 12.0) -> dict:
         await _stop_app_server(process)
 
 
-async def _read_model_catalog(binary: str, timeout: float = 14.0) -> list:
-    """Read every visible model through the supported app-server protocol."""
-    process = await driver_base.start_probe(
-        [binary, "app-server", "--stdio"], writable_stdin=True)
+def _window_args(tokens):
+    return ["-c", "model_context_window={}".format(tokens)]
+
+
+async def _server_models(binary, timeout, window=0):
+    """Read the live picker and optionally verify a specific config override."""
+    argv = [binary, "app-server", "--stdio"]
+    if window:
+        argv += _window_args(window)
+    process = await driver_base.start_probe(argv, writable_stdin=True)
     deadline = time.monotonic() + timeout
     budget = {"bytes": 0, "messages": 0}
 
@@ -507,6 +513,21 @@ async def _read_model_catalog(binary: str, timeout: float = 14.0) -> list:
             process, "puppy-model-init", deadline,
             "model catalog initialization", budget)
         await send({"method": "initialized"})
+        configured = None
+        if window:
+            await send({"id": "puppy-window", "method": "config/read", "params": {}})
+            result = await _app_server_response(
+                process, "puppy-window", deadline, "context window check", budget)
+            cfg = result.get("config")
+            # A matching global value alone cannot prove -c still works.
+            origin = result["origins"]["model_context_window"]["name"]
+            if origin.get("type") != "sessionFlags" or not isinstance(cfg, dict) or \
+                    type(cfg.get("model_context_window")) is not int or \
+                    cfg["model_context_window"] != window or "model" not in cfg or \
+                    "model_provider" not in cfg or cfg["model_provider"] not in (None, "openai") or \
+                    (cfg["model"] is not None and not isinstance(cfg["model"], str)):
+                raise RuntimeError("Unverified model context window")
+            configured = cfg["model"]
         cursor = None
         rows = []
         seen_cursors = set()
@@ -527,7 +548,7 @@ async def _read_model_catalog(binary: str, timeout: float = 14.0) -> list:
                     _MODEL_MAX_ITEMS))
             cursor = result.get("nextCursor")
             if cursor is None:
-                return parse_model_catalog(rows)
+                return rows, configured
             if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                 raise RuntimeError("Codex model/list returned an invalid cursor")
             seen_cursors.add(cursor)
@@ -535,6 +556,29 @@ async def _read_model_catalog(binary: str, timeout: float = 14.0) -> list:
             _MODEL_MAX_PAGES))
     finally:
         await _stop_app_server(process)
+
+
+async def _read_model_catalog(binary: str, timeout: float = 14.0) -> list:
+    rows, _ = await _server_models(binary, timeout)
+    return parse_model_catalog(rows)
+
+
+async def _window_catalog(binary):
+    # 0.177.4: model/list carries availability but only the live debug
+    # catalog includes numeric bounds. No --bundled or cache-file fallback.
+    process = await driver_base.start_probe([binary, "debug", "models"])
+    try:
+        data = bytearray()
+        while len(data) <= _APP_SERVER_OUTPUT_LIMIT:
+            chunk = await process.stdout.read(65536)
+            if not chunk:
+                if await process.wait() == 0:
+                    return json.loads(data)["models"]
+                break
+            data.extend(chunk)
+        return None
+    finally:
+        await driver_base.end_probe(process)
 
 
 def _clean_cmd(cmd) -> str:
@@ -832,6 +876,7 @@ class CodexDriver(Driver):
         return max(int(self.mcp_call_limit), asked)
     dynamic_model_options = True
     supports_fast_mode = True
+    supports_context_window = True
     release_source = {"kind": "npm", "package": "@openai/codex"}
     upgrade_source = {"kind": "self", "args": ["update"]}
 
@@ -863,6 +908,28 @@ class CodexDriver(Driver):
             raise RuntimeError("Codex binary not found")
         return driver_base.ModelCatalogResult(
             await _read_model_catalog(binary), source="engine")
+
+    async def _probe_context_window(self, binary, model, tokens):
+        # 0.177.4 drops unknown keys from config/read. Require an exact
+        # round trip through the same app-server flag used for a real turn.
+        rows, configured = await _server_models(binary, 12, tokens or 500000)
+        target = model or configured
+        matches = [row for row in rows if isinstance(row, dict) and
+                   row.get("hidden") is False and
+                   (row.get("model") == target if target else row.get("isDefault") is True)]
+        if len(matches) != 1 or not isinstance(matches[0].get("model"), str):
+            return None
+        slug = matches[0]["model"]
+        catalog = await _window_catalog(binary)
+        if not slug or not isinstance(catalog, list):
+            return None
+        entries = [item for item in catalog if isinstance(item, dict) and
+                   item.get("slug") == slug and item.get("visibility") == "list"]
+        if len(entries) != 1:
+            return None
+        entry = entries[0]
+        return {"kind": "context", "minimum": entry.get("context_window"),
+                "maximum": entry.get("max_context_window"), "suggested": 500000}
 
     def effort_options(self):
         seen = {"": {"value": "", "label": "Default",
@@ -999,6 +1066,8 @@ class CodexDriver(Driver):
                   spawn_mcp=None, session_mcp=None, task_mcp=None,
                   files_mcp=None, preview_mcp=None, tool=None, engines_mcp=None):
         argv = [self.binary, "app-server", "--stdio"]
+        if not tool_name(tool) and session.get("_verified_context_window"):
+            argv += _window_args(session["_verified_context_window"])
         # Codex reads AGENTS.md from its project root down to the folder,
         # the root being the nearest folder above holding a `.git`. A folder
         # in Puppy's own storage with none of its own climbed out into the

@@ -1136,6 +1136,17 @@ seconds. See [Git repositories](../docs/session-git.md).
 
 ## Session tools
 
+Nodes advertising `session-context-window-v1` serve authenticated
+`GET /api/sessions/{sid}/context-window` for the model at the end of the
+session queue. The engine's `supports_context_window` flag permits this
+check. The response has a `window` of null when unavailable, otherwise
+an object with `engine`, `model`, `kind` (`context` or `compaction`),
+`minimum`, `maximum`, `suggested` and `tokens`. All sizes are token counts.
+`PUT` takes exactly `engine`, `model` and integer `tokens`. Zero resets to
+the CLI default. A changed target or an unverified size returns 409.
+Success returns `session` and `queued_config`. Older nodes get no window
+requests. See [context windows](../docs/engines.md#context-windows).
+
 Nodes advertising `session-tools` accept `POST /api/sessions/{sid}/tool` with
 `{"tool": "compact"}` or `{"tool": "undo"}`, and every entry of `/api/engines`
 carries the additive `tool_options` list naming what that engine can run.

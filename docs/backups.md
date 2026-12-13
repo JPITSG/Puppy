@@ -72,7 +72,9 @@ All archives include this instance's settings, users, backend registrations,
 local sessions and transcripts, uploads, notification history, spelling additions,
 token ledger, managed scratch/task copies, TLS identities and saved workspace
 conflict copies. The schedule, saved-file catalogue and outcome history travel
-with the database. An in-flight backup request is omitted from the exported copy
+with the database, as do session context windows and pending changes.
+Each restored window is checked against the installed CLI before use.
+An in-flight backup request is omitted from the exported copy
 so restoring it cannot replay a Run now.
 
 Saved archive files themselves are excluded; there are no archives inside each

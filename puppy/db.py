@@ -252,10 +252,12 @@ def require_current_schema(conn) -> None:
         raise SchemaMismatchError(
             "database schema is not current; update it manually before starting Puppy")
     _require_current_session_fast_state(conn)
+    _require_current_session_windows(conn)
     _session_order_recencies(conn)
 
 
 _SESSION_FAST_PREFIX = "session_fast_mode."
+_SESSION_WINDOW_PREFIX = "session_context_window."
 _SESSION_ORDER_PREFIX = "session_order_at."
 
 
@@ -330,6 +332,30 @@ def _require_current_session_fast_state(conn) -> None:
             raise SchemaMismatchError(
                 "session Fast-mode state is not current; update it manually "
                 "before starting Puppy")
+
+
+def _decode_context_window(raw):
+    if raw is None:
+        return 0
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        value = None
+    if not isinstance(value, dict) or set(value) != {"format", "tokens"} or \
+            type(value["format"]) is not int or value["format"] != 1 or \
+            type(value["tokens"]) is not int or not 0 < value["tokens"] <= 2**31 - 1:
+        raise SchemaMismatchError("session context window is not current")
+    return value["tokens"]
+
+
+def _require_current_session_windows(conn):
+    for key, raw in conn.execute("SELECT key,value FROM meta WHERE key GLOB ?",
+                                 (_SESSION_WINDOW_PREFIX + "*",)):
+        owner = key[len(_SESSION_WINDOW_PREFIX):]
+        if raw is None or not owner.isascii() or not owner.isdigit() or owner.startswith("0") or \
+                not conn.execute("SELECT 1 FROM sessions WHERE id=?", (owner,)).fetchone():
+            raise SchemaMismatchError("session context window has no owner or value")
+        _decode_context_window(raw)
 
 
 def query(sql: str, args=()) -> list:
@@ -508,6 +534,7 @@ def session_row_to_dict(row) -> dict:
     if raw_fast not in (None, "true"):
         raise SchemaMismatchError("session Fast-mode state is not current")
     d["fast_mode"] = raw_fast == "true"
+    d["context_window"] = _decode_context_window(d.pop("_window", None))
     d["order_at"] = _decode_session_order_at(d.pop("_order_at", None))
     # The sign is deliberately part of the existing order value instead of a
     # new persisted column: old positive rows remain ordinary sessions and
@@ -516,27 +543,27 @@ def session_row_to_dict(row) -> dict:
     return d
 
 
+_SESSION_SELECT = (
+    "SELECT sessions.*,fast.value AS _fast_mode,recency.value AS _order_at,"
+    "win.value AS _window FROM sessions "
+    "LEFT JOIN meta AS fast ON fast.key=?||sessions.id "
+    "LEFT JOIN meta AS recency ON recency.key=?||sessions.id "
+    "LEFT JOIN meta AS win ON win.key=?||sessions.id")
+_SESSION_PREFIXES = (_SESSION_FAST_PREFIX, _SESSION_ORDER_PREFIX, _SESSION_WINDOW_PREFIX)
+
+
 def get_session(session_id: int):
-    row = query_one(
-        "SELECT sessions.*,fast.value AS _fast_mode,recency.value AS _order_at "
-        "FROM sessions "
-        "LEFT JOIN meta AS fast ON fast.key=?||sessions.id "
-        "LEFT JOIN meta AS recency ON recency.key=?||sessions.id WHERE sessions.id=?",
-        (_SESSION_FAST_PREFIX, _SESSION_ORDER_PREFIX, session_id))
+    row = query_one(_SESSION_SELECT + " WHERE sessions.id=?", (*_SESSION_PREFIXES, session_id))
     return session_row_to_dict(row) if row else None
 
 
 def list_sessions(include_archived: bool = False) -> list:
     # Negative values are the manually ordered pinned block; non-negative
     # values are the activity/manual order below it.
-    sql = ("SELECT sessions.*,fast.value AS _fast_mode,recency.value AS _order_at "
-           "FROM sessions "
-           "LEFT JOIN meta AS fast ON fast.key=?||sessions.id "
-           "LEFT JOIN meta AS recency ON recency.key=?||sessions.id" +
+    sql = (_SESSION_SELECT +
            ("" if include_archived else " WHERE sessions.archived=0") +
            " ORDER BY sessions.sort_order,sessions.id")
-    return [session_row_to_dict(r) for r in query(
-        sql, (_SESSION_FAST_PREFIX, _SESSION_ORDER_PREFIX))]
+    return [session_row_to_dict(r) for r in query(sql, _SESSION_PREFIXES)]
 
 
 class SessionOrderConflict(RuntimeError):
@@ -788,6 +815,9 @@ def consume_session_draft(session_id: int, expected_text: str) -> tuple:
 
 def touch_session(session_id: int, **fields) -> None:
     missing = object()
+    window = fields.pop("context_window", missing)
+    if window is not missing and (type(window) is not int or not 0 <= window <= 2**31 - 1):
+        raise ValueError("invalid context window")
     fast_mode = fields.pop("fast_mode", missing)
     fast_supplied = fast_mode is not missing
     if fast_supplied and (type(fast_mode) not in (bool, int) or fast_mode not in (0, 1)):
@@ -797,8 +827,20 @@ def touch_session(session_id: int, **fields) -> None:
     with _lock:
         conn = connect()
         try:
+            if window is missing and ("model" in fields or "engine" in fields):
+                old = conn.execute("SELECT engine,model FROM sessions WHERE id=?",
+                                   (session_id,)).fetchone()
+                if old and any(k in fields and fields[k] != old[k] for k in ("engine", "model")):
+                    window = 0
             changed = conn.execute(f"UPDATE sessions SET {keys} WHERE id=?",
                                    (*fields.values(), session_id)).rowcount
+            if changed and window is not missing:
+                key = _SESSION_WINDOW_PREFIX + str(int(session_id))
+                if window:
+                    conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                                 (key, json.dumps({"format": 1, "tokens": window})))
+                else:
+                    conn.execute("DELETE FROM meta WHERE key=?", (key,))
             if fast_supplied and bool(fast_mode) and changed:
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES(?,?) "
@@ -923,6 +965,8 @@ def delete_session(session_id: int) -> None:
                          ("session_undo.{}".format(session_id),))
             conn.execute("DELETE FROM meta WHERE key=?",
                          (_SESSION_FAST_PREFIX + str(int(session_id)),))
+            conn.execute("DELETE FROM meta WHERE key=?",
+                         (_SESSION_WINDOW_PREFIX + str(int(session_id)),))
             conn.execute("DELETE FROM meta WHERE key=?",
                          (_SESSION_ORDER_PREFIX + str(int(session_id)),))
             pinned, unpinned = _session_order_lists(conn)

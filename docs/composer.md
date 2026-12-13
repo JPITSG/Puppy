@@ -42,9 +42,12 @@ name).
 ### Tools and task attachments
 
 The box owns its own tools button and opens it through the shared
-`openChoiceMenu`; a host contributes rows through `tools()`/ `runTool()` (the
-chat adds the engine's session tools and Fast mode) and the spelling switches
-are appended to every one of them. A task prompt carries attachment marker lines
+`openChoiceMenu`. A host contributes rows through `tools()` and `runTool()`.
+The chat adds the engine's session tools and Fast mode. Its optional
+`readTools()` checks [context windows](engines.md#context-windows) while
+these rows are usable. Only the same open menu can receive the result, and
+the current node, engine version and model must still match. Every box adds
+the spelling switches. A task prompt carries attachment marker lines
 like any message; `uploads.adopt_attachments` copies the files staged under Main
 into the new task's own storage behind the additive `session-task-attachments`
 capability.

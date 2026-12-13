@@ -20,6 +20,13 @@ matches the engine at its position (its switch was cancelled or reordered away)
 is skipped with a transcript note, never applied; held rows re-send through the
 same guards.
 
+A context window change is a separate configuration row naming its engine
+and exact `window_model`. Consecutive changes for that pair collapse to the
+last size, or cancel when they return to the size already in force. Moving
+a row away from its model marks it skipped. An engine switch or a change
+of model resets the window. The queue's next choice and the session strip
+both follow this order. A running turn keeps its launch arguments.
+
 ### The queue strip
 
 Every waiting row drags, a change, switch or tool as much as a prompt:

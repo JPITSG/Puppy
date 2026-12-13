@@ -116,6 +116,17 @@ const strip = (session, queue, held = []) => rows(mount(session, queue, held));
 const claude = { engine: "claude", model: "claude-fable-5-1", effort: "max",
   permission_mode: "auto", fast_mode: false };
 
+{
+  const windowRow = { kind: "config", key: "w", engine: claude.engine,
+    window_model: claude.model, context_window: "650000" };
+  const modelRow = { kind: "config", key: "c", engine: claude.engine, model: "claude-sonnet-5" };
+  const [size, model] = strip(claude, [windowRow, modelRow]);
+  assert.equal(size.text, "Context window default → " + (650000).toLocaleString());
+  assert.ok(model.text.endsWith("Context window " + (650000).toLocaleString() + " → default"));
+  const moved = mount(claude, [modelRow, windowRow]);
+  assert.ok(moved.queueEl.querySelector(".q-skipped").textContent.includes("Fable 5.1"));
+}
+
 /* a change reads from the session's own settings: the strip in the report */
 {
   const shown = strip(claude, [

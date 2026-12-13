@@ -51,6 +51,39 @@ Fast and an engine switch resets it.
 Never hardcode an OpenCode provider/model. Its health is binary availability
 because authentication is provider-specific.
 
+## Context windows
+
+The chat wrench checks the selected engine and model on demand. A driver
+opts in with `supports_context_window`. The console needs a successful
+`context_window_options` reply before offering a size. Simultaneous checks
+for one executable, model and size share a bounded probe. No result survives
+that check. Saving a size and starting each prompt with one both verify the
+requested value again. A timeout, an upgrade, an unfamiliar response or an
+ignored flag leaves the turn on engine defaults with a transcript note.
+The saved choice stays available if support returns. Reset removes the
+override. No global CLI settings change and no prompt is sent by a check.
+
+- Codex CLI 0.177.4 reports the visible model in app-server `model/list`
+  and its bounds in `codex debug models`. The range runs from the listed
+  `context_window` to a strictly larger `max_context_window`. An omitted
+  selection uses the configured model or the server's declared default.
+  The picker checks `-c model_context_window=500000` through `config/read`.
+  The reported origin must be `sessionFlags`, even when the global setting
+  happens to match. A turn uses the same flag with the chosen size. The
+  effective window reported by a turn can be smaller than the configured size.
+- Claude Code 2.1.346 uses `--autocompact`. Puppy checks the unmodified
+  picker first because `--model` can add a synthetic row. Two no-turn
+  `get_context_usage` control replies must confirm distinct windows on
+  the same listed model, enabled automatic compaction, the override source
+  and a threshold below the window. The range starts at 100,000 tokens.
+  Puppy requests up to 1,000,000 and respects a lower reported limit.
+  The threshold leaves room for a reply. This setting does not increase
+  the model's native capacity.
+
+The picker suggests 500,000 and 600,000 tokens respectively when strictly
+inside the verified range. Only a verified prompt launch receives a window
+argument. Manual compaction and undo keep their native tool behavior.
+
 ## Which notes an engine reads
 
 A scratch or task copy reads its own notes, never those of Puppy's checkout.

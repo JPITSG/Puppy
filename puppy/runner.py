@@ -229,6 +229,11 @@ def _valid_restored_item(item) -> bool:
         return fields["tool"] in [str(option.get("value") or "")
                                   for option in driver.tool_options()]
     elif _is_queued_config(item):
+        if "context_window" in fields:
+            return set(fields) == {"engine", "window_model", "context_window"} and \
+                len(fields["window_model"]) <= config.MAX_MODEL_ID_CHARS and \
+                bool(re.fullmatch(r"0|[1-9][0-9]{0,9}", fields["context_window"])) and \
+                int(fields["context_window"]) <= 2**31 - 1
         if not set(fields).issubset(
                 {"engine", "model", "effort", "permission_mode", "fast_mode"}) or not \
                 any(k in fields for k in
@@ -284,6 +289,7 @@ def _config_after(session: dict, items) -> dict:
     skips them."""
     cfg = {"engine": str(session.get("engine") or ""),
            "model": str(session.get("model") or ""),
+           "context_window": str(session.get("context_window") or 0),
            "effort": str(session.get("effort") or ""),
            "permission_mode": str(session.get("permission_mode") or ""),
            "fast_mode": "on" if session.get("fast_mode") else "off"}
@@ -293,11 +299,16 @@ def _config_after(session: dict, items) -> dict:
         fields = item.get("fields") or {}
         if _is_queued_engine(item):
             cfg["engine"] = str(fields.get("engine") or "")
+            cfg["context_window"] = "0"
             cfg["model"] = str(fields.get("model") or "")
             cfg["effort"] = str(fields.get("effort") or "")
             cfg["permission_mode"] = str(fields.get("permission_mode") or "")
             cfg["fast_mode"] = str(fields.get("fast_mode") or "off")
         elif str(fields.get("engine") or "") == cfg["engine"]:
+            if "model" in fields and fields["model"] != cfg["model"]:
+                cfg["context_window"] = "0"
+            if fields.get("window_model") == cfg["model"]:
+                cfg["context_window"] = fields["context_window"]
             for k in ("model", "effort", "permission_mode", "fast_mode"):
                 if k in fields:
                     cfg[k] = str(fields.get(k) or "")
@@ -693,6 +704,7 @@ def sessions_payload() -> dict:
                 str((completion or {}).get("status") or "") if not h else ""),
             "updated_at": s["updated_at"], "model": s["model"], "last_model": s["last_model"],
             "effort": s["effort"], "fast_mode": bool(s.get("fast_mode")),
+            "context_window": s.get("context_window", 0),
             "color": s["color"], "permission_mode": s["permission_mode"],
             "has_native": bool(s["native_session_id"]),
             "workspace_kind": s["workspace_kind"],
@@ -2267,6 +2279,8 @@ class SessionHub:
         and trims a pending entry that no longer changes anything.
 
         {"handled": False} means the caller applies these fields now."""
+        if "context_window" in fields:
+            return self._queue_window(fields)
         clean = {k: str(v) for k, v in fields.items()
                  if k in ("model", "effort", "permission_mode", "fast_mode")}
         tag = str(fields.get("engine") or "")
@@ -2307,7 +2321,7 @@ class SessionHub:
             return moved(base["engine"])
         # a plain tail row from another engine (a reorder can leave one) must
         # not absorb picks validated for the engine now in force
-        absorb = tail is not None and \
+        absorb = _is_queued_config(tail) and "context_window" not in tail["fields"] and \
             str((tail.get("fields") or {}).get("engine") or "") == base["engine"]
         merged = {k: v for k, v in (tail.get("fields") or {}).items()
                   if k in ("model", "effort", "permission_mode", "fast_mode")} \
@@ -2326,6 +2340,26 @@ class SessionHub:
         else:
             # already in force further down the queue: nothing to do
             return {"handled": True}
+        self._broadcast_queue()
+        return {"handled": True}
+
+    def _queue_window(self, fields):
+        """A separate change keeps its exact model guard through moves,
+        holds and cancellation of an earlier model or engine change."""
+        target = self.pending_config()
+        if fields["engine"] != target["engine"] or fields["window_model"] != target["model"]:
+            return {"error": "The selected model changed. Reopen the context window setting."}
+        if self.status != "running" and not self.queue:
+            return {"handled": False}
+        if fields["context_window"] == target["context_window"]:
+            return {"handled": True}
+        tail = self.queue[-1] if self.queue else None
+        if _is_queued_config(tail) and tail["fields"].get("window_model") == target["model"] \
+                and tail["fields"]["engine"] == target["engine"]:
+            self._pop_queue(len(self.queue) - 1)
+        if fields["context_window"] != self.pending_config()["context_window"]:
+            self.queue.append({"kind": "config", "fields": fields,
+                               "key": _queued_config_key(fields)})
         self._broadcast_queue()
         return {"handled": True}
 
@@ -2428,7 +2462,7 @@ class SessionHub:
             model=target_model,
             effort=fields.get("effort") or "", last_model="", used_config="",
             permission_mode=permission_mode,
-            fast_mode=1 if fast_mode == "on" else 0)
+            fast_mode=1 if fast_mode == "on" else 0, context_window=0)
         self._model_substitute = None
         self.broadcast({"type": "session_meta",
                         "session": session_payload(db.get_session(self.id))})
@@ -2863,7 +2897,7 @@ class SessionHub:
 
     def _apply_queued_config(self, fields: dict) -> None:
         clean = {k: v for k, v in fields.items()
-                 if k in ("model", "effort", "permission_mode", "fast_mode")}
+                 if k in ("model", "effort", "permission_mode", "fast_mode", "context_window")}
         if not clean:
             return
         session = db.get_session(self.id)
@@ -2880,6 +2914,12 @@ class SessionHub:
                             tag, session.get("engine") or "another engine"),
             })
             return
+        if "context_window" in clean:
+            if fields["window_model"] != (session.get("model") or ""):
+                self._emit("info", {"subtype": "config_skipped",
+                                    "text": "Skipped a context window change for another model."})
+                return
+            clean["context_window"] = int(clean["context_window"])
         if "permission_mode" in clean:
             try:
                 driver = get_driver(str(session.get("engine") or ""))
@@ -3877,6 +3917,22 @@ class SessionHub:
                 driver_kwargs["preview_mcp"] = preview_mcp
             if tool:
                 driver_kwargs["tool"] = tool_fields
+            elif session.get("context_window"):
+                # Only this ephemeral copy can supply a launch argument.
+                # A failed check leaves the preference dormant for this turn.
+                tokens = session["context_window"]
+                verified = await driver.context_window_options(session.get("model") or "", tokens)
+                if self.interrupted:
+                    self._emit("info", {"subtype": "interrupted", "text": "Turn interrupted by user"})
+                    return
+                if verified:
+                    session = dict(session, _verified_context_window=tokens)
+                else:
+                    self._emit("info", {
+                        "subtype": "config_adjusted",
+                        "text": "Could not verify the selected context window. "
+                                "Using the engine default for this turn.",
+                    })
             argv = driver.build_cmd(session, first_turn, prompt, pinned, **driver_kwargs)
             env = clean_env(dict(os.environ))
             runtime_home = os.path.expanduser("~")

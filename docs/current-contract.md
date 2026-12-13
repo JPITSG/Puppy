@@ -25,6 +25,13 @@ still contain a value written before that release.
 
 ## Durable state
 
+- `session_context_window.<id>` is absent for the engine default. Otherwise
+  it contains exactly `{"format":1,"tokens":N}` for an existing session and
+  a positive integer up to 2,147,483,647. Startup and restore validate the
+  record through `db.require_current_schema`. Session deletion removes it.
+  A queued window change has kind `config` and exactly three string fields,
+  `engine`, `window_model` and `context_window`. The last is a canonical
+  decimal token count, with `"0"` for reset.
 - `session_queue.<id>` records contain exactly `queue`, `held`, and `paused` lists.
   Prompts are nonempty strings; structured items contain exactly `kind`, `fields`,
   and their matching `key`. Engine switches contain all captured target choices,
@@ -96,6 +103,12 @@ still contain a value written before that release.
 
 ## Runtime APIs and console
 
+- Both runtimes advertise `session-context-window-v1` for
+  `GET` and `PUT /api/sessions/{sid}/context-window`. The engine field
+  `supports_context_window` permits a check. Only a fresh GET can offer
+  a window. The session's `context_window` is the configured size or zero.
+  The result event's field of the same name remains the engine's own
+  reading. See the [backend API](../backend/README.md#session-tools).
 - Terminal and browser viewers always use identified instances. Anonymous
   `/api/ws/term` and singleton `/api/ws/browser` routes are removed. Terminal
   creation uses `command`; the anonymous route's `cmd` alias is rejected.

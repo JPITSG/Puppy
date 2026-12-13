@@ -203,6 +203,7 @@ def _engine_choices(d) -> dict:
         "effort_options": d.effort_options(),
         "tool_options": d.tool_options(),
         "supports_fast_mode": bool(d.supports_fast_mode),
+        "supports_context_window": bool(d.supports_context_window),
         "allow_custom_model": d.allow_custom_model,
         "dynamic_model_options": d.dynamic_model_options,
         "model_catalog_loaded": d.model_catalog_loaded(),
@@ -1188,6 +1189,59 @@ async def h_session_switch(request: web.Request):
     return web.json_response(
         {"ok": True, "queued": bool(result.get("queued")),
          "session": runner.session_payload(db.get_session(s["id"]))})
+
+
+async def h_context_window(request: web.Request):
+    """Offer and validate a size for the next prompt's engine and model."""
+    sid = _session_or_404(request)["id"]
+    hub = runner.hub(sid)
+    target = hub.pending_config()
+    engine, model = target["engine"], target["model"]
+    save = request.method == "PUT"
+    tokens = 0
+    if save:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or set(body) != {"engine", "model", "tokens"} or \
+                type(body["tokens"]) is not int or not 0 <= body["tokens"] <= 2**31 - 1:
+            return web.json_response({"error": "Invalid context window"}, status=400)
+        if (body["engine"], body["model"]) != (engine, model):
+            return web.json_response({"error": "The selected model changed. Reopen Tools."},
+                                     status=409)
+        tokens = body["tokens"]
+    try:
+        driver = get_driver(engine)
+    except KeyError:
+        driver = None
+    options = None
+    if driver and (not save or tokens):
+        options = await driver.context_window_options(model, tokens)
+    _session_or_404(request)
+    current = hub.pending_config()
+    if (engine, model) != (current["engine"], current["model"]):
+        return web.json_response({"error": "The selected model changed. Reopen Tools."},
+                                 status=409)
+    if not save:
+        return web.json_response({"window": dict(
+            options, engine=engine, model=model, tokens=int(current["context_window"]))
+            if options else None}, headers={"Cache-Control": "no-store"})
+    # Reset never needs a working CLI. No other write can bypass the probe.
+    if tokens and not options:
+        return web.json_response(
+            {"error": "The engine could not verify this size. Reopen Tools and try again."},
+            status=409)
+    result = hub.queue_config({"engine": engine, "window_model": model,
+                               "context_window": str(tokens)})
+    if "error" in result:
+        return web.json_response(result, status=409)
+    if not result["handled"]:
+        db.touch_session(sid, context_window=tokens)
+        hub.broadcast({"type": "session_meta", "session": runner.session_payload(db.get_session(sid))})
+        runner.broadcast_sessions()
+    return web.json_response({"ok": True, "queued_config": result["handled"],
+                              "session": runner.session_payload(db.get_session(sid))})
 
 
 async def h_session_tool(request: web.Request):
@@ -2319,6 +2373,8 @@ def register_execution_api(app: web.Application, include_terminal: bool = True) 
     r.add_post("/api/sessions/{sid:\\d+}/interrupt", h_session_interrupt)
     r.add_post("/api/sessions/{sid:\\d+}/switch", h_session_switch)
     r.add_post("/api/sessions/{sid:\\d+}/tool", h_session_tool)
+    r.add_get("/api/sessions/{sid:\\d+}/context-window", h_context_window, allow_head=False)
+    r.add_put("/api/sessions/{sid:\\d+}/context-window", h_context_window)
     r.add_get("/api/sessions/{sid:\\d+}/events", h_session_events)
     r.add_get("/api/sessions/{sid:\\d+}/prompts", h_session_prompts)
 

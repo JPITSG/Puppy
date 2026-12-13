@@ -4814,7 +4814,7 @@ def check_queued_permission_choices(ui_source: str) -> None:
     assert 'backend.capabilities.includes("queued-permission-config")' in ui_source
 
     start = ui_source.index("function effectiveQueuedConfig(")
-    end = ui_source.index("\n\nclass SessionView", start)
+    end = ui_source.index("\n}", start) + 2
     script = r"""
 %s
 const engines = {

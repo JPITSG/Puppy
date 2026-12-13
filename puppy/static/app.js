@@ -15954,15 +15954,21 @@ class Composer {
      every box carries. One menu implementation, so a box in a dialog and a
      box in a chat behave identically. */
   showTools(anchor) {
+    let extra = null;
     const spec = () => {
-      const own = (this.host.tools && this.host.tools()) || {};
+      const own = (this.host.tools && this.host.tools(extra)) || {};
       return { opts: own.opts || [], current: "", footers: [],
                checks: [...(own.checks || []), ...spellMenuChecks()] };
     };
-    return openChoiceMenu(anchor, { ...spec(), actions: true, live: spec,
+    const menu = openChoiceMenu(anchor, { ...spec(), actions: true, live: spec,
       label: "Tools",
-      onPick: (value) => { if (this.host.runTool) this.host.runTool(value); },
+      onPick: (value) => { if (this.host.runTool) this.host.runTool(value, extra); },
       ownerView: this.host.menuOwner ? this.host.menuOwner() : null });
+    // Keep this check local to this opening. The other actions work at once.
+    if (menu && this.host.readTools) this.host.readTools().then(result => {
+      if (result && menu.isConnected) { extra = result; menu.sync(); }
+    });
+    return menu;
   }
 
   /* A switch moved, or the dictionary arrived. */
@@ -20860,6 +20866,7 @@ function effectiveQueuedConfig(session, queued) {
   const out = {
     engine: s.engine || "", model: s.model || "", effort: s.effort || "",
     permission_mode: s.permission_mode || "", fast_mode: !!s.fast_mode,
+    context_window: s.context_window || 0,
     queuedEngine: false, queuedModel: false, queuedEffort: false,
     queuedPermission: false, queuedFast: false,
   };
@@ -20871,6 +20878,7 @@ function effectiveQueuedConfig(session, queued) {
       out.effort = item.effort || "";
       out.permission_mode = item.permission_mode;
       out.fast_mode = item.fast_mode === "on";
+      out.context_window = 0;
       out.queuedEngine = true;
       out.queuedModel = true;
       out.queuedEffort = true;
@@ -20882,6 +20890,8 @@ function effectiveQueuedConfig(session, queued) {
        orphan the node will skip - reading it here would promise the wrong
        configuration. */
     if (item.engine !== out.engine) continue;
+    if ("model" in item && item.model !== out.model) out.context_window = 0;
+    if (item.window_model === out.model) out.context_window = Number(item.context_window);
     if ("model" in item) { out.model = item.model || ""; out.queuedModel = true; }
     if ("effort" in item) { out.effort = item.effort || ""; out.queuedEffort = true; }
     if ("permission_mode" in item) {
@@ -20899,7 +20909,7 @@ function effectiveQueuedConfig(session, queued) {
 /* Whether two session rows differ in what a queued change reads from. */
 function sessionConfigMoved(a, b) {
   const x = effectiveQueuedConfig(a, []), y = effectiveQueuedConfig(b, []);
-  return ["engine", "model", "effort", "permission_mode", "fast_mode"]
+  return ["engine", "model", "effort", "permission_mode", "fast_mode", "context_window"]
     .some(key => x[key] !== y[key]);
 }
 
@@ -23637,8 +23647,10 @@ class SessionView {
       reviewDraft: () => { if (this.sharedDraft) this.sharedDraft.review(); },
       updated: () => this.updateSteerControl(),
       /* this session's rows in the box's own tools menu */
-      tools: () => this.toolsMenuSpec(),
-      runTool: (tool) => this.runSessionTool(tool),
+      tools: extra => this.toolsMenuSpec(extra),
+      readTools: () => this.readContextWindow(),
+      runTool: (tool, extra) => tool === "context-window" ?
+        this.showContextWindow(extra) : this.runSessionTool(tool),
       paused: () => this.folderPaused(),
       /* a paused, idle box takes no files: there is nothing to send them with */
       uploadsBlocked: () => this.composer && this.composer.pausedReason ? FOLDER_PAUSED_TEXT : "",
@@ -26460,6 +26472,7 @@ class SessionView {
     const change = (label, before, after) =>
       parts.push(`${label} ${before || "default"} → ${after || "default"}`);
     const fast = value => value === "on" || value === true ? "on" : "off";
+    const size = value => Number(value) ? Number(value).toLocaleString() : "default";
     if (item.kind === "engine") {
       const name = (info, key) => (info && info.label) || key || "?";
       parts.push(`Engine ${name(was, base.engine)} → ${name(eng, item.engine)}`);
@@ -26474,6 +26487,7 @@ class SessionView {
           permissionShorthand(eng, item.permission_mode));
       if ((eng && eng.supports_fast_mode === true) || item.fast_mode === "on" || base.fast_mode)
         parts.push(`Fast ${fast(base.fast_mode)} → ${fast(item.fast_mode)}`);
+      if (base.context_window) change("Context window", size(base.context_window), "default");
       return parts.join(" · ");
     }
     if ("model" in item)
@@ -26485,6 +26499,10 @@ class SessionView {
         permissionShorthand(eng, item.permission_mode));
     if ("fast_mode" in item)
       parts.push(`Fast ${fast(base.fast_mode)} → ${fast(item.fast_mode)}`);
+    if ("context_window" in item)
+      change("Context window", size(base.context_window), size(item.context_window));
+    else if ("model" in item && item.model !== base.model && base.context_window)
+      change("Context window", size(base.context_window), "default");
     return parts.join(" · ") || "Setting change";
   }
 
@@ -26509,16 +26527,18 @@ class SessionView {
        node skips such a row when it comes up (never applying what another
        engine validated), so the row says so while it can still be moved
        back. A held row is refused at its re-send instead. */
+    const wrongModel = cfg && !!from && "window_model" in item && item.window_model !== from.model;
     const skipped = cfg && !held && !!from && item.kind !== "engine" &&
-      !!item.engine && item.engine !== from.engine;
+      !!item.engine && (item.engine !== from.engine || wrongModel);
     const row = el("div", "q-item" + (cfg ? " q-cfg" : "") +
       (held ? " q-held" : "") + (paused ? " q-paused" : "") +
       (skipped ? " q-skipped" : ""));
     row.appendChild(el("span", "q-n" + (held ? " q-bang" : ""), marker));
     if (skipped) {
       const owner = engineInfo(this.tab.bid, item.engine);
+      const model = wrongModel ? " · " + (modelShorthand(owner, item.window_model) || "default") : "";
       row.appendChild(el("span", "q-skip state-word warn",
-        `Skipped here · made for ${(owner && owner.label) || item.engine}`));
+        `Skipped here · made for ${(owner && owner.label) || item.engine}${model}`));
     }
     let text;
     if (cfg) text = this.describeQueuedConfig(item, from);
@@ -27220,10 +27240,10 @@ class SessionView {
     this.fastIndicator.removeAttribute("data-tip");
   }
 
-  /* What this session adds to its prompt box's tools menu: the engine's own
-     maintenance actions, then Fast mode. Which rows are live follows the
-     engine the NEXT prompt will use. */
-  toolsMenuSpec() {
+  /* The session's tools follow the engine and model the next prompt uses.
+     Insert the verified window above the other actions so their positions
+     above the wrench stay put while the check finishes. */
+  toolsMenuSpec(windowOffer = null) {
     if (!this.session) return { opts: [], checks: [] };
     const eff = this.effectiveConfig();
     const eng = engineInfo(this.tab.bid, eff.engine || this.session.engine);
@@ -27237,6 +27257,12 @@ class SessionView {
         hint: paused ? FOLDER_PAUSED_TEXT : o ? (o.hint || tool.hint) : `Not available for ${engineLabel}`,
       };
     }) : [];
+    if (windowOffer && this.contextWindowTarget() === windowOffer.target) {
+      const size = eff.context_window ? eff.context_window.toLocaleString() : "Default";
+      options.unshift({ value: "context-window", label: `Context window · ${size}`,
+        hint: windowOffer.kind === "compaction" ? "Change the auto-compact window" :
+          "Change the model context window" });
+    }
     const modelOption = ((eng && eng.model_options) || []).find(
       option => String(option.value || "") === String(eff.model || ""));
     const fastAvailable = !!modelOption && modelOption.fast_mode_available === true;
@@ -27249,6 +27275,124 @@ class SessionView {
         onToggle: () => this.setFastMode(!this.effectiveConfig().fast_mode),
       }] : [];
     return { opts: options, checks };
+  }
+
+  contextWindowTarget() {
+    const { bid } = this.tab;
+    if (!this.session || !nodeHasCapability(bid, "session-context-window-v1") ||
+        !backendConnectionAllowed(bid) || this.folderPaused()) return null;
+    const eff = this.effectiveConfig(), eng = engineInfo(bid, eff.engine);
+    if (!engineReady(eng) || eng.supports_context_window !== true ||
+        eng.upgrade_state === "running" || eng.model_catalog_error)
+      return null;
+    return JSON.stringify([eff.engine, eff.model || "", eng.version]);
+  }
+
+  async readContextWindow() {
+    const target = this.contextWindowTarget();
+    if (!target) return null;
+    try {
+      const { window: offer } = await api(this.tab.bid, `sessions/${this.tab.sid}/context-window`);
+      const eff = this.effectiveConfig();
+      if (!offer || this.contextWindowTarget() !== target ||
+          offer.engine !== eff.engine || offer.model !== (eff.model || "") ||
+          !["context", "compaction"].includes(offer.kind) ||
+          !Number.isSafeInteger(offer.minimum) || !Number.isSafeInteger(offer.maximum) ||
+          offer.minimum <= 0 || offer.maximum <= offer.minimum ||
+          !Number.isSafeInteger(offer.tokens) || offer.tokens < 0) return null;
+      return { ...offer, target };
+    } catch (_) { return null; }
+  }
+
+  showContextWindow(offer = null) {
+    const { bid, sid } = this.tab;
+    const { m, close } = modal(`<h2>Context window</h2>
+      <p class="modal-copy" role="status">Checking engine support…</p>
+      <form class="hidden" novalidate>
+        <label>Window size<select></select></label>
+        <label class="hidden">Tokens<input type="text" inputmode="numeric" autocomplete="off"></label>
+        <p class="hint"></p>
+        <p class="form-error hidden" role="alert"></p>
+        <div class="m-btns">
+          <button type="button" class="btn">Cancel</button>
+          <button type="submit" class="btn btn-pri" disabled>Save</button>
+        </div>
+      </form>`, "context-window-modal", () => {
+        const view = sessionViewFor(bid, sid);
+        if (view) view.showContextWindow();
+      });
+    const form = m.querySelector("form"), copy = m.querySelector(".modal-copy");
+    const select = form.querySelector("select"), custom = form.querySelector("input");
+    const save = form.querySelector(".btn-pri"), error = form.querySelector(".form-error");
+    form.querySelector("button[type=button]").onclick = close;
+    const render = data => {
+      if (!m.isConnected) return;
+      if (!data || this.contextWindowTarget() !== data.target) {
+        copy.textContent = "The engine could not verify a context window for this model.";
+        return;
+      }
+      const { minimum, maximum, suggested, engine, model } = data;
+      const current = this.effectiveConfig().context_window || 0;
+      const rows = [{ value: "0", label: "Engine default" }];
+      if (Number.isSafeInteger(suggested) && suggested > minimum && suggested < maximum)
+        rows.push({ value: String(suggested), label: `Extended · ${suggested.toLocaleString()} tokens` });
+      rows.push({ value: String(maximum), label: `Maximum · ${maximum.toLocaleString()} tokens` },
+        { value: "custom", label: "Custom…" });
+      const listed = rows.some(row => row.value === String(current));
+      custom.value = listed ? "" : String(current);
+      form.classList.remove("hidden");
+      fillEngineChoice(select, rows, listed ? String(current) : "custom");
+      copy.textContent = (data.kind === "compaction" ?
+        "Sets when history is automatically compacted. The model’s native capacity stays the same." :
+        "Sets the model’s context window. The engine may reserve some tokens for its own use.") +
+        " Applies to future prompts in this session and resets on a model or engine change.";
+      form.querySelector(".hint").textContent =
+        `Choose ${minimum.toLocaleString()} to ${maximum.toLocaleString()} tokens. Larger windows can increase usage.`;
+      const showError = text => {
+        error.textContent = text;
+        error.classList.toggle("hidden", !text);
+      };
+      const sync = () => {
+        const manual = select.value === "custom";
+        custom.parentElement.classList.toggle("hidden", !manual);
+        const raw = manual ? custom.value.trim() : select.value;
+        const tokens = Number(raw);
+        const valid = /^\d+$/.test(raw) && ((!manual && tokens === 0) ||
+          (tokens >= minimum && tokens <= maximum));
+        showError(!valid && raw ? "Enter a whole number within the allowed range." : "");
+        save.disabled = !valid || tokens === current;
+        return tokens;
+      };
+      select.onchange = custom.oninput = sync;
+      sync();
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (select.disabled) return;
+        const tokens = sync();
+        if (save.disabled) return;
+        if (this.contextWindowTarget() !== data.target) {
+          showError("The engine or model changed. Reopen Tools.");
+          return;
+        }
+        save.disabled = select.disabled = custom.disabled = true;
+        refreshChoiceSelect(select);
+        save.textContent = "Saving…";
+        try {
+          const result = await api(bid, `sessions/${sid}/context-window`,
+            { method: "PUT", body: { engine, model, tokens } });
+          if (result.session) { this.session = result.session; this.updateHead(); }
+          close();
+          if (result.queued_config) toast("Context window change queued behind pending work", "ok");
+        } catch (e) {
+          save.disabled = select.disabled = custom.disabled = false;
+          refreshChoiceSelect(select);
+          save.textContent = "Save";
+          showError(e.message);
+        }
+      };
+    };
+    if (offer) render(offer);
+    else this.readContextWindow().then(render);
   }
 
   async setFastMode(enabled) {

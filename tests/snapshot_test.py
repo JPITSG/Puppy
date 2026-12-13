@@ -429,7 +429,7 @@ async def main() -> None:
         # provider reroute for transcript provenance
         db.touch_session(directory_id,
                          used_config='{"model": "gpt-5.6-sol", "effort": "max"}',
-                         fast_mode=1)
+                         fast_mode=1, context_window=512345)
         scratch_path = workspaces.create_temporary()
         original_scratch = Path(scratch_path)
         scratch_id = db.create_session(
@@ -723,6 +723,22 @@ async def main() -> None:
                                   "session queue state is not current")
             assert invalid_queue_db.read_bytes() == before
         invalid_queue_db.unlink()
+        invalid_window_db = TEST_ROOT / "invalid-window.db"
+        window_key = "session_context_window.{}".format(directory_id)
+        for key, raw in ((window_key, "{"), (window_key, '{"format":1,"tokens":true}'),
+                         (window_key, '{"format":1,"tokens":0}'),
+                         (window_key, '{"format":1,"tokens":500000,"extra":false}'),
+                         ("session_context_window.999999", '{"format":1,"tokens":500000}')):
+            db.backup_to(str(invalid_window_db))
+            connection = sqlite3.connect(str(invalid_window_db))
+            connection.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, raw))
+            connection.commit()
+            connection.close()
+            before = invalid_window_db.read_bytes()
+            expect_snapshot_error(lambda: snapshots._validate_database(invalid_window_db),
+                                  "database schema is not current")
+            assert invalid_window_db.read_bytes() == before
+        invalid_window_db.unlink()
         queue_record = {"queue": ["pending prompt"], "held": ["held prompt"], "paused": [0]}
         db.meta_set(queue_key, queue_record)
         tab_id = "s:0:{}".format(scratch_id)
@@ -1174,6 +1190,8 @@ async def main() -> None:
         assert session_runner.parse_used_config(
             db.get_session(directory_id)["used_config"]) == {"model": "gpt-5.6-sol", "effort": "max"}
         assert db.get_session(directory_id)["fast_mode"] is True
+        assert db.get_session(directory_id)["context_window"] == 512345
+        assert db.get_session(scratch_id)["context_window"] == 0
         assert db.get_session(scratch_id)["fast_mode"] is False
         assert db.query_one("SELECT token FROM backends")["token"] == "private-backend-token"
         assert db.query_one("SELECT auto_upgrade FROM backends")["auto_upgrade"] == 1

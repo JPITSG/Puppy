@@ -710,6 +710,22 @@ does not invoke an engine or spend subscription quota.
 download/upload routes, rollback, scratch and upload restoration, and hostile
 archive rejection without invoking an engine or spending subscription quota.
 
+## Context windows
+
+`python3 tests/context_window_test.py` checks both CLI protocols with
+executable fixtures, both runtimes' authenticated routes, model changes
+during a check, queue order and actual launch arguments through a stub
+turn. It includes ignored flags, changed response shapes and lost support.
+`tests/snapshot_test.py` covers the optional record and rejects malformed
+or orphaned values. `node tests/live_controls_ui_test.js` covers older
+nodes and stale replies. `node tests/queue_strip_ui_test.js` covers a
+window change moved away from its model.
+
+`python3 tests/console_browser_test.py --context-window-only` opens the
+wrench and dialog on desktop and phone in both themes. It checks bounds,
+saving and resetting, Back and Forward, and the menu after support disappears.
+The CLI replies are stubbed.
+
 ## Engine updates
 
 `python3 tests/cli_upgrade_test.py` uses a stub updater binary to exercise the
