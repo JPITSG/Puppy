@@ -759,13 +759,30 @@ async def context_window_checks(instance):
             await click('.choice-menu .choice-option[data-choice-value="%s"]' % value)
         assert await evaluate(instance, "%s?.querySelector('select').value===%s" % (dialog, json.dumps(value)))
 
-    async def open_window():
+    async def open_window(current=0):
         await evaluate(instance, "windowView.composer.toolsButton.click()")
         await until(instance, "!!" + row)
         assert await evaluate(instance, """(() => {const r=(%s).getBoundingClientRect();
             return r.width>0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight})()""" % row)
+        assert await evaluate(instance, """(() => {
+            const label=(%s).querySelector('.choice-option-label'), current=%d, size=%d;
+            const value=current ? current.toLocaleString() : 'Default ('+size.toLocaleString()+')';
+            return label.textContent==='Context window · '+value && label.scrollWidth<=label.clientWidth;
+        })()""" % (row, current, size))
         await evaluate(instance, "(%s).click()" % row)
         await until(instance, "!!%s?.querySelector('form:not(.hidden)')" % dialog)
+        assert await evaluate(instance, """(() => {
+            const m=%s, s=m.querySelector('select'), face=m.querySelector('.choice-value');
+            const label='Engine default · '+(%d).toLocaleString()+' tokens';
+            return s.options[0].textContent===label && m.querySelector('.btn-pri').disabled &&
+                (%d!==0 || (s.value==='0' && (!face || (face.textContent===label && face.scrollWidth<=face.clientWidth))));
+        })()""" % (dialog, size, current))
+
+    async def check_hint(visible):
+        assert await evaluate(instance, """(() => {
+            const hint=%s.querySelector('.hint').textContent;
+            return hint.includes((%d).toLocaleString())===%s;
+        })()""" % (dialog, detail, json.dumps(visible)))
 
     await evaluate(instance, "window.savedWindowNative=prefersNativeChoices; true")
     try:
@@ -774,7 +791,10 @@ async def context_window_checks(instance):
             await evaluate(instance, "openSessionTab(0,%d,findSessionMeta(0,%d)); "
                            "window.windowView=sessionViewFor(0,%d); true" % (sid, sid, sid))
             await until(instance, "!!windowView?.draftReady")
-            offer = {"kind": kind, "minimum": 200000, "maximum": 800000, "suggested": 500000}
+            size, detail = (1000000, 967000) if kind == "compaction" else (320000, 304000)
+            offer = {"kind": kind, "minimum": 200000, "maximum": 1000000, "suggested": 500000,
+                     "default_tokens": size,
+                     "default_compact_at" if kind == "compaction" else "default_usable_tokens": detail}
             with patch.object(driver, "context_window_options", AsyncMock(return_value=offer)) as probe:
                 for width, height, phone in ((1440, 900, False), (390, 844, True)):
                     await instance.call("Emulation.setDeviceMetricsOverride", {
@@ -784,7 +804,9 @@ async def context_window_checks(instance):
                         await evaluate(instance, "applyTheme('%s'); prefersNativeChoices=()=>%s; true" %
                                        (theme, json.dumps(phone)))
                         await open_window()
+                        await check_hint(True)
                         await choose("500000", phone)
+                        await check_hint(False)
                         assert await evaluate(instance, "!%s.querySelector('.btn-pri').disabled" % dialog)
                         await click(".context-window-modal .m-btns button[type=button]")
                         await until(instance, "!%s" % dialog)
@@ -797,7 +819,7 @@ async def context_window_checks(instance):
                             if(m.scrollWidth>m.clientWidth || m.scrollHeight>m.clientHeight ||
                                s.options.length!==4) return false;
                             const input=form.querySelector('input'), save=form.querySelector('.btn-pri');
-                            input.value='900000'; input.dispatchEvent(new Event('input'));
+                            input.value='1100000'; input.dispatchEvent(new Event('input'));
                             if(!save.disabled || !form.querySelector('.form-error:not(.hidden)')) return false;
                             input.value='412345'; input.dispatchEvent(new Event('input'));
                             return !save.disabled && input.offsetWidth && m.scrollWidth<=m.clientWidth &&
@@ -811,7 +833,8 @@ async def context_window_checks(instance):
                         await click(".context-window-modal .btn-pri")
                         await until(instance, "!%s && windowView.session.context_window===412345" % dialog)
                         assert db.get_session(sid)["context_window"] == 412345
-                        await open_window()
+                        await open_window(412345)
+                        await check_hint(False)
                         assert await evaluate(instance, "%s.querySelector('input').value==='412345'" % dialog)
                         if not phone and theme == "light":
                             await evaluate(instance, "history.back()")
@@ -819,6 +842,7 @@ async def context_window_checks(instance):
                             await evaluate(instance, "history.forward()")
                             await until(instance, "%s?.querySelector('input').value==='412345'" % dialog)
                         await choose("0", phone)
+                        await check_hint(True)
                         await click(".context-window-modal .btn-pri")
                         await until(instance, "!%s && windowView.session.context_window===0" % dialog)
                         assert db.get_session(sid)["context_window"] == 0

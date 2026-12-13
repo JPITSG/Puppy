@@ -1142,6 +1142,9 @@ session queue. The engine's `supports_context_window` flag permits this
 check. The response has a `window` of null when unavailable, otherwise
 an object with `engine`, `model`, `kind` (`context` or `compaction`),
 `minimum`, `maximum`, `suggested` and `tokens`. All sizes are token counts.
+The optional `default_tokens` describes the selected model without a Puppy
+override. The response can also include `default_usable_tokens` for context
+or `default_compact_at` for compaction. These fields are display-only.
 `PUT` takes exactly `engine`, `model` and integer `tokens`. Zero resets to
 the CLI default. A changed target or an unverified size returns 409.
 Success returns `session` and `queued_config`. Older nodes get no window

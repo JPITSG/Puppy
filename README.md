@@ -257,12 +257,16 @@ reading anywhere further up is never pulled away from it.
   backend a moment to check the selected model. **Context window** appears
   only when the installed CLI confirms support. Choose **Engine default**,
   **Extended** where offered, **Maximum**, or **Custom** for an exact token
-  count within the displayed range. Codex sets the model window and can
-  reserve part of it. Claude Code sets the window for automatic compaction,
-  leaving the model's native capacity unchanged. Larger windows can increase
-  usage. The choice waits behind pending work and resets on a model or engine
-  change. If a later check fails, the turn uses the engine default and the
-  transcript explains why. See [context windows](docs/engines.md#context-windows).
+  count within the displayed range. With **Engine default** selected, the
+  wrench and dialog show the default size in tokens when the CLI confirms it.
+  Codex sets the model window. The dialog also shows how many tokens are
+  usable after the engine's reserve when known. Claude Code sets the window
+  for automatic compaction, leaving the model's native capacity unchanged.
+  The dialog shows the token count at which compaction starts by default.
+  Larger windows can increase usage. The choice waits behind pending work
+  and resets on a model or engine change. If a later check fails, the turn
+  uses the engine default and the transcript explains why. See
+  [context windows](docs/engines.md#context-windows).
 - **Engine defaults per backend.** Save the starting permission, model and
   effort for each engine; new sessions, tasks and engine switches start from them.
   On a desktop, the composer's Permissions, Model and Effort lists star the

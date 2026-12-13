@@ -37,10 +37,11 @@ def send(data):
 CODEX = r'''
 if args == ["debug", "models"]:
     send({"models": [{"slug": "basic", "visibility": "list", "context_window": 250000,
+                      "effective_context_window_percent": "95" if mode == "percent" else 95,
                       "max_context_window": "900000" if mode == "shape" else 900000}]})
 else:
-    assert args[:3] == ["app-server", "--stdio", "-c"]
-    tokens = int(args[3].split("=")[1])
+    assert args[:2] == ["app-server", "--stdio"]
+    tokens = int(args[3].split("=")[1]) if "-c" in args else None
     for line in sys.stdin:
         request = json.loads(line)
         method = request["method"]
@@ -53,9 +54,17 @@ else:
             result = {"origins": {"model_context_window": {"name": {"type": source}}},
                       "config": {"model": "basic", "model_provider": None,
                                  "model_context_window": None if mode == "ignored" else tokens}}
+            if tokens is None:
+                if mode == "no-default":
+                    result["config"].pop("model_context_window")
+                elif mode == "configured":
+                    result["config"]["model_context_window"] = 400000
+                elif mode == "bad-default":
+                    result["config"]["model_context_window"] = "400000"
         else:
             assert method == "model/list"
-            result = {"data": [{"model": "basic", "hidden": mode == "hidden", "isDefault": True}]}
+            target = "other" if mode == "mismatch" and tokens is None else "basic"
+            result = {"data": [{"model": target, "hidden": mode == "hidden", "isDefault": True}]}
         send({"id": request["id"], "result": result})
 '''
 
@@ -70,13 +79,22 @@ for line in sys.stdin:
                              {"value": "basic", "resolvedModel": "basic-1"}]}
     else:
         assert request["request"]["subtype"] == "get_context_usage"
-        tokens = int(args[args.index("--autocompact") + 1])
+        override = "--autocompact" in args
+        tokens = int(args[args.index("--autocompact") + 1]) if override else 350000
         size = 800000 if mode == "ignored" else min(tokens, 800000)
         result = {"model": "unknown" if mode == "unknown" else "basic-1",
                   "isAutoCompactEnabled": mode != "disabled", "autocompactSource": "settings",
                   "maxTokens": size, "rawMaxTokens": size, "autoCompactThreshold": size - 30000}
         if mode == "shape":
             result.pop("maxTokens")
+        if not override:
+            result["autocompactSource"] = "settings" if mode == "configured" else "model-default"
+            if mode == "no-default":
+                sys.exit(0)
+            if mode == "bad-default":
+                result["autoCompactThreshold"] = size
+            if mode == "mismatch":
+                result["model"] = "other"
     send({"type": "control_response", "response": {
         "subtype": "success", "request_id": request["request_id"], "response": result}})
 '''
@@ -89,7 +107,23 @@ async def probes(driver):
     offer = await driver.context_window_options("basic")
     assert offer and offer == await driver.context_window_options("")
     assert offer["maximum"] == (800000 if key == "claude" else 900000)
-    assert await driver.context_window_options("basic", offer["maximum"]) == offer
+    if key == "claude":
+        assert offer["default_tokens"] == 350000 and offer["default_compact_at"] == 320000
+    else:
+        assert offer["default_tokens"] == 250000 and offer["default_usable_tokens"] == 237500
+        mode.write_text("percent")
+        assert "default_usable_tokens" not in await driver.context_window_options("basic")
+    mode.write_text("configured")
+    configured = await driver.context_window_options("basic")
+    assert configured["default_tokens"] == (350000 if key == "claude" else 400000)
+    if key == "codex":
+        assert configured["default_usable_tokens"] == 380000
+    bounds = {k: v for k, v in offer.items() if not k.startswith("default_")}
+    assert await driver.context_window_options("basic", offer["maximum"]) == bounds
+    for mode_name in ("no-default", "bad-default", "mismatch"):
+        mode.write_text(mode_name)
+        assert await driver.context_window_options("basic") == bounds, mode_name
+    mode.write_text("ok")
     assert not await driver.context_window_options("unlisted")
     for tokens in (offer["minimum"] - 1, offer["maximum"] + 1):
         assert not await driver.context_window_options("basic", tokens)
@@ -156,6 +190,8 @@ async def routes(factory, driver):
         assert (await client.put(path, json={})).status == 401
         reply = await (await client.get(path, headers=headers)).json()
         assert reply["window"]["tokens"] == 0 and reply["window"]["model"] == "basic"
+        assert reply["window"]["default_tokens"] == 350000
+        assert reply["window"]["default_compact_at"] == 320000
         for bad in (-1, 3.5, True, "500000", None, 2**40):
             assert (await save(bad)).status == 400
         assert (await save(500000, model="other")).status == 409
@@ -164,6 +200,8 @@ async def routes(factory, driver):
         assert db.meta_get(key) is None
         assert (await save(512345)).status == 200
         assert db.meta_get(key) == {"format": 1, "tokens": 512345}
+        reply = await (await client.get(path, headers=headers)).json()
+        assert reply["window"]["tokens"] == 512345 and reply["window"]["default_tokens"] == 350000
         await launch(hub, driver, True)
         await launch(hub, driver, False)
         assert db.get_session(sid)["context_window"] == 512345

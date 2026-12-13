@@ -71,6 +71,11 @@ override. No global CLI settings change and no prompt is sent by a check.
   The reported origin must be `sessionFlags`, even when the global setting
   happens to match. A turn uses the same flag with the chosen size. The
   effective window reported by a turn can be smaller than the configured size.
+  To show the default, read the same model again without the flag.
+  A numeric `model_context_window` sets the default and an explicit null
+  uses the catalog's `context_window`. A missing field leaves it unknown.
+  The picker also shows usable tokens when the model's
+  `effective_context_window_percent` yields a whole number.
 - Claude Code 2.1.346 uses `--autocompact`. Puppy checks the unmodified
   picker first because `--model` can add a synthetic row. Two no-turn
   `get_context_usage` control replies must confirm distinct windows on
@@ -79,6 +84,15 @@ override. No global CLI settings change and no prompt is sent by a check.
   Puppy requests up to 1,000,000 and respects a lower reported limit.
   The threshold leaves room for a reply. This setting does not increase
   the model's native capacity.
+  A separate `get_context_usage` without `--autocompact` reports the
+  default for the same resolved model. Require a `model-default` or
+  `settings` source, matching `maxTokens` and `rawMaxTokens`, and an
+  earlier `autoCompactThreshold`.
+
+Only the picker requests the extra default reading. It runs alongside
+the last support check. If the default is unavailable, the console keeps
+the plain **Engine default** label. Selecting it always sends zero so
+future changes to the engine default take effect.
 
 The picker suggests 500,000 and 600,000 tokens respectively when strictly
 inside the verified range. Only a verified prompt launch receives a window

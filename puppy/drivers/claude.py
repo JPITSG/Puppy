@@ -509,7 +509,8 @@ async def _read_model_catalog(binary: str, model: str = "") -> list:
     return parse_model_catalog(payload.get("models"))
 
 
-async def _model_probe(binary, model, window=0):
+async def _model_probe(binary, model, window=None):
+    """Read the picker (None), native usage (0) or usage with an override."""
     argv = [
         binary, "-p", "--output-format", "stream-json",
         "--input-format", "stream-json", "--verbose",
@@ -557,13 +558,28 @@ async def _model_probe(binary, model, window=0):
 
     try:
         picker = await control(_MODEL_REQUEST_ID, {"subtype": "initialize", "hooks": None})
-        if not window:
+        if window is None:
             return picker
         if not isinstance(picker.get("models"), list) or not picker["models"]:
             return None
         return await control("puppy-window", {"subtype": "get_context_usage"})
     finally:
         await driver_base.end_probe(process)
+
+
+def _compaction_window(usage, resolved, ceiling, *, override):
+    if not isinstance(usage, dict) or usage.get("model") != resolved:
+        return None
+    limit = usage.get("maxTokens")
+    threshold = usage.get("autoCompactThreshold")
+    sources = ("settings",) if override else ("model-default", "settings")
+    if usage.get("isAutoCompactEnabled") is not True or \
+            usage.get("autocompactSource") not in sources or \
+            type(limit) is not int or type(usage.get("rawMaxTokens")) is not int or \
+            limit != usage["rawMaxTokens"] or type(threshold) is not int or \
+            not 0 < threshold < limit <= ceiling:
+        return None
+    return limit
 
 
 # Told to every prompt turn with the node's guidance: the CLI keeps a
@@ -746,28 +762,33 @@ class ClaudeDriver(Driver):
         # get_context_usage reports the clamped auto-compact window, not
         # native capacity. Check two distinct sizes so an ignored flag or an
         # existing user setting can never pass as working support.
-        maximum = None
-        size = 1000000
-        for _ in range(2):
-            usage = await _model_probe(binary, model, size)
-            if not usage or usage.get("model") not in known:
-                return None
-            resolved = resolved or usage["model"]
-            limit = usage.get("maxTokens")
-            threshold = usage.get("autoCompactThreshold")
-            if usage.get("isAutoCompactEnabled") is not True or \
-                    usage.get("autocompactSource") != "settings" or \
-                    type(limit) is not int or type(usage.get("rawMaxTokens")) is not int or \
-                    limit != usage["rawMaxTokens"] or type(threshold) is not int or \
-                    not 0 < threshold < limit <= size or usage.get("model") != resolved:
-                return None
-            if maximum is None:
-                maximum = limit
-                size = tokens if tokens and tokens != maximum else 100000
-            elif limit != size or limit == maximum:
-                return None
-        return {"kind": "compaction", "minimum": 100000,
-                "maximum": maximum, "suggested": 600000}
+        upper = await _model_probe(binary, model, 1000000)
+        if not upper or upper.get("model") not in known:
+            return None
+        resolved = resolved or upper["model"]
+        maximum = _compaction_window(upper, resolved, 1000000, override=True)
+        if maximum is None:
+            return None
+        size = tokens if tokens and tokens != maximum else 100000
+        if size >= maximum:
+            return None
+        native = None
+        if tokens:
+            lower = await _model_probe(binary, model, size)
+        else:
+            # Only the picker needs a reading without --autocompact. Run it
+            # alongside the second check. A failed reading gives no label.
+            lower, native = await asyncio.gather(
+                _model_probe(binary, model, size), _model_probe(binary, model, 0),
+                return_exceptions=True)
+        if _compaction_window(lower, resolved, size, override=True) != size:
+            return None
+        offer = {"kind": "compaction", "minimum": 100000,
+                 "maximum": maximum, "suggested": 600000}
+        default = _compaction_window(native, resolved, maximum, override=False)
+        if default is not None:
+            offer.update(default_tokens=default, default_compact_at=native["autoCompactThreshold"])
+        return offer
 
     async def cover_model_spellings(self, spellings) -> None:
         """Ask the CLI which listed model each unlisted spelling names.

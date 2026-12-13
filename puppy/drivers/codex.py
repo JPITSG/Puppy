@@ -487,8 +487,8 @@ def _window_args(tokens):
     return ["-c", "model_context_window={}".format(tokens)]
 
 
-async def _server_models(binary, timeout, window=0):
-    """Read the live picker and optionally verify a specific config override."""
+async def _server_models(binary, timeout, window=None):
+    """Read the picker alone (None), with native config (0) or an override."""
     argv = [binary, "app-server", "--stdio"]
     if window:
         argv += _window_args(window)
@@ -513,21 +513,22 @@ async def _server_models(binary, timeout, window=0):
             process, "puppy-model-init", deadline,
             "model catalog initialization", budget)
         await send({"method": "initialized"})
-        configured = None
-        if window:
+        configured = size = None
+        if window is not None:
             await send({"id": "puppy-window", "method": "config/read", "params": {}})
             result = await _app_server_response(
                 process, "puppy-window", deadline, "context window check", budget)
             cfg = result.get("config")
-            # A matching global value alone cannot prove -c still works.
-            origin = result["origins"]["model_context_window"]["name"]
-            if origin.get("type") != "sessionFlags" or not isinstance(cfg, dict) or \
-                    type(cfg.get("model_context_window")) is not int or \
-                    cfg["model_context_window"] != window or "model" not in cfg or \
+            if not isinstance(cfg, dict) or "model_context_window" not in cfg or "model" not in cfg or \
                     "model_provider" not in cfg or cfg["model_provider"] not in (None, "openai") or \
                     (cfg["model"] is not None and not isinstance(cfg["model"], str)):
                 raise RuntimeError("Unverified model context window")
-            configured = cfg["model"]
+            configured, size = cfg["model"], cfg["model_context_window"]
+            if window:
+                # A matching global value alone cannot prove -c still works.
+                origin = result["origins"]["model_context_window"]["name"]
+                if origin.get("type") != "sessionFlags" or type(size) is not int or size != window:
+                    raise RuntimeError("Unverified model context window override")
         cursor = None
         rows = []
         seen_cursors = set()
@@ -548,7 +549,7 @@ async def _server_models(binary, timeout, window=0):
                     _MODEL_MAX_ITEMS))
             cursor = result.get("nextCursor")
             if cursor is None:
-                return rows, configured
+                return rows, configured, size
             if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                 raise RuntimeError("Codex model/list returned an invalid cursor")
             seen_cursors.add(cursor)
@@ -559,8 +560,19 @@ async def _server_models(binary, timeout, window=0):
 
 
 async def _read_model_catalog(binary: str, timeout: float = 14.0) -> list:
-    rows, _ = await _server_models(binary, timeout)
+    rows, _, _ = await _server_models(binary, timeout)
     return parse_model_catalog(rows)
+
+
+async def _window_model(binary, model, window):
+    rows, configured, size = await _server_models(binary, 12, window)
+    target = model or configured
+    matches = [row for row in rows if isinstance(row, dict) and
+               row.get("hidden") is False and
+               (row.get("model") == target if target else row.get("isDefault") is True)]
+    if len(matches) != 1 or not isinstance(matches[0].get("model"), str):
+        return None, None
+    return matches[0]["model"], size
 
 
 async def _window_catalog(binary):
@@ -912,24 +924,35 @@ class CodexDriver(Driver):
     async def _probe_context_window(self, binary, model, tokens):
         # 0.177.4 drops unknown keys from config/read. Require an exact
         # round trip through the same app-server flag used for a real turn.
-        rows, configured = await _server_models(binary, 12, tokens or 500000)
-        target = model or configured
-        matches = [row for row in rows if isinstance(row, dict) and
-                   row.get("hidden") is False and
-                   (row.get("model") == target if target else row.get("isDefault") is True)]
-        if len(matches) != 1 or not isinstance(matches[0].get("model"), str):
+        slug, _ = await _window_model(binary, model, tokens or 500000)
+        if not slug:
             return None
-        slug = matches[0]["model"]
-        catalog = await _window_catalog(binary)
-        if not slug or not isinstance(catalog, list):
+        native = None
+        if tokens:
+            catalog = await _window_catalog(binary)
+        else:
+            catalog, native = await asyncio.gather(
+                _window_catalog(binary), _window_model(binary, model, 0), return_exceptions=True)
+        if not isinstance(catalog, list):
             return None
         entries = [item for item in catalog if isinstance(item, dict) and
                    item.get("slug") == slug and item.get("visibility") == "list"]
         if len(entries) != 1:
             return None
         entry = entries[0]
-        return {"kind": "context", "minimum": entry.get("context_window"),
-                "maximum": entry.get("max_context_window"), "suggested": 500000}
+        offer = {"kind": "context", "minimum": entry.get("context_window"),
+                 "maximum": entry.get("max_context_window"), "suggested": 500000}
+        if not isinstance(native, tuple) or native[0] != slug:
+            return offer
+        # 0.177.4: debug models always shows the catalog size, even if the
+        # user set another in config. Only an explicit null defers to it.
+        size = offer["minimum"] if native[1] is None else native[1]
+        if type(size) is int and type(offer["maximum"]) is int and 0 < size <= offer["maximum"]:
+            offer["default_tokens"] = size
+            percent = entry.get("effective_context_window_percent")
+            if type(percent) is int and 0 < percent < 100 and size * percent % 100 == 0:
+                offer["default_usable_tokens"] = size * percent // 100
+        return offer
 
     def effort_options(self):
         seen = {"": {"value": "", "label": "Default",

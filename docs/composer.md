@@ -46,7 +46,10 @@ The box owns its own tools button and opens it through the shared
 The chat adds the engine's session tools and Fast mode. Its optional
 `readTools()` checks [context windows](engines.md#context-windows) while
 these rows are usable. Only the same open menu can receive the result, and
-the current node, engine version and model must still match. Every box adds
+the current node, engine version and model must still match. A verified
+default size labels the wrench row when no override is selected and the
+dialog's **Engine default** option even when a different size is selected.
+The label never changes the reset value of zero. Every box adds
 the spelling switches. A task prompt carries attachment marker lines
 like any message; `uploads.adopt_attachments` copies the files staged under Main
 into the new task's own storage behind the additive `session-task-attachments`

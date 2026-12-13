@@ -106,7 +106,9 @@ still contain a value written before that release.
 - Both runtimes advertise `session-context-window-v1` for
   `GET` and `PUT /api/sessions/{sid}/context-window`. The engine field
   `supports_context_window` permits a check. Only a fresh GET can offer
-  a window. The session's `context_window` is the configured size or zero.
+  a window. The optional `default_tokens` and corresponding
+  `default_usable_tokens` or `default_compact_at` are live display values.
+  The session's `context_window` is the configured size or zero.
   The result event's field of the same name remains the engine's own
   reading. See the [backend API](../backend/README.md#session-tools).
 - Terminal and browser viewers always use identified instances. Anonymous

@@ -27258,7 +27258,8 @@ class SessionView {
       };
     }) : [];
     if (windowOffer && this.contextWindowTarget() === windowOffer.target) {
-      const size = eff.context_window ? eff.context_window.toLocaleString() : "Default";
+      const size = eff.context_window ? eff.context_window.toLocaleString() :
+        windowOffer.default_tokens ? `Default (${windowOffer.default_tokens.toLocaleString()})` : "Default";
       options.unshift({ value: "context-window", label: `Context window · ${size}`,
         hint: windowOffer.kind === "compaction" ? "Change the auto-compact window" :
           "Change the model context window" });
@@ -27300,7 +27301,9 @@ class SessionView {
           !Number.isSafeInteger(offer.minimum) || !Number.isSafeInteger(offer.maximum) ||
           offer.minimum <= 0 || offer.maximum <= offer.minimum ||
           !Number.isSafeInteger(offer.tokens) || offer.tokens < 0) return null;
-      return { ...offer, target };
+      const size = offer.default_tokens;
+      return { ...offer, target, default_tokens:
+        Number.isSafeInteger(size) && size > 0 && size <= offer.maximum ? size : null };
     } catch (_) { return null; }
   }
 
@@ -27333,7 +27336,9 @@ class SessionView {
       }
       const { minimum, maximum, suggested, engine, model } = data;
       const current = this.effectiveConfig().context_window || 0;
-      const rows = [{ value: "0", label: "Engine default" }];
+      const defaultSize = data.default_tokens;
+      const rows = [{ value: "0", label: defaultSize ?
+        `Engine default · ${defaultSize.toLocaleString()} tokens` : "Engine default" }];
       if (Number.isSafeInteger(suggested) && suggested > minimum && suggested < maximum)
         rows.push({ value: String(suggested), label: `Extended · ${suggested.toLocaleString()} tokens` });
       rows.push({ value: String(maximum), label: `Maximum · ${maximum.toLocaleString()} tokens` },
@@ -27342,18 +27347,27 @@ class SessionView {
       custom.value = listed ? "" : String(current);
       form.classList.remove("hidden");
       fillEngineChoice(select, rows, listed ? String(current) : "custom");
-      copy.textContent = (data.kind === "compaction" ?
+      const compact = data.kind === "compaction";
+      copy.textContent = (compact ?
         "Sets when history is automatically compacted. The model’s native capacity stays the same." :
         "Sets the model’s context window. The engine may reserve some tokens for its own use.") +
         " Applies to future prompts in this session and resets on a model or engine change.";
-      form.querySelector(".hint").textContent =
-        `Choose ${minimum.toLocaleString()} to ${maximum.toLocaleString()} tokens. Larger windows can increase usage.`;
+      const hint = form.querySelector(".hint");
+      const range = `Choose ${minimum.toLocaleString()} to ${maximum.toLocaleString()} tokens. ` +
+        "Larger windows can increase usage.";
+      const available = compact ? data.default_compact_at : data.default_usable_tokens;
+      let defaultHint = "";
+      if (Number.isSafeInteger(available) && available > 0 && available < defaultSize) {
+        defaultHint = compact ? `Automatic compaction starts at ${available.toLocaleString()} tokens. ` :
+          `${available.toLocaleString()} tokens are available after the engine’s reserve. `;
+      }
       const showError = text => {
         error.textContent = text;
         error.classList.toggle("hidden", !text);
       };
       const sync = () => {
         const manual = select.value === "custom";
+        hint.textContent = select.value === "0" ? defaultHint + range : range;
         custom.parentElement.classList.toggle("hidden", !manual);
         const raw = manual ? custom.value.trim() : select.value;
         const tokens = Number(raw);

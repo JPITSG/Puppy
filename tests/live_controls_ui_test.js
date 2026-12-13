@@ -160,6 +160,15 @@ function engineCatalog(fast = false) {
   const verified = await windowView.readContextWindow();
   const windowVisible = () => windowView.toolsMenuSpec(verified).opts.some(r => r.value === "context-window");
   assert.ok(windowVisible());
+  const windowLabel = async () => windowView.toolsMenuSpec(await windowView.readContextWindow())
+    .opts.find(r => r.value === "context-window").label;
+  assert.equal(await windowLabel(), "Context window · Default");
+  for (const invalid of ["350000", 900001, -1, 0, true, 0.5]) {
+    apiReply.window.default_tokens = invalid;
+    assert.equal(await windowLabel(), "Context window · Default");
+  }
+  apiReply.window.default_tokens = 350000;
+  assert.equal(await windowLabel(), `Context window · Default (${(350000).toLocaleString()})`);
   windowView.session.model = "other";
   assert.ok(!windowVisible());
   assert.equal(await windowView.readContextWindow(), null);
