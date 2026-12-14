@@ -43,15 +43,22 @@ name).
 
 The box owns its own tools button and opens it through the shared
 `openChoiceMenu`. A host contributes rows through `tools()` and `runTool()`.
-The chat adds the engine's session tools and Fast mode. Its optional
-`readTools()` checks [context windows](engines.md#context-windows) while
-these rows are usable. Only the same open menu can receive the result, and
-the current node, engine version and model must still match. A verified
-default size labels the wrench row when no override is selected and the
-dialog's **Engine default** option even when a different size is selected.
-The label never changes the reset value of zero. Every box adds
-the spelling switches. A task prompt carries attachment marker lines
-like any message; `uploads.adopt_attachments` copies the files staged under Main
+The chat adds the engine's session tools and Fast mode. `pendingTools()`
+supplies a disabled [context window](engines.md#context-windows) row while
+`readTools()` checks the current options on each opening. Other rows stay
+usable. Only the fresh result reaches `runTool()`, and only in the same
+open menu.
+
+The session view remembers one result in memory for the same backend,
+session, engine version and model. The row shows the saved or queued
+override, the last verified default, or **Checking…** on first use.
+An unavailable result suppresses the row until a later check succeeds.
+Replies from superseded checks cannot update the cache. The dialog's
+**Engine default** option shows the fresh default even when a different
+size is selected. Reset still sends zero.
+
+Every box adds the spelling switches. A task prompt carries attachment
+marker lines like any message. `uploads.adopt_attachments` copies the files staged under Main
 into the new task's own storage behind the additive `session-task-attachments`
 capability.
 

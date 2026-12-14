@@ -2268,12 +2268,14 @@ function wireDisclosureSurface(target, disclosure) {
   });
 }
 
-function choiceOptionNode(label, selected = false) {
+function choiceOptionNode(label, selected = false, reserveLabel = "") {
   const row = el("button", "choice-option" + (selected ? " selected" : ""));
   row.type = "button";
   row.setAttribute("role", "option");
   row.setAttribute("aria-selected", selected ? "true" : "false");
-  row.appendChild(el("span", "choice-option-label", label));
+  const text = el("span", "choice-option-label", label);
+  if (reserveLabel) text.dataset.reserveLabel = reserveLabel;
+  row.appendChild(text);
   const mark = el("span", "choice-mark");
   if (selected) mark.appendChild(choiceSvg("check"));
   row.appendChild(mark);
@@ -14590,7 +14592,7 @@ function openChoiceMenu(anchor, { opts = [], current = "", onPick = () => {},
     const selectedAt = rows.findIndex(row => row.classList.contains("selected"));
     return selectedAt >= 0 ? selectedAt : 0;
   };
-  let signature = "";
+  let signature = "", actionLayout = "";
   /* the star just pressed, filled at once while its pick is on its way */
   let starPending = null;
   const star = (value) => {
@@ -14614,6 +14616,23 @@ function openChoiceMenu(anchor, { opts = [], current = "", onPick = () => {},
       stars && [stars.value, stars.offered, starPending]]);
     if (signature === next) return;
     signature = next;
+    /* A tool can become ready between pointerdown and click on another
+       row. Keep those buttons attached when only action wording or
+       availability changed. Use the full rebuild for focus recovery. */
+    const layout = actions && !stars && !footers.length &&
+      JSON.stringify([opts.map(o => [o.value, o.swatch, o.reserveLabel]), checks]);
+    const patchActions = layout && layout === actionLayout;
+    actionLayout = layout;
+    if (patchActions && !opts.some((o, i) => o.disabled && rows[i] === document.activeElement)) {
+      opts.forEach((o, i) => {
+        const row = rows[i], text = row.querySelector(".choice-option-label");
+        if (text.textContent !== o.label) text.textContent = o.label;
+        row.disabled = !!o.disabled;
+        row.title = o.hint || "";
+      });
+      if (menu.isConnected) placeChoiceMenu(menu, anchor, at);
+      return;
+    }
     const focused = rows.indexOf(document.activeElement);
     const focusKey = focused < 0 ? null : rows[focused]._choiceKey;
     const scrollTop = menu.scrollTop;
@@ -14628,7 +14647,7 @@ function openChoiceMenu(anchor, { opts = [], current = "", onPick = () => {},
     rows.length = 0;
     opts.forEach((o, index) => {
       const selected = !actions && current === o.value;
-      const row = choiceOptionNode(o.label, selected);
+      const row = choiceOptionNode(o.label, selected, o.reserveLabel);
       if (o.swatch) {
         // a colour list's row leads with the colour itself
         const swatch = el("span", "choice-swatch");
@@ -14662,7 +14681,7 @@ function openChoiceMenu(anchor, { opts = [], current = "", onPick = () => {},
       row.onfocus = row.onmouseenter;
       row.onclick = (event) => {
         event.stopPropagation();
-        if (o.disabled) return;
+        if (row.disabled) return;
         const target = event.target;
         if (stars && target && typeof target.closest === "function" && target.closest(".choice-star")) {
           star(o.value);
@@ -15954,9 +15973,10 @@ class Composer {
      every box carries. One menu implementation, so a box in a dialog and a
      box in a chat behave identically. */
   showTools(anchor) {
+    let pending = this.host.pendingTools?.();
     let extra = null;
     const spec = () => {
-      const own = (this.host.tools && this.host.tools(extra)) || {};
+      const own = (this.host.tools && this.host.tools(pending || extra)) || {};
       return { opts: own.opts || [], current: "", footers: [],
                checks: [...(own.checks || []), ...spellMenuChecks()] };
     };
@@ -15966,7 +15986,10 @@ class Composer {
       ownerView: this.host.menuOwner ? this.host.menuOwner() : null });
     // Keep this check local to this opening. The other actions work at once.
     if (menu && this.host.readTools) this.host.readTools().then(result => {
-      if (result && menu.isConnected) { extra = result; menu.sync(); }
+      if (!menu.isConnected) return;
+      pending = null;
+      extra = result;
+      menu.sync();
     });
     return menu;
   }
@@ -23648,6 +23671,7 @@ class SessionView {
       updated: () => this.updateSteerControl(),
       /* this session's rows in the box's own tools menu */
       tools: extra => this.toolsMenuSpec(extra),
+      pendingTools: () => this.pendingContextWindow(),
       readTools: () => this.readContextWindow(),
       runTool: (tool, extra) => tool === "context-window" ?
         this.showContextWindow(extra) : this.runSessionTool(tool),
@@ -27241,8 +27265,7 @@ class SessionView {
   }
 
   /* The session's tools follow the engine and model the next prompt uses.
-     Insert the verified window above the other actions so their positions
-     above the wrench stay put while the check finishes. */
+     Reserve the default label's width even on the first check. */
   toolsMenuSpec(windowOffer = null) {
     if (!this.session) return { opts: [], checks: [] };
     const eff = this.effectiveConfig();
@@ -27258,11 +27281,16 @@ class SessionView {
       };
     }) : [];
     if (windowOffer && this.contextWindowTarget() === windowOffer.target) {
-      const size = eff.context_window ? eff.context_window.toLocaleString() :
-        windowOffer.default_tokens ? `Default (${windowOffer.default_tokens.toLocaleString()})` : "Default";
+      const pending = windowOffer.pending === true;
+      let size = "Default";
+      if (eff.context_window) size = eff.context_window.toLocaleString();
+      else if (windowOffer.default_tokens) size = `Default (${windowOffer.default_tokens.toLocaleString()})`;
+      else if (pending && !windowOffer.available) size = "Checking…";
       options.unshift({ value: "context-window", label: `Context window · ${size}`,
-        hint: windowOffer.kind === "compaction" ? "Change the auto-compact window" :
-          "Change the model context window" });
+        reserveLabel: eff.context_window ? "" : `Context window · Default (${(1000000).toLocaleString()})`,
+        disabled: pending,
+        hint: pending ? "Checking context window options…" :
+          windowOffer.kind === "compaction" ? "Change the auto-compact window" : "Change the model context window" });
     }
     const modelOption = ((eng && eng.model_options) || []).find(
       option => String(option.value || "") === String(eff.model || ""));
@@ -27282,29 +27310,47 @@ class SessionView {
     const { bid } = this.tab;
     if (!this.session || !nodeHasCapability(bid, "session-context-window-v1") ||
         !backendConnectionAllowed(bid) || this.folderPaused()) return null;
-    const eff = this.effectiveConfig(), eng = engineInfo(bid, eff.engine);
+    const eff = this.effectiveConfig();
+    // A remote check must never borrow the local engine's opt-in or version.
+    const eng = (bid ? state.engCache[bid] : state.engines)?.find(item => item.key === eff.engine);
     if (!engineReady(eng) || eng.supports_context_window !== true ||
         eng.upgrade_state === "running" || eng.model_catalog_error)
       return null;
-    return JSON.stringify([eff.engine, eff.model || "", eng.version]);
+    return JSON.stringify([bid, this.tab.sid, eff.engine, eff.model || "", eng.version]);
+  }
+
+  /* Remember only the last label for this view. A negative result skips
+     the placeholder on the next opening, never the fresh check. */
+  pendingContextWindow() {
+    const target = this.contextWindowTarget();
+    if (!target) return null;
+    const cached = this.contextWindowCache;
+    if (cached?.target === target) return cached.available ? cached : null;
+    return { target, pending: true };
   }
 
   async readContextWindow() {
     const target = this.contextWindowTarget();
     if (!target) return null;
+    const check = this.contextWindowCheck = {};
+    let offer;
     try {
-      const { window: offer } = await api(this.tab.bid, `sessions/${this.tab.sid}/context-window`);
-      const eff = this.effectiveConfig();
-      if (!offer || this.contextWindowTarget() !== target ||
-          offer.engine !== eff.engine || offer.model !== (eff.model || "") ||
-          !["context", "compaction"].includes(offer.kind) ||
-          !Number.isSafeInteger(offer.minimum) || !Number.isSafeInteger(offer.maximum) ||
-          offer.minimum <= 0 || offer.maximum <= offer.minimum ||
-          !Number.isSafeInteger(offer.tokens) || offer.tokens < 0) return null;
-      const size = offer.default_tokens;
-      return { ...offer, target, default_tokens:
-        Number.isSafeInteger(size) && size > 0 && size <= offer.maximum ? size : null };
-    } catch (_) { return null; }
+      ({ window: offer } = await api(this.tab.bid, `sessions/${this.tab.sid}/context-window`));
+    } catch (_) { offer = null; }
+    if (this.contextWindowCheck !== check || this.contextWindowTarget() !== target) return null;
+    const eff = this.effectiveConfig();
+    if (!offer || offer.engine !== eff.engine || offer.model !== (eff.model || "") ||
+        !["context", "compaction"].includes(offer.kind) ||
+        !Number.isSafeInteger(offer.minimum) || !Number.isSafeInteger(offer.maximum) ||
+        offer.minimum <= 0 || offer.maximum <= offer.minimum ||
+        !Number.isSafeInteger(offer.tokens) || offer.tokens < 0) {
+      this.contextWindowCache = { target, available: false };
+      return null;
+    }
+    const size = offer.default_tokens;
+    const defaultSize = Number.isSafeInteger(size) && size > 0 && size <= offer.maximum ? size : null;
+    this.contextWindowCache = { target, available: true, pending: true, default_tokens: defaultSize };
+    return { ...offer, target, pending: false, default_tokens: defaultSize };
   }
 
   showContextWindow(offer = null) {

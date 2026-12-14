@@ -45,7 +45,6 @@ const context = vm.createContext({
   requestAnimationFrame: callback => { callback(); return 1; }, setTimeout, clearTimeout,
   closeAllMenus() { document.querySelectorAll(".dyn").forEach(menu => menu.remove()); return false; },
   positionChoiceMenu() {}, positionAnchoredMenu() {}, tips: { text: () => "" },
-  choiceOptionNode: (label, selected) => el("button", "choice-option" + (selected ? " selected" : ""), label),
   menuCheckRow: (label, on) => { const row = el("button", "menu-check", label); row.setAttribute("aria-checked", String(on)); return row; },
   sessionsFor: bid => bid ? state.remoteSessions[bid] || [] : state.sessions,
   findSessionMeta: (bid, sid) => (bid ? state.remoteSessions[bid] || [] : state.sessions).find(s => s.id === sid),
@@ -88,6 +87,7 @@ const context = vm.createContext({
   },
 });
 vm.runInContext([
+  between("function choiceOptionNode(", "function closeChoiceMenu("),
   between("function engineInfo(", "const headWord ="),
   between("/* Under the anchor, or at a point when one was given. */",
           "/* ================= composer @-mentions"),
@@ -150,16 +150,23 @@ function engineCatalog(fast = false) {
   state.remoteOk[7] = true;
   state.engCache[7] = engineCatalog();
   state.engCache[7][0].supports_context_window = true;
+  const pendingRow = () => windowView.toolsMenuSpec(windowView.pendingContextWindow())
+    .opts.find(r => r.value === "context-window");
+  assert.equal(pendingRow(), undefined);
   assert.equal(await windowView.readContextWindow(), null);
   assert.equal(requests.length, 0);
   state.backends[0].capabilities.push("session-context-window-v1");
+  assert.equal(pendingRow().disabled, true);
+  assert.equal(pendingRow().label, "Context window · Checking…");
   apiReply = { window: { kind: "context", engine: "engine", model: "model",
     minimum: 250000, maximum: "900000", tokens: 0 } };
   assert.equal(await windowView.readContextWindow(), null);
+  assert.equal(pendingRow(), undefined, "a refused check suppresses the placeholder");
   apiReply.window.maximum = 900000;
   const verified = await windowView.readContextWindow();
   const windowVisible = () => windowView.toolsMenuSpec(verified).opts.some(r => r.value === "context-window");
   assert.ok(windowVisible());
+  assert.equal(pendingRow().label, "Context window · Default");
   const windowLabel = async () => windowView.toolsMenuSpec(await windowView.readContextWindow())
     .opts.find(r => r.value === "context-window").label;
   assert.equal(await windowLabel(), "Context window · Default");
@@ -169,15 +176,45 @@ function engineCatalog(fast = false) {
   }
   apiReply.window.default_tokens = 350000;
   assert.equal(await windowLabel(), `Context window · Default (${(350000).toLocaleString()})`);
+  assert.equal(pendingRow().disabled, true);
+  assert.equal(pendingRow().label, `Context window · Default (${(350000).toLocaleString()})`);
+  windowView.session.context_window = 515000;
+  assert.equal(pendingRow().label, `Context window · ${(515000).toLocaleString()}`);
+  windowView.session.context_window = 0;
+  // A slow reply from an earlier opening must not replace a newer label.
+  let releaseWindow;
+  hold = new Promise(resolve => { releaseWindow = resolve; });
+  const earlier = windowView.readContextWindow();
+  hold = null;
+  apiReply.window.default_tokens = 425000;
+  const latest = await windowLabel();
+  apiReply.window.default_tokens = 350000;
+  releaseWindow();
+  assert.equal(await earlier, null);
+  assert.equal(pendingRow().label, latest);
   windowView.session.model = "other";
   assert.ok(!windowVisible());
+  assert.equal(pendingRow().label, "Context window · Checking…");
   assert.equal(await windowView.readContextWindow(), null);
   windowView.session.model = "model";
+  await windowView.readContextWindow();
   state.engCache[7][0].upgrade_state = "running";
   assert.ok(!windowVisible());
+  assert.equal(pendingRow(), undefined);
   state.engCache[7][0].upgrade_state = "idle";
   state.engCache[7][0].version = "3.0";
   assert.ok(!windowVisible());
+  assert.equal(pendingRow().label, "Context window · Checking…");
+  state.engines[0].supports_context_window = true;
+  const peerEngines = state.engCache[7];
+  delete state.engCache[7];
+  assert.equal(pendingRow(), undefined, "a missing peer catalog cannot use local support");
+  state.engCache[7] = peerEngines;
+  delete state.engines[0].supports_context_window;
+  failure = "unavailable";
+  assert.equal(await windowView.readContextWindow(), null);
+  assert.equal(pendingRow(), undefined);
+  failure = "";
   state.backends[0].capabilities.pop();
   delete state.engCache[7];
   state.remoteOk[7] = false;

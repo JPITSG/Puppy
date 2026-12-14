@@ -253,9 +253,12 @@ reading anywhere further up is never pulled away from it.
   the CLI itself, so a catalogued model never reads as Custom… because a
   later turn spelled it differently. A catalog that has never
   loaded successfully keeps unlisted saved choices visible by ID until it does.
-- **Context window per session.** Open the wrench in the chat and give the
-  backend a moment to check the selected model. **Context window** appears
-  only when the installed CLI confirms support. Choose **Engine default**,
+- **Context window per session.** Opening the chat wrench checks the
+  selected model. While the check runs, the **Context window** row shows
+  the current choice or last known default in gray, or **Checking…** on
+  first use. Other tools stay usable. The row becomes selectable only when
+  the CLI confirms support. If the check fails, the row disappears until
+  a later check succeeds. Choose **Engine default**,
   **Extended** where offered, **Maximum**, or **Custom** for an exact token
   count within the displayed range. With **Engine default** selected, the
   wrench and dialog show the default size in tokens when the CLI confirms it.

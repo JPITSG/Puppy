@@ -56,8 +56,10 @@ because authentication is provider-specific.
 The chat wrench checks the selected engine and model on demand. A driver
 opts in with `supports_context_window`. The console needs a successful
 `context_window_options` reply before offering a size. Simultaneous checks
-for one executable, model and size share a bounded probe. No result survives
-that check. Saving a size and starting each prompt with one both verify the
+for one executable, model and size share a bounded probe. The backend
+discards the result after the check. The [wrench](composer.md#tools-and-task-attachments)
+can show a cached label while waiting, but it always fetches fresh options.
+Saving a size and starting each prompt with one both verify the
 requested value again. A timeout, an upgrade, an unfamiliar response or an
 ignored flag leaves the turn on engine defaults with a transcript note.
 The saved choice stays available if support returns. Reset removes the

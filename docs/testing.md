@@ -719,12 +719,17 @@ turn. It includes ignored flags, changed response shapes, lost support,
 configured defaults and missing or mismatched default readings.
 `tests/snapshot_test.py` covers the optional record and rejects malformed
 or orphaned values. `node tests/live_controls_ui_test.js` covers older
-nodes and stale replies. `node tests/queue_strip_ui_test.js` covers a
-window change moved away from its model.
+nodes, cache scope and out-of-order replies. `node tests/composer_ui_test.js`
+checks that only the fresh answer for the open menu reaches its actions.
+`node tests/queue_strip_ui_test.js` covers a window change moved away from
+its model.
 
 `python3 tests/console_browser_test.py --context-window-only` opens the
-wrench and dialog on desktop and phone in both themes. It clicks the desktop
-arrow and list items, simulates a native selection on phones, and checks
+wrench and dialog on desktop and phone in both themes. It holds the check
+open to measure the menu and row positions before and after the reply,
+check the disabled label and keep a press on another tool through a refresh.
+It clicks the desktop arrow and list items, simulates a native selection
+on phones, and checks
 that Cancel discards the choice on both. It checks the default size on
 the wrench and picker, the usable count or compaction threshold only
 when the default is selected, bounds, saving and resetting, Back and

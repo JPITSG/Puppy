@@ -760,8 +760,59 @@ async def context_window_checks(instance):
         assert await evaluate(instance, "%s?.querySelector('select').value===%s" % (dialog, json.dumps(value)))
 
     async def open_window(current=0):
-        await evaluate(instance, "windowView.composer.toolsButton.click()")
-        await until(instance, "!!" + row)
+        nonlocal cached
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args):
+            started.set()
+            await release.wait()
+            return offer
+
+        # Hold the real session route open until the menu has painted.
+        geometry = """(() => {
+            const menu=(%s).closest('.choice-menu');
+            return [menu.offsetLeft,menu.offsetTop,menu.offsetWidth,menu.offsetHeight,
+                ...[...menu.querySelectorAll('button')].map(b=>b.offsetTop)];
+        })()""" % row
+        probe.side_effect = delayed
+        try:
+            await evaluate(instance, "windowView.composer.toolsButton.click()")
+            await asyncio.wait_for(started.wait(), 5)
+            await until(instance, "(%s)?.closest('.choice-menu').style.visibility==='visible'" % row)
+            before = await evaluate(instance, geometry)
+            assert await evaluate(instance, """(() => {
+                const r=(%s), current=%d, cached=%d;
+                const label=current ? current.toLocaleString() :
+                    cached ? 'Default ('+cached.toLocaleString()+')' : 'Checking…';
+                r.click();
+                return r.disabled && Number(getComputedStyle(r).opacity)<1 && !%s &&
+                    r.isConnected && r.textContent==='Context window · '+label &&
+                    !!r.closest('.choice-menu').querySelector('button:enabled');
+            })()""" % (row, current, cached, dialog))
+            # A press on a different action may span the refresh. Intercept
+            # its click so the fixture never actually runs the action.
+            point = await evaluate(instance, """(() => {
+                const other=(%s).closest('.choice-menu').querySelector('button:enabled');
+                window.toolClicked=false;
+                other.addEventListener('click', event=>{
+                    event.stopImmediatePropagation();
+                    window.toolClicked=true;
+                }, {capture:true,once:true});
+                const r=other.getBoundingClientRect();
+                return {x:r.left+r.width/2,y:r.top+r.height/2,button:'left',clickCount:1};
+            })()""" % row)
+            await instance.call("Input.dispatchMouseEvent", dict(point, type="mousePressed"),
+                                session=instance.page_session)
+        finally:
+            release.set()
+            probe.side_effect = None
+        await until(instance, "(%s)?.disabled===false" % row)
+        after = await evaluate(instance, geometry)
+        await instance.call("Input.dispatchMouseEvent", dict(point, type="mouseReleased"),
+                            session=instance.page_session)
+        assert before == after, (current, cached, size, before, after)
+        assert await evaluate(instance, "window.toolClicked"), "refresh swallowed a press"
+        cached = size
         assert await evaluate(instance, """(() => {const r=(%s).getBoundingClientRect();
             return r.width>0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight})()""" % row)
         assert await evaluate(instance, """(() => {
@@ -791,6 +842,7 @@ async def context_window_checks(instance):
             await evaluate(instance, "openSessionTab(0,%d,findSessionMeta(0,%d)); "
                            "window.windowView=sessionViewFor(0,%d); true" % (sid, sid, sid))
             await until(instance, "!!windowView?.draftReady")
+            cached = 0
             size, detail = (1000000, 967000) if kind == "compaction" else (320000, 304000)
             offer = {"kind": kind, "minimum": 200000, "maximum": 1000000, "suggested": 500000,
                      "default_tokens": size,
@@ -811,6 +863,11 @@ async def context_window_checks(instance):
                         await click(".context-window-modal .m-btns button[type=button]")
                         await until(instance, "!%s" % dialog)
                         assert db.get_session(sid)["context_window"] == 0
+                        # The next reply changes the default. The disabled
+                        # label should still show the last verified value.
+                        size, detail = (320000, 295000) if size == 1000000 else (1000000, 950000)
+                        offer["default_tokens"] = size
+                        offer["default_compact_at" if kind == "compaction" else "default_usable_tokens"] = detail
                         await open_window()
                         assert await evaluate(instance, "%s.querySelector('select').value==='0'" % dialog)
                         await choose("custom", phone)
@@ -848,13 +905,17 @@ async def context_window_checks(instance):
                         assert db.get_session(sid)["context_window"] == 0
                 probe.return_value = None
                 await evaluate(instance, "windowView.composer.toolsButton.click()")
-                await asyncio.sleep(.2)
-                assert not await evaluate(instance, "!!" + row)
-                await evaluate(instance, "closeChoiceMenu()")
+                await until(instance, "!(%s)" % row)
+                await evaluate(instance, "windowView.composer.toolsButton.click()")
+                probe.return_value = offer
+                assert await evaluate(instance, "windowView.composer.toolsButton.click(); !(%s)" % row)
+                await until(instance, "(%s)?.disabled===false" % row)
+                await evaluate(instance, "windowView.composer.toolsButton.click()")
     finally:
         await evaluate(instance, "prefersNativeChoices=savedWindowNative; applyTheme('dark'); activateTab('s:0:1'); true")
         await instance.call("Emulation.clearDeviceMetricsOverride", {}, session=instance.page_session)
-    print("PASS: context window picker, Cancel, validation, reset, Back/Forward and lost support on desktop and phone", flush=True)
+    print("PASS: stable wrench during context checks, cached sizes, clicks during refresh, picker, Cancel, "
+          "validation, reset, Back/Forward and lost support on desktop and phone", flush=True)
 
 
 async def engine_star_checks(instance, capture=False):

@@ -216,6 +216,41 @@ function completeUpload(entry, over = {}) {
 const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE").map(c => c.route);
 
 (async () => {
+  // Only a fresh read for this opening may supply a tool's options.
+  {
+    const reads = [], picks = [];
+    context.openChoiceMenu = (_anchor, spec) => ({
+      ...spec, isConnected: true, sync() { this.opts = spec.live().opts; },
+    });
+    const { composer, wrap } = makeBox({
+      pendingTools: () => ({ label: "Cached", disabled: true }),
+      tools: item => ({ opts: item ? [item] : [] }),
+      readTools: () => new Promise(resolve => reads.push(resolve)),
+      runTool: (value, item) => picks.push([value, item]),
+    });
+    const open = () => composer.showTools(composer.toolsButton);
+    const old = open();
+    assert.equal(old.opts[0].disabled, true);
+    old.isConnected = false;
+    const current = open();
+    reads.shift()({ label: "Old" });
+    await settle();
+    assert.equal(current.opts[0].label, "Cached");
+    const fresh = { label: "Fresh", maximum: 700000 };
+    reads.shift()(fresh);
+    await settle();
+    assert.equal(current.opts[0], fresh);
+    current.onPick("tool");
+    assert.deepEqual(picks, [["tool", fresh]]);
+    const unavailable = open();
+    reads.shift()(null);
+    await settle();
+    assert.equal(unavailable.opts.length, 0);
+    composer.destroy();
+    wrap.remove();
+    delete context.openChoiceMenu;
+  }
+
   // Enter choices belong to the shared box; action clicks stay independent.
   {
     let steered = 0, queued = 0;

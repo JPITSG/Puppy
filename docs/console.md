@@ -83,6 +83,10 @@ nothing else. A repaint of the control redraws the rows in place rather than
 dismissing them (`choiceSignature` says whether anything changed at all), and a
 scroll dismisses a float only when the anchor it was placed against actually
 moved - never because a transcript, a sidebar or another pane scrolled.
+In an action menu, a label can reserve the width of its longer wording
+with `reserveLabel`. When just the wording or availability changes, update
+the buttons in place so a refresh between press and release preserves the
+click on another tool.
 
 ### Sidebar geometry
 
