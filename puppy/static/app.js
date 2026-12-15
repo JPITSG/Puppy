@@ -18237,7 +18237,7 @@ function toolInterruptedInto(card, label = "interrupted") {
    turn can own a spinner; do not invent success or failure for an unloaded
    result. A real result (including recovery's interruption) replaces this
    neutral ending when paging reaches it. Never use the call's age alone. */
-function refreshToolStates(view, cards = Object.values(view.toolCards || {})) {
+function refreshToolStates(view, cards = toolStateCards(view)) {
   if (!cards.length) return;
   const session = view.tab && findSessionMeta(view.tab.bid, view.tab.sid) || view.session;
   const activeSince = Number(session && session.active_since);
@@ -18274,6 +18274,170 @@ function toolFinishedTip(mark, startedAt, endedAt) {
   if (!outcome || !Number.isFinite(startedAt) || startedAt <= 0 ||
       !Number.isFinite(endedAt) || endedAt < startedAt) return "";
   return `${outcome} · ${formatSessionActivity(startedAt * 1000, endedAt * 1000)}`;
+}
+/* Every card whose mark can be left spinning: tool calls and compactions. */
+function toolStateCards(view) {
+  const cards = Object.values(view.toolCards || {});
+  for (const unit of (view.compactionCards || new Map()).values())
+    if (unit.node) cards.push(unit.node);
+  return cards;
+}
+
+/* ---- Compaction cards ----
+   Every context compaction is one card in the stream, shaped like a tool
+   call's: one asked for from the Tools menu (its turn's start row), one
+   typed as /compact, and one the engine starts itself near its context
+   limit (the engine's compact_start row). The rows reporting on it name
+   that start row as compaction_seq: the engine's compact row with what it
+   measured and, for a Tools compaction - a turn of its own - that turn's
+   errors, result, interruption and context reset. Rows written before
+   compaction_seq existed pair by order within their turn instead. A card's
+   state is its unit: origin "tools", "typed", "manual" (asked for, route
+   unknown), "auto" or "" (unknown), and a phase - running, done, failed,
+   skipped, interrupted, or unconfirmed when the engine finished a Tools
+   compaction without reporting one. */
+function compactIcon(size = 12) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M3.5 1.25 6 3.75l2.5-2.5M3.5 10.75 6 8.25l2.5 2.5M1.5 6h9");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.1");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.appendChild(path);
+  return svg;
+}
+/* a prompt the CLI runs as its own compaction command */
+const TYPED_COMPACT = /^\/compact(\s|$)/;
+function compactionUnit(fields = {}) {
+  return { seq: 0, origin: "", engine: "", phase: "running", pre: 0, post: 0, window: 0,
+    startedAt: 0, endedAt: 0, error: "", next: "", skipped: "", reason: "", reported: false,
+    opened: false, node: null, ...fields };
+}
+/* A Tools compaction's turn result: how it ended, and the context's size
+   afterwards where the engine measures it. */
+function compactionResultInto(unit, ev, d) {
+  if (Number(ev.ts) > 0) unit.endedAt = Number(ev.ts);
+  if (Number(d.context_window) > 0 && Number(d.context_used) > 0) {
+    unit.post = Number(d.context_used);
+    unit.window = Number(d.context_window);
+  }
+  if (unit.phase === "interrupted" || (!d.ok && d.stop_reason === "cancelled")) unit.phase = "interrupted";
+  else if (!d.ok) {
+    unit.phase = "failed";
+    if (!unit.error) unit.error = String(d.error || "") || "The engine reported a failure";
+  } else unit.phase = d.compacted === false && !unit.reported ? "unconfirmed" : "done";
+}
+/* The size before compacting as the engine measured it. Rows written before
+   pre_tokens existed carry it in Puppy's own wording only. */
+function compactionBefore(d) {
+  if (Number(d.pre_tokens) > 0) return Number(d.pre_tokens);
+  const m = /^Context compacted · ([\d,]+) tokens before$/.exec(String(d.text || ""));
+  return m ? Number(m[1].replace(/,/g, "")) || 0 : 0;
+}
+function compactionTokens(unit) {
+  const count = n => Number(n).toLocaleString();
+  if (unit.pre && unit.post) return `${count(unit.pre)} → ${count(unit.post)} tokens`;
+  if (unit.pre) return `from ${count(unit.pre)} tokens`;
+  if (unit.post) return `${count(unit.post)} tokens after`;
+  return "";
+}
+function compactionEngineLabel(view, key) {
+  const engine = key && engineInfo(view.tab.bid, key);
+  return (engine && engine.label) || key || "";
+}
+function compactionStarter(view, unit) {
+  if (unit.origin === "tools") return "You, from the Tools menu";
+  if (unit.origin === "typed") return "You, by typing /compact";
+  if (unit.origin === "manual") return "You";
+  if (unit.origin === "auto") return `${compactionEngineLabel(view, unit.engine) || "The engine"}, automatically`;
+  return "";
+}
+/* [what the Outcome fact says, its tone], read off the mark so a card the
+   turn's end left unreported says so as its mark does */
+function compactionOutcome(card) {
+  const unit = card._compaction, mark = card.querySelector(".t-state");
+  if (unit.phase === "running")
+    return mark.classList.contains("busy") ? ["Compacting…", "busy"] : ["Unknown", "warn"];
+  if (unit.phase === "done") return ["Compacted", "ok"];
+  if (unit.phase === "failed") return ["Failed", "bad"];
+  if (unit.phase === "skipped") return ["Skipped", "warn"];
+  if (unit.phase === "interrupted") return ["Interrupted", "warn"];
+  return ["Finished without reporting a compaction", "warn"];
+}
+function compactionCardNode(view, unit) {
+  const n = el("div", "tool-card compaction-card");
+  const head = el("div", "tool-head");
+  const caret = el("span", "t-caret");
+  caret.appendChild(choiceSvg("arrow"));
+  const icon = el("span", "t-ico");
+  icon.appendChild(compactIcon(12));
+  const mark = el("span", "t-state");
+  head.append(caret, icon, el("span", "t-name", "Compact context"), el("span", "t-sum"), mark);
+  head.onclick = () => {
+    n.classList.toggle("open");
+    if (n.classList.contains("open")) fillCompactionBody(view, n);
+  };
+  n.append(head, el("div", "tool-body"));
+  n._compaction = unit;
+  n._toolSeq = unit.seq;
+  n._toolStartedAt = unit.startedAt;
+  tips.live(mark, () => mark.classList.contains("busy") ?
+    toolRunningTip(view, unit.startedAt, unit.seq) : toolFinishedTip(mark, unit.startedAt, unit.endedAt));
+  unit.node = n;
+  paintCompaction(view, unit);
+  return n;
+}
+function paintCompaction(view, unit) {
+  const card = unit.node;
+  if (!card) return;
+  const word = unit.origin === "auto" ? "automatic" : unit.origin ? "manual" : "";
+  const sum = unit.phase === "skipped" ? [unit.skipped] :
+    [word, unit.phase === "failed" ? unit.error.split("\n")[0] : compactionTokens(unit)];
+  card.querySelector(".t-sum").textContent = sum.filter(Boolean).join(" · ");
+  const mark = card.querySelector(".t-state");
+  if (unit.phase === "running" || unit.phase === "done" || unit.phase === "failed")
+    toolStateInto(mark, unit.phase !== "running", unit.phase === "failed");
+  else if (unit.phase === "interrupted") toolInterruptedInto(card);
+  else {
+    mark.className = "t-state warn";
+    mark.textContent = unit.phase === "skipped" ? "skipped" : "unconfirmed";
+    mark.setAttribute("aria-label", mark.textContent);
+  }
+  card.classList.toggle("err", unit.phase === "failed");
+  /* a failure says why at once, as the error it replaces did */
+  if (unit.phase === "failed" && !unit.opened) {
+    unit.opened = true;
+    card.classList.add("open");
+  }
+  if (card.classList.contains("open")) fillCompactionBody(view, card);
+}
+function fillCompactionBody(view, card) {
+  const unit = card._compaction, body = card.querySelector(".tool-body");
+  const facts = el("div", "ta-facts");
+  const fact = (label, value, tone = "") => {
+    if (!value) return;
+    facts.append(el("span", "ta-fact-label", label),
+      el("span", "ta-fact-value" + (tone ? " " + tone : ""), value));
+  };
+  const [outcome, tone] = compactionOutcome(card);
+  fact("Outcome", outcome, tone);
+  fact("Started by", compactionStarter(view, unit));
+  fact("Engine", compactionEngineLabel(view, unit.engine));
+  fact("Before", unit.pre ? `${unit.pre.toLocaleString()} tokens` : "");
+  fact("After", unit.post ? `${unit.post.toLocaleString()} tokens` +
+    (unit.window > 0 ? ` · ${Math.round(100 * unit.post / unit.window)}% of the window` : "") : "");
+  fact("Took", unit.startedAt > 0 && unit.endedAt >= unit.startedAt && unit.phase !== "running" ?
+    formatSessionActivity(unit.startedAt * 1000, unit.endedAt * 1000) : "");
+  body.replaceChildren(facts);
+  if (unit.reason) body.append(el("div", "tb-label", "reason"), el("pre", "", unit.reason));
+  if (unit.error) body.append(el("div", "tb-label", "error"), el("pre", "", unit.error));
+  if (unit.next) body.append(el("div", "tb-label", "next"), el("pre", "", unit.next));
 }
 function toolLabel(tool) {
   return String(tool || "tool").replace(/_/g, " ");
@@ -23485,6 +23649,13 @@ class SessionView {
     this.connectionSequence = 0;
     this.toolCards = {};
     this.toolClockEndSeq = 0; // retain known turn endings across history windows
+    /* compactions by their start row's seq, those whose start is not on the
+       page yet, an older Tools compaction still open, and the kind of the
+       last prompt on the page (see the cards) */
+    this.compactionCards = new Map();
+    this.compactionEnds = new Map();
+    this.compactionOpen = null;
+    this.compactionPrompt = null;
     this.backgroundTaskUpdates = new Map();
     /* waits on background work by their start's seq, and ends whose start
        is not on the page yet (see endBackgroundWaitInto) */
@@ -25393,10 +25564,17 @@ class SessionView {
         const frag = document.createDocumentFragment();
         const beforeHeight = this.scroll.scrollHeight;
         const top = this.scroll.scrollTop;
+        /* an older page's open compaction and last prompt are not the live ones */
+        const compactionOpen = this.compactionOpen;
+        const compactionPrompt = this.compactionPrompt;
+        this.compactionOpen = null;
+        this.compactionPrompt = null;
         evs.forEach(ev => {
           const node = this.buildEventNode(ev);
           if (node) { node.dataset.seq = String(ev.seq); frag.appendChild(node); }
         });
+        this.compactionOpen = compactionOpen;
+        this.compactionPrompt = compactionPrompt;
         /* Anchor the reading position: everything inserted lands above what the
            user is looking at, so without giving that height back the transcript
            would jump - and, at scrollTop 0, the button would still be in view
@@ -25611,6 +25789,10 @@ class SessionView {
     this.clearLive();
     this.inner.innerHTML = "";
     this.toolCards = {};
+    this.compactionCards = new Map();
+    this.compactionEnds = new Map();
+    this.compactionOpen = null;
+    this.compactionPrompt = null;
     this.backgroundTaskUpdates = new Map();
     this.waitCards = new Map();
     this.waitEnds = new Map();
@@ -25822,6 +26004,9 @@ class SessionView {
 
   buildEventNode(ev) {
     const d = ev.data || {};
+    /* a compaction's rows draw or fill its card first (see the cards) */
+    const compaction = this.compactionEvent(ev, d);
+    if (compaction !== undefined) return compaction;
     switch (ev.kind) {
       case "user": {
         const n = el("div", "msg msg-user");
@@ -26029,11 +26214,6 @@ class SessionView {
         }
         if (d.subtype === "model_switch") return modelSwitchNode(d, this.tab.bid);
         if (d.subtype === "model_substituted") return modelSubstitutedNode(d, this.tab.bid);
-        if (d.subtype === "compact") {
-          const text = String(d.text || "");
-          return taskUpdateNode("Context compacted", "ok",
-            text === "Context compacted" ? "" : text.replace(/^Context compacted · /, ""), "compaction-update");
-        }
         if (d.subtype === "workspace_move")
           return taskUpdateNode("Project moved", "ok",
             String(d.text || "").replace(/^Project moved from /, "From "), "workspace-move-update");
@@ -26067,9 +26247,10 @@ class SessionView {
         if (d.duration_ms != null)
           bits.push((Math.max(0, Number(d.duration_ms) || 0) / 1000).toFixed(1) + "s");
         const u = d.usage || {};
-        /* a tool turn (compaction, undo) reports no usage of its own on some
-           engines; "0 in · 0 out" would misreport work that was not counted */
-        const counted = !d.tool || !!(u.input_tokens || u.output_tokens);
+        /* a tool turn (compaction, undo) or a typed /compact reports no usage
+           of its own on some engines; "0 in · 0 out" would misreport work
+           that was not counted */
+        const counted = !(d.tool || d.compacted === true) || !!(u.input_tokens || u.output_tokens);
         const usageSuffix = d.usage_scope === "last_request" ? " (last request)" : "";
         if (counted && u.input_tokens != null)
           bits.push(fmtTokens(u.input_tokens + (u.cache_read_input_tokens || 0) +
@@ -26085,6 +26266,136 @@ class SessionView {
       }
     }
     return null;
+  }
+
+  /* A compaction's rows (see the compaction cards): a node for a new card,
+     null for a row folded into one, undefined for every other row, which
+     renders as itself. */
+  compactionEvent(ev, d) {
+    const kind = ev.kind;
+    if (kind === "user") {
+      this.compactionOpen = null;   // a prompt is a turn of its own
+      /* which says who asked for an older report in it (see compactionReported) */
+      if (!d.steering) this.compactionPrompt = TYPED_COMPACT.test(String(d.text || "").trim()) ? "typed" : "prompt";
+      return undefined;
+    }
+    if (kind !== "info" && kind !== "error" && kind !== "result") return undefined;
+    const sub = kind === "info" ? d.subtype : "";
+    if (sub === "tool")
+      return d.tool === "compact" && d.phase === "start" ? this.startCompaction(ev, d, "tools") : undefined;
+    if (sub === "compact_start")
+      return this.startCompaction(ev, d, d.trigger === "auto" ? "auto" : d.trigger === "manual" ? "typed" : "");
+    if (sub === "config_skipped") {
+      if (d.tool !== "compact") return undefined;
+      const name = key => compactionEngineLabel(this, key) || "another engine";
+      return compactionCardNode(this, compactionUnit({ origin: "tools", engine: d.engine || "",
+        phase: "skipped", reason: String(d.text || ""),
+        skipped: `queued for ${name(d.engine)}, this session is on ${name(d.session_engine)}` }));
+    }
+    const at = Number(d.compaction_seq) || 0;
+    if (sub === "compact") return this.compactionReported(ev, d, at);
+    if (kind === "error" && !at && d.tool === "compact")
+      /* the queued compaction came up in a session with no turn to compact */
+      return compactionCardNode(this, compactionUnit({ origin: "tools", phase: "skipped",
+        skipped: "nothing to compact yet", reason: String(d.text || "") }));
+    if (!at && (!this.compactionOpen || (kind === "result" && d.tool !== "compact"))) {
+      if (kind === "result" || sub === "interrupted") this.compactionOpen = null;
+      return undefined;
+    }
+    /* only a Tools compaction's own turn reports these */
+    if (kind === "info" && sub !== "interrupted" && sub !== "context_reset") return undefined;
+    const unit = at ? this.compactionCards.get(at) || this.compactionEnds.get(at) : this.compactionOpen;
+    if (!unit) {
+      /* Its start is not on this page. An error stands as the card until
+         paging back brings the start in; a result is kept for it. */
+      if (kind === "error") {
+        const lone = compactionUnit({ origin: "tools", phase: "failed", error: String(d.text || "") });
+        this.compactionEnds.set(at, lone);
+        return compactionCardNode(this, lone);
+      }
+      if (kind === "result") {
+        const lone = compactionUnit({ origin: "tools" });
+        compactionResultInto(lone, ev, d);
+        this.compactionEnds.set(at, lone);
+      }
+      return undefined;
+    }
+    if (kind === "result") {
+      if (!at) this.compactionOpen = null;
+      compactionResultInto(unit, ev, d);
+      paintCompaction(this, unit);
+      return undefined;   // the turn's result line follows, as after any turn
+    }
+    if (sub === "interrupted") {
+      if (!at) this.compactionOpen = null;
+      if (unit.phase === "running") {
+        unit.phase = "interrupted";
+        paintCompaction(this, unit);
+      }
+      return undefined;   // and so does its interruption
+    }
+    if (!unit.node || (sub === "context_reset" && !at)) return undefined;
+    if (sub === "context_reset") unit.next = String(d.text || "");
+    else {
+      unit.error = [unit.error, String(d.text || "")].filter(Boolean).join("\n");
+      if (unit.phase === "running") unit.phase = "failed";
+    }
+    paintCompaction(this, unit);
+    return null;
+  }
+
+  /* A compaction's start row: its card, which takes over what was already
+     known when the rows reporting on it were on the page first. */
+  startCompaction(ev, d, origin) {
+    const seq = Number(ev.seq) || 0;
+    this.compactionOpen = null;
+    if (origin === "tools") this.compactionPrompt = null;   // a turn with no prompt
+    let unit = this.compactionEnds.get(seq);
+    if (unit) {
+      this.compactionEnds.delete(seq);
+      if (unit.node) unit.node.remove();
+      unit.node = null;
+    } else unit = compactionUnit();
+    Object.assign(unit, { seq, origin, engine: d.engine || unit.engine, startedAt: Number(ev.ts) || 0 });
+    this.compactionCards.set(seq, unit);
+    /* a Tools compaction from before compaction_seq: its turn's rows follow */
+    if (origin === "tools" && !d.engine) this.compactionOpen = unit;
+    const card = compactionCardNode(this, unit);
+    refreshToolStates(this, [card]);
+    return card;
+  }
+
+  /* The engine's own report that it compacted. */
+  compactionReported(ev, d, at) {
+    let unit = at ? this.compactionCards.get(at) || this.compactionEnds.get(at) : null;
+    if (!unit && !at && this.compactionOpen && !this.compactionOpen.reported) unit = this.compactionOpen;
+    const fill = target => {
+      target.reported = true;
+      target.pre = compactionBefore(d) || target.pre;
+      if (!target.engine && d.engine) target.engine = d.engine;
+      if (target.phase === "running") {
+        target.phase = "done";
+        target.endedAt = Number(ev.ts) || 0;
+      }
+    };
+    if (unit) {
+      fill(unit);
+      if (unit.node) { paintCompaction(this, unit); return null; }
+      return undefined;   // its result was kept; this row shows no card
+    }
+    /* No start to join: an older row, a report the engine gave without
+       announcing the compaction first, or a start not on this page. A row
+       from before trigger existed is read as the drivers read it now: in
+       a /compact prompt's turn it was typed, in any other prompt's turn
+       the CLI's own; with its prompt not on the page nobody is named. */
+    const prompt = this.compactionPrompt;
+    const origin = d.trigger === "auto" ? "auto" :
+      d.trigger === "manual" ? (prompt === "typed" ? "typed" : "manual") :
+      d.trigger ? "" : prompt === "typed" ? "typed" : prompt === "prompt" ? "auto" : "";
+    unit = compactionUnit({ origin });
+    fill(unit);
+    if (at) this.compactionEnds.set(at, unit);
+    return compactionCardNode(this, unit);
   }
 
   /* live streaming bubble */
@@ -26579,6 +26890,12 @@ class SessionView {
     t.setAttribute("aria-label", (held ? "held after an interruption · " : "") +
       (paused ? "paused · " : "") +
       (cfg ? text : item));
+    if (cfg && item.kind === "tool" && item.tool === "compact") {
+      /* the glyph of the card it becomes once it runs */
+      const icon = el("span", "q-ico");
+      icon.appendChild(compactIcon(12));
+      row.appendChild(icon);
+    }
     row.appendChild(t);
     return { row, ident, cfg };
   }

@@ -160,6 +160,15 @@ ENGINE_MAX_ATTEMPTS = len(ENGINE_RETRY_DELAYS) + 1
 SESSION_TOOLS = {"compact": "Compact context", "undo": "Undo last turn"}
 
 
+def _engine_label(key: str) -> str:
+    """An engine's own name for the transcript, or its key when this node
+    has no such driver."""
+    try:
+        return get_driver(key).label
+    except KeyError:
+        return key
+
+
 def _queued_tool_key(fields: dict) -> str:
     return "tool:{}:{}".format(fields.get("engine") or "", fields.get("tool") or "")
 
@@ -1178,6 +1187,13 @@ class SessionHub:
         # turn's own reports say again which model is answering.
         self._turn_models = None
         self._model_substitute = None
+        # The row a compaction in progress began with - a Tools compaction's
+        # start row, or an engine's compact_start - which the rows reporting
+        # on it name as compaction_seq, so the console draws the whole
+        # compaction as one card. A Tools compaction is a turn of its own, so
+        # that turn's errors, result and ending are the compaction's as well.
+        self._compaction_seq = 0
+        self._compaction_tool = False
         # The browser MCP subprocess is authorized for exactly this engine
         # turn. Each distinct browser it touches is announced once to the UI.
         self._active_turn_id = ""
@@ -3509,7 +3525,20 @@ class SessionHub:
             proc.stdin.write((json.dumps(obj) + "\n").encode())
             await proc.stdin.drain()
 
+    def _reports_on_compaction(self, kind: str, data: dict) -> bool:
+        """Whether this row reports on the compaction in progress: the
+        engine's own report of it, and for a Tools compaction also its
+        turn's errors, result, interruption and context reset."""
+        subtype = data.get("subtype") if kind == "info" else None
+        if subtype == "compact":
+            return True
+        return self._compaction_tool and (
+            kind in ("error", "result") or subtype in ("interrupted", "context_reset"))
+
     def _emit(self, kind: str, data: dict) -> dict:
+        if self._compaction_seq and "compaction_seq" not in data and \
+                self._reports_on_compaction(kind, data):
+            data = dict(data, compaction_seq=self._compaction_seq)
         ev = db.add_event(self.id, kind, self._scrub_value(data))
         self.broadcast({"type": "event", "event": ev})
         if kind == "tool_use" and data.get("tool_use_id"):
@@ -3746,6 +3775,8 @@ class SessionHub:
         context_checkpoint = ""
         pending_tools = tool_calls.PendingTools()
         self._block_status = "error"   # until a result says otherwise
+        self._compaction_seq = 0
+        self._compaction_tool = False
         try:
             session = db.get_session(self.id)
             await session_tasks.wait_for_workspace(session, self)
@@ -3793,17 +3824,21 @@ class SessionHub:
                 if tag and tag != str(session.get("engine") or ""):
                     # its engine switch was cancelled or reordered away
                     self._block_status = "ok"
+                    current = str(session.get("engine") or "")
                     self._emit("info", {
                         "subtype": "config_skipped",
                         "text": "Skipped a queued {} that belonged to {} - this "
                                 "session is on {}.".format(
-                                    SESSION_TOOLS.get(tool, tool), tag,
-                                    session.get("engine") or "another engine")})
+                                    SESSION_TOOLS.get(tool, tool), _engine_label(tag),
+                                    _engine_label(current) or "another engine"),
+                        # the console names both engines on the skipped tool
+                        "tool": tool, "engine": tag, "session_engine": current})
                     return
                 if workspace_reset or not session.get("native_session_id"):
                     self._emit("error", {
                         "text": "Nothing to {} yet - this session has not run a "
-                                "turn.".format("compact" if tool == "compact" else "undo")})
+                                "turn.".format("compact" if tool == "compact" else "undo"),
+                        "tool": tool})
                     return
 
             if retry_fields is not None and \
@@ -3823,10 +3858,14 @@ class SessionHub:
                 # one account per prompt: a retry of it keeps adding to it
                 self._turn_models = _TurnModels((session.get("model") or "").strip())
             if tool:
-                self._emit("info", {
+                start = self._emit("info", {
                     "subtype": "tool", "tool": tool, "phase": "start",
+                    "engine": session.get("engine") or "",
                     "text": "Compacting context" if tool == "compact"
                             else "Undoing the last turn"})
+                if tool == "compact":
+                    self._compaction_seq = int(start["seq"])
+                    self._compaction_tool = True
             elif retry_fields is None:
                 # ahead of the prompt: the divider introduces the turns below it
                 self._note_turn_config(session)
@@ -4444,6 +4483,12 @@ class SessionHub:
                         continue_until = None
                     if a == "event":
                         data = act["data"]
+                        compaction = data.get("subtype") if act["kind"] == "info" and \
+                            data.get("subtype") in ("compact_start", "compact") else ""
+                        if compaction == "compact_start" and self._compaction_tool:
+                            continue   # a Tools compaction's start row stands for it
+                        if compaction:
+                            data = dict(data, engine=session.get("engine") or "")
                         if act["kind"] == "tool_result" and data.get("images"):
                             # the pictures a tool gave the model, stored off
                             # the loop; the event names them, never carries them
@@ -4454,6 +4499,11 @@ class SessionHub:
                                 data["images"] = stored
                         event = self._emit(act["kind"], data)
                         pending_tools.observe(event["kind"], event["data"])
+                        if compaction == "compact_start":
+                            # the engine compacts on its own within this turn
+                            self._compaction_seq = int(event["seq"])
+                        elif compaction == "compact" and not self._compaction_tool:
+                            self._compaction_seq = 0   # reported; later rows are the turn's
                     elif a == "transient":
                         msg = act["msg"]
                         if self._bg_wait_since is not None and \
@@ -4751,6 +4801,9 @@ class SessionHub:
                             "the next prompt will start fresh engine context from "
                             "Puppy's transcript.",
                 })
+            # the compaction's last report is written; nothing later is its
+            self._compaction_seq = 0
+            self._compaction_tool = False
             self._reject_unacknowledged_steers(
                 "the active turn stopped before the engine acknowledged steering")
             self._active_prompt_text = ""

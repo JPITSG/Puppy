@@ -164,9 +164,10 @@ reading anywhere further up is never pulled away from it.
   to entries inside folded tasks. Each conversation, including each task,
   remembers its own choices in your browser; the sidebar's session context
   menu offers the same control for Main. A dot on **…** marks an active filter.
-  Notices, errors and pending questions or approvals remain visible. Filtering
-  keeps the transcript intact; opening a search hit or message link temporarily
-  reveals its target without changing the saved choices.
+  Notices (compaction cards included), errors and pending questions or
+  approvals remain visible. Filtering keeps the transcript intact; opening a
+  search hit or message link temporarily reveals its target without changing
+  the saved choices.
 - **Skip between your prompts.** Every prompt you sent has a numbered pin in
   the transcript's left gutter, level with it and showing its time, its
   number in a capsule that widens with the digits; a prompt you steered into
@@ -284,7 +285,15 @@ reading anywhere further up is never pulled away from it.
   touching your files. OpenCode verifies the native summary. If an operation
   begins changing context and is interrupted or cannot be verified, Puppy
   holds queued work and prepares fresh engine context from its bounded
-  transcript handoff for your next prompt.
+  transcript handoff for your next prompt. A compaction - from the prompt
+  box's **Tools** button, a typed Claude `/compact`, or one Claude or Codex
+  starts itself near its context limit - shows as one **Compact context**
+  card shaped like a tool card: a spinner while it runs, then a check, a cross
+  with the reason, or why it was skipped, beside *manual* or *automatic* and
+  the token counts the engine reports. Open it for who started it, the
+  engine, the sizes before and after that the engine reports (after with its
+  share of the window) and how long it took; a compaction waiting in the
+  queue wears the same icon.
 - **Pins, colors, archive, drag-and-drop.** Sessions carry a color, can be
   pinned to the top, archived out of the way, renamed, and reordered by
   dragging. Every list reordered by dragging - sessions, the footer's
@@ -771,13 +780,13 @@ Changing the session's model or engine clears the amber state once that change
 takes effect. The backend holds that state in memory, so a restart clears it
 too; the transcript cards remain.
 
-Compaction confirmations and project-move confirmations use the same left-aligned
-cards, with green headings and any token counts, paths and handoff details below.
-Interruptions, background waits and engine-reported model notices also use these
-cards. Headings are green for success, blue for active work or waiting, amber
-for interruptions, stops and another model answering, red for failures, and
-neutral for ordinary model-change notices. Engine switches and requested
-model/effort changes remain centered dividers.
+Project-move confirmations use the same left-aligned cards, with green headings
+and the paths and handoff details below. Interruptions, background waits and
+engine-reported model notices also use these cards. Headings are green for
+success, blue for active work or waiting, amber for interruptions, stops and
+another model answering, red for failures, and neutral for ordinary model-change
+notices. Engine switches and requested model/effort changes remain centered
+dividers.
 
 ### Tasks: parallel work in isolated copies
 
@@ -1749,6 +1758,7 @@ python3 tests/operations_test.py     # progress, cancellation/rollback on both r
 node tests/task_fold_ui_test.js      # task removal and the folded archive card
 node tests/status_bar_ui_test.js     # the status bar: one session setting, followed by every task tab
 node tests/tool_result_ui_test.js    # tool results folded into their call's card
+node tests/compaction_card_ui_test.js # every compaction as one card, its rows folded in
 python3 tests/tool_images_test.py    # tool pictures: the reader, each driver, storage, both runtimes
 python3 tests/upload_originals_test.py # the picture under a marked copy: storage, sweeps, tasks, both runtimes
 node tests/image_viewer_ui_test.js   # the image viewer, and the pictures on tool cards

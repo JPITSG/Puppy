@@ -373,6 +373,45 @@ def exercise_driver_normalization() -> None:
     assert compacted[0]["data"]["compacted"] is False
     assert compacted[0]["data"]["native_tail_id"] == "lc-1"
 
+    # Every compaction is announced when the CLI starts it and reported with
+    # who asked for it: a Tools turn or a typed /compact is manual, one the
+    # CLI starts itself near the context limit automatic. The start is
+    # announced once however often the status repeats; the runner drops it in
+    # a Tools turn, whose own start row stands for it.
+    def compaction_rows(ctx, result_too=True):
+        rows = []
+        for status in ("compacting", "compacting"):
+            rows += claude.parse_line(json.dumps({
+                "type": "system", "subtype": "status", "status": status}), ctx)
+        rows += claude.parse_line(json.dumps({
+            "type": "system", "subtype": "compact_boundary", "uuid": "cb-1",
+            "compact_metadata": {"trigger": "ignored", "pre_tokens": 184200}}), ctx)
+        if result_too:
+            rows += claude.parse_line(json.dumps({
+                "type": "result", "session_id": "s", "num_turns": 0, "is_error": False,
+                "usage": {}}), ctx)
+        return rows
+    for prompt, tool, trigger in (("ignored", {"tool": "compact"}, "manual"),
+                                  ("/compact keep the plan", None, "manual"),
+                                  ("Move the endpoints", None, "auto")):
+        ctx = claude.turn_context({}, False, prompt, "c-pin", tool=tool)
+        rows = compaction_rows(ctx)
+        events = [row["data"] for row in rows if row["a"] == "event"]
+        assert events == [
+            {"subtype": "compact_start", "trigger": trigger, "text": "Compacting context"},
+            {"subtype": "compact", "trigger": trigger, "pre_tokens": 184200,
+             "text": "Context compacted · 184,200 tokens before"}], (prompt, events)
+        assert [row["msg"]["text"] for row in rows if row["a"] == "transient"] == \
+            ["Compacting context"] * 2
+        result = [row["data"] for row in rows if row["a"] == "result"][-1]
+        # a typed /compact's turn was the compaction; an ordinary turn's was not
+        assert result.get("compacted") is (None if trigger == "auto" else True), (prompt, result)
+    # an unmeasured compaction says so by leaving the count out
+    bare = claude.parse_line(json.dumps({
+        "type": "system", "subtype": "compact_boundary", "compact_metadata": {}}),
+        claude.turn_context({}, False, "x", "c-pin"))
+    assert bare[0]["data"] == {"subtype": "compact", "trigger": "auto", "text": "Context compacted"}
+
     # The CLI's OAuth refresh lock timeout is its own "retry in a minute":
     # never evidence of a lost login, and the synthetic message it emits in
     # the model's place is an error, not assistant text or a model move.
@@ -581,12 +620,27 @@ def exercise_driver_normalization() -> None:
     assert future_call[0]["data"]["tool"] == "delegate"
     assert '"status": "done"' in future_call[1]["data"]["content"]
 
+    # The CLI compacting on its own inside a prompt's turn is announced and
+    # reported as a compaction, never drawn as a tool call; in a Tools turn
+    # the same item is the compaction that was asked for.
+    started = driver.parse_line(json.dumps({
+        "method": "item/started", "params": {
+            "threadId": "thread-1", "turnId": "turn-1",
+            "item": {"type": "contextCompaction", "id": "compact-1"}},
+    }), context)
+    assert started == [
+        {"a": "event", "kind": "info", "data": {
+            "subtype": "compact_start", "trigger": "auto", "text": "Compacting context"}},
+        {"a": "transient", "msg": {"type": "status", "text": "Compacting context..."}}]
     lifecycle = driver.parse_line(json.dumps({
         "method": "item/completed", "params": {
             "threadId": "thread-1", "turnId": "turn-1", "completedAtMs": 5,
             "item": {"type": "contextCompaction", "id": "compact-1"}},
     }), context)
-    assert lifecycle == []
+    assert lifecycle == [{"a": "event", "kind": "info", "data": {
+        "subtype": "compact", "trigger": "auto", "text": "Context compacted"}}]
+    assert driver._item_completed({"type": "contextCompaction", "id": "compact-2"},
+                                  {"tool": "compact"})[0]["data"]["trigger"] == "manual"
 
     # Restored usage from resume belongs to an older turn and must not leak
     # into this result; the matching live turn breakdown is authoritative.

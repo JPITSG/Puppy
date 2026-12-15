@@ -155,6 +155,19 @@ def _rate_notice(info, ctx):
                           info.get("overageDisabledReason"), info.get("surpassedThreshold")))
 
 
+_TYPED_COMPACT = re.compile(r"/compact(\s|$)")
+
+
+def _compact_trigger(ctx) -> str:
+    """Who asked for the compaction this turn reports: the person - from
+    the Tools menu, or by sending /compact as a prompt, which the CLI runs
+    as the same local command - or the CLI itself, near the context limit."""
+    if ctx.get("tool") == "compact" or \
+            _TYPED_COMPACT.match(str(ctx.get("initial_prompt") or "").strip()):
+        return "manual"
+    return "auto"
+
+
 def _retry_status(ev):
     parts = ["Retrying request"]
     attempt = messages.number(ev.get("attempt"), 1)
@@ -1397,7 +1410,15 @@ class ClaudeDriver(Driver):
                 if status is None:
                     messages.unknown("activity status", code)
                     status = "Working…"
-                return [{"a": "transient", "msg": {"type": "status", "text": status}}]
+                actions = [{"a": "transient", "msg": {"type": "status", "text": status}}]
+                if code == "compacting" and not ctx.get("compacting"):
+                    # the start of the card its compact_boundary completes;
+                    # in a Tools compaction the runner's own start row is it
+                    ctx["compacting"] = True
+                    actions.insert(0, {"a": "event", "kind": "info", "data": {
+                        "subtype": "compact_start", "trigger": _compact_trigger(ctx),
+                        "text": "Compacting context"}})
+                return actions
             if sub == "api_retry":
                 return [{"a": "transient", "msg": {"type": "status", "text": _retry_status(ev)}}]
             if sub == "notification":
@@ -1416,16 +1437,18 @@ class ClaudeDriver(Driver):
                                                    "tokens": ev.get("estimated_tokens", 0)}}]
             if sub == "compact_boundary":
                 ctx["compacted"] = True
+                ctx["compacting"] = False
                 if ev.get("uuid"):
                     ctx["tail_uuid"] = str(ev["uuid"])
                 meta = ev.get("compact_metadata") if isinstance(
                     ev.get("compact_metadata"), dict) else {}
                 pre = meta.get("pre_tokens")
-                text = "Context compacted"
+                data = {"subtype": "compact", "trigger": _compact_trigger(ctx),
+                        "text": "Context compacted"}
                 if isinstance(pre, (int, float)) and not isinstance(pre, bool) and pre > 0:
-                    text += " · {:,} tokens before".format(int(pre))
-                return [{"a": "event", "kind": "info",
-                         "data": {"subtype": "compact", "text": text}}]
+                    data["text"] += " · {:,} tokens before".format(int(pre))
+                    data["pre_tokens"] = int(pre)
+                return [{"a": "event", "kind": "info", "data": data}]
             if sub == "background_tasks_changed":
                 rows = [_task_row(item) for item in (ev.get("tasks") or [])]
                 return self._set_tasks(ctx, [row for row in rows if row])
@@ -1694,6 +1717,9 @@ class ClaudeDriver(Driver):
             }
             if ctx.get("tool") == "compact":
                 identity["compacted"] = bool(ctx.get("compacted"))
+            elif ctx.get("compacted") and _compact_trigger(ctx) == "manual":
+                # a typed /compact: the turn was the compaction, nothing else
+                identity["compacted"] = True
             window = _context_window(ev.get("modelUsage"), ctx.get("model_seen"))
             if ctx.get("context_used") is not None and window:
                 identity["context_used"] = int(ctx["context_used"])

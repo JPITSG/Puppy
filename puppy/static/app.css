@@ -1673,10 +1673,11 @@ button.background-task-main:focus-visible{background:var(--float-menu-hover)}
 /* Keep every event and live block mounted: pairing, history cursors, folded
    cards and incoming answers continue normally even while their type hides.
    A message explicitly opened from search/history gets a temporary exception.
-   Active approval/question forms and system notices are never filtered. */
+   Active approval/question forms and system notices are never filtered;
+   a compaction card is a notice about the conversation, not a tool call. */
 .chat-hide-questions .chat-inner :is(.msg-user,.aside-q,.ta-prompt,.tb-label:has(+.ta-prompt),.ta-aside:has(.ta-aside-q)):not(.chat-filter-reveal):not(.chat-filter-reveal *),
 .chat-hide-answers .chat-inner :is(.msg-assistant,.think,.aside-a,.ta-assistant,.tb-label:has(+.ta-assistant),.ta-aside:not(:has(.ta-aside-q))):not(.chat-filter-reveal):not(.chat-filter-reveal *),
-.chat-hide-tools .chat-inner :is(.tool-card:not(.task-archive),.background-task,.ta-tool):not(.chat-filter-reveal):not(.chat-filter-reveal *),
+.chat-hide-tools .chat-inner :is(.tool-card:not(.task-archive):not(.compaction-card),.background-task,.ta-tool):not(.chat-filter-reveal):not(.chat-filter-reveal *),
 .chat-hide-questions.chat-hide-answers .chat-inner .aside-card:not(.chat-filter-reveal),
 .chat-hide-questions .chat-inner .aside-card:not(:has(.aside-a)):not(.chat-filter-reveal),
 .chat-hide-answers .chat-inner .aside-card:not(:has(.aside-q)):not(.chat-filter-reveal){display:none}
@@ -2070,6 +2071,8 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .queue-strip .q-n{flex:0 0 auto;opacity:.55;font-variant-numeric:tabular-nums}
 /* each row is one line; the tail fades rather than ending in an ellipsis */
 .queue-strip .q-t{flex:1;min-width:0;white-space:nowrap;overflow:hidden}
+/* a waiting compaction wears its card's glyph */
+.queue-strip .q-ico{display:inline-flex;flex:0 0 auto;color:var(--txt3)}
 .queue-strip .q-t.clipped{
   -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 38px),transparent);
           mask-image:linear-gradient(90deg,#000 calc(100% - 38px),transparent);

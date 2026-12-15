@@ -40,6 +40,13 @@ reply is never retried; a committed summary can still be verified by reading
 the messages. The summary's own token counters are reported when valid;
 its input count is not displayed as the reduced context size.
 
+While it runs the transport reports the status "Compacting context", the
+activity line every engine shows while compacting. A verified success is
+reported as the `compact` info row with `trigger: "manual"`; a failure as an
+`error` row (not for a cancellation) before the result. The runner stamps
+both, the result and any context reset with the turn's start row, so the
+console draws one compaction card ([turns](turns.md#how-a-compaction-shows)).
+
 Readiness is bounded to 20 seconds, ordinary API requests to 10 seconds,
 response bodies to 8 MiB, and verification to eight pages of 16 messages.
 Large or changed native responses fail explicitly. Summarization itself uses

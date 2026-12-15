@@ -360,6 +360,9 @@ class NativeCompaction(TurnTransport):
     async def _run(self):
         drain = None
         result = None
+        # the activity line every engine shows while it compacts
+        await self.queue.put([{"a": "transient", "msg": {
+            "type": "status", "text": "Compacting context"}}])
         try:
             self.url = await self._cancellable(asyncio.wait_for(self._endpoint(), STARTUP_SECONDS))
             drain = asyncio.create_task(self._drain_stdout())
@@ -394,7 +397,8 @@ class NativeCompaction(TurnTransport):
                 await asyncio.gather(drain, return_exceptions=True)
             if result is not None:
                 actions = [{"a": "event", "kind": "info", "data": {
-                    "subtype": "compact", "text": "Context compacted"}}] if result["ok"] else []
+                    "subtype": "compact", "trigger": "manual",
+                    "text": "Context compacted"}}] if result["ok"] else []
                 if not result["ok"] and result["stop_reason"] != "cancelled":
                     actions.append({"a": "event", "kind": "error", "data": {"text": result["error"]}})
                 actions.append({"a": "result", "data": result})

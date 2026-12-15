@@ -1186,8 +1186,15 @@ a completed last turn whose result recorded the engine's native identities
 `native_turn_id` for Codex); an older, interrupted, or first turn answers 409
 with the reason. The response's `queued` flag says whether compaction waited,
 and `restore_text` hands an undone prompt back to the composer. Tool turns
-persist an `info` event (`subtype: "tool"`) and a `result` stamped with
-`tool`; they receive no agent bridges, guidance, or steering.
+persist an `info` event (`subtype: "tool"`, with the session's `engine`) and
+a `result` stamped with `tool`; they receive no agent bridges, guidance, or
+steering. Every compaction - a Tools turn's, a typed Claude `/compact`, or
+one Claude or Codex starts itself - is also reported with an `info` event
+(`subtype: "compact"`, `trigger` `manual` or `auto`, `engine`, and
+`pre_tokens` where the engine measured it), and one inside a prompt's turn
+starts with `subtype: "compact_start"`. The rows that report on a
+compaction carry `compaction_seq`, the seq of the row that started it, so a
+console draws it as one card; see [turns](../docs/turns.md#how-a-compaction-shows).
 
 ## Shared composer drafts
 

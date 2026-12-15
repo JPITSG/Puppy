@@ -225,7 +225,8 @@ async def fixture():
                   "text": "Task changes applied: Activity feed headings", "files": "M\tsrc/dashboard.css"}),
         ("info", {"subtype": "interrupted", "text": "Turn interrupted by user"}),
         ("info", {"subtype": "model_switch", "text": "engine model changed: preview-standard → preview-extended"}),
-        ("info", {"subtype": "compact", "text": "Context compacted · 184,200 tokens before"}),
+        ("info", {"subtype": "compact", "trigger": "auto", "pre_tokens": 184200, "engine": "claude",
+                  "text": "Context compacted · 184,200 tokens before"}),
         ("info", {"subtype": "workspace_move", "text": "Project moved from /home/mira/scratch/harbor to /home/mira/projects/harbor. The next turn starts fresh engine context with a transcript handoff."}),
         ("info", {"subtype": "workspace_move", "text": "Project moved from /home/mira/projects/harbor to /home/mira/projects/harbor-dashboard. The next turn starts fresh engine context with a transcript handoff."}),
         ("assistant", {"text": "The dashboard now uses consistent spacing and clearer card headings. The activity feed stays visible on smaller screens.\n\nAll 12 layout tests passed, including the phone navigation checks."}),
@@ -1640,9 +1641,10 @@ async def chat_filter_checks(instance, peer, capture=False):
                     hidden=selector=>[...root.querySelectorAll(selector)].every(n=>!filterVisible(n));
                 return {questions:(mask&1 ? shown : hidden)('.msg-user,.aside-q,.ta-prompt'),
                     answers:(mask&2 ? shown : hidden)('.msg-assistant,.think,.aside-a,.ta-assistant'),
-                    tools:(mask&4 ? shown : hidden)('.tool-card:not(.task-archive),.background-task,.ta-tool'),
-                    notices:shown('.compaction-update,.err-card,.result-line,.task-archive'),
-                    paired:Object.keys(filterView.toolCards).length===1 && root.querySelectorAll('.tool-card:not(.task-archive)').length===1,
+                    tools:(mask&4 ? shown : hidden)('.tool-card:not(.task-archive):not(.compaction-card),.background-task,.ta-tool'),
+                    notices:shown('.compaction-card,.err-card,.result-line,.task-archive'),
+                    paired:Object.keys(filterView.toolCards).length===1 && root.querySelectorAll('.tool-card:not(.task-archive):not(.compaction-card)').length===1
+                        && root.querySelectorAll('.compaction-card').length===1,
                     indicator:filterView.root.querySelector('.menu-btn').classList.contains('chat-log-filtered')===(mask!==7)};
             })()""" % (sid, mask, mask))
             assert all(result.values()), (mask, result)

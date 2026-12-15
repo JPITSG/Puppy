@@ -62,7 +62,7 @@ const state = {
 state.engMap = Object.fromEntries(state.engines.map(e => [e.key, e]));
 const context = vm.createContext({
   document, state, console, syncSessionBrowserChips() {},
-  refreshIcon: icon, xIcon: icon, queueEditIcon: icon, queuePauseIcon: icon,
+  refreshIcon: icon, xIcon: icon, queueEditIcon: icon, queuePauseIcon: icon, compactIcon: icon,
   backendSupportsQueueEdit: () => false, backendSupportsQueuePause: () => false,
   backendSupportsQueueReorder: () => reorderable,
   sessionToolLabel: value => value === "compact" ? "Compact context" : "Session tool",
@@ -242,13 +242,19 @@ const claude = { engine: "claude", model: "claude-fable-5-1", effort: "max",
   assert.equal(idle.text, "Effort Max → Low");
 }
 
-/* a tool row keeps its name, and a change with nothing in it its placeholder */
+/* a tool row keeps its name, and a change with nothing in it its placeholder;
+   a waiting compaction wears its card's glyph ahead of its name, nothing else */
 {
-  const shown = strip(claude, [
+  const host = mount(claude, [
     { kind: "tool", key: "t1", tool: "compact" },
     { kind: "config", key: "c1", engine: "claude" },
+    "a prompt",
   ]);
-  assert.deepEqual(shown.map(r => r.text), ["Compact context", "Setting change"]);
+  assert.deepEqual(rows(host).map(r => r.text), ["Compact context", "Setting change", "a prompt"]);
+  const items = host.queueEl.querySelectorAll(".q-item");
+  assert.deepEqual(items.map(row => row.querySelectorAll(".q-ico").length), [1, 0, 0]);
+  const parts = items[0].children.map(child => child.className);
+  assert.ok(parts.indexOf("q-ico") === parts.indexOf("q-t") - 1, parts.join(" "));
 }
 
 /* before the session has loaded, the from side is the default */

@@ -172,13 +172,53 @@ The mount-namespaced `puppy.chatLog.<bid>.<sid>` value is exactly one digit 0..7
 refused, and blocked storage uses the page's memory. Main and tasks have
 independent choices. `SessionView` hides existing nodes through root classes so
 live pairing and history cursors remain intact. Folded task containers, notices
-and pending approval/question forms stay; their conversation entries follow the
-corresponding filters.
+(compaction cards among them: they say what happened to the conversation, not
+what a tool did) and pending approval/question forms stay; their conversation
+entries follow the corresponding filters.
 
 Preserve a visible scroll anchor or the exact tail; explicit message jumps
 reveal one target card temporarily without changing the preference. See
 `tests/chat_filter_ui_test.js` and the console suite's `--chat-filter-only`
 lane.
+
+## Compaction cards
+
+Every context compaction is one card shaped like a tool call's (`tool-card
+compaction-card`, the `compactIcon` glyph, "Compact context"), however it
+started: from the Tools menu, typed as claude's `/compact`, or by claude or
+codex itself near its context limit. The rows behind it are in
+[turns](turns.md#how-a-compaction-shows). The card is its start row; the rows
+reporting on it fold in by `compaction_seq`: the engine's report (sizes,
+done), a Tools compaction's errors (failed), its result (outcome, the size
+afterwards where the engine measured it), its interruption and its context
+reset (the card's "next"). The turn's own result line and interruption still
+show below it, as after any turn; that result line leaves out a compaction's
+zero usage rather than read "0 in · 0 out" (`tool` on a Tools compaction's
+result, `compacted` on a typed `/compact`'s).
+
+The head reads `manual` or `automatic` and the tokens (`A → B tokens`, `from A
+tokens`, `B tokens after`), the error's first line when it failed, or why it was
+skipped. The mark is the tool card's: the ring while it runs, check or cross,
+`interrupted`, `skipped`, `unconfirmed` (an engine that finished a Tools
+compaction without reporting one), or `ended` when the turn ended before any
+report (`refreshToolStates` sweeps compaction cards with the calls,
+`toolStateCards`). The body, built when opened, lists Outcome, Started by,
+Engine, Before, After (with its share of the window) and Took, then the
+reason, error and next text; a failed card opens itself once. A queued
+compaction's row in the queue strip wears the same glyph.
+
+Paging back reunites a card with its start: a report or error whose start is
+not on the page stands as the card (a result is kept for it) in
+`compactionEnds`, and the start row takes it over. Rows written before
+`compaction_seq` pair by order within a Tools compaction's turn
+(`compactionOpen`, saved around an older page); an older reset or skip renders
+as it did. An engine report that joins no start is a card of its own, its
+starter read from its `trigger` and the last prompt on the page
+(`compactionPrompt`, also saved around an older page): in a `/compact` prompt's
+turn it was typed; a row from before `trigger` in any other prompt's turn was
+the engine's own; with no prompt on the page a `manual` row names only "You"
+and a row without `trigger` names nobody. See
+`tests/compaction_card_ui_test.js`.
 
 ## A tool card's input
 

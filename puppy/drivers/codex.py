@@ -693,6 +693,12 @@ def _web_search_result(item: dict) -> str:
     return "(search completed)"
 
 
+def _compact_trigger(ctx: dict) -> str:
+    """A compaction in a Tools turn was asked for; one within a prompt turn
+    is the CLI's own, near the context limit."""
+    return "manual" if ctx.get("tool") == "compact" else "auto"
+
+
 def _looks_like_tool_item(item: dict) -> bool:
     """Catch new CLI call types without turning lifecycle items into cards."""
     item_type = re.sub(r"[^a-z]", "", str(item.get("type") or "").lower())
@@ -1403,8 +1409,13 @@ class CodexDriver(Driver):
             return [{"a": "transient", "msg": {
                 "type": "status", "text": "Applying changes..."}}]
         if kind == "contextcompaction":
-            return [{"a": "transient", "msg": {
-                "type": "status", "text": "Compacting context..."}}]
+            # A prompt turn's item is the CLI compacting on its own near the
+            # context limit; a Tools compaction's start row is the runner's.
+            return [{"a": "event", "kind": "info", "data": {
+                        "subtype": "compact_start", "trigger": _compact_trigger(ctx),
+                        "text": "Compacting context"}},
+                    {"a": "transient", "msg": {
+                        "type": "status", "text": "Compacting context..."}}]
         if kind == "mcptoolcall":
             tool = ".".join(str(value) for value in
                             (item.get("server"), item.get("tool")) if value)
@@ -1428,6 +1439,12 @@ class CodexDriver(Driver):
         if kind == "agentmessage":
             return [{"a": "event", "kind": "assistant",
                      "data": {"text": str(item.get("text") or "")}}]
+        if kind == "contextcompaction":
+            # The item is {type, id} alone (app-server schema, codex-cli
+            # 0.177.4): the context's new size arrives as the turn's usage.
+            return [{"a": "event", "kind": "info", "data": {
+                "subtype": "compact", "trigger": _compact_trigger(ctx),
+                "text": "Context compacted"}}]
         if kind == "reasoning":
             text = item.get("text")
             if not text:

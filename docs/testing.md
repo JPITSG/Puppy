@@ -258,7 +258,8 @@ change naming both sides ("Effort Max → Medium") against what is in force wher
 the row stands - the session's settings, the change ahead of it, a switch's
 target, the whole queue for a held row - an engine switch naming both engines
 with each side read by its own catalog, defaults called that, a tool row keeping
-its name, the session's settings landing without a queue broadcast repainting a
+its name (a compaction's with its card's glyph ahead of it), the session's
+settings landing without a queue broadcast repainting a
 held row's from side, every waiting row offered the drag, and a row read from
 where it was moved to, one away from its engine saying it will be skipped.
 
@@ -750,6 +751,21 @@ that keeps a self-healing retry off the status line, the engine's own wording
 once that window has passed or the stamp is missing, and the unretried failure
 that is still an error row. It invokes no engine, reaches no network, and spends
 no quota.
+
+## Compaction cards
+
+`node tests/compaction_card_ui_test.js` runs every compaction's rows through
+`buildEventNode` against the fake DOM: a Tools compaction (Claude's report,
+Codex's size afterwards), the engine compacting on its own inside a prompt's
+turn, one the turn's end left unreported and a report arriving later, a typed
+`/compact`, a failure with its reset folded in and opened once, an
+interruption, both kinds of skip, an undo's rows left alone, rows written
+before `compaction_seq` pairing by order, and paging back - a lone report or a
+kept result taken over by its start. One card each, the result line kept. No
+browser, engine, network or quota. `python3 tests/backend_test.py` pins the
+Claude and Codex rows (start, report, trigger, size, a typed `/compact`'s
+result), and `python3 tests/opencode_compact_test.py` the runner's
+`compaction_seq` on every row of a real Tools turn.
 
 ## OpenCode compaction
 

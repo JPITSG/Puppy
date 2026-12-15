@@ -222,6 +222,20 @@ async def check_cases(api):
             success = mode in ("success", "paginated", "lost_reply")
             assert result["ok"] is success, (mode, result)
             assert result["tool"] == "compact"
+            # The console draws the compaction as one card: its start row
+            # names the engine, and every row reporting on it names that row.
+            start = next(e for e in events if e["kind"] == "info" and
+                         e["data"].get("subtype") == "tool")
+            assert start["data"]["engine"] == "opencode", start
+            reporting = [e for e in events if e["seq"] > start["seq"] and (
+                e["kind"] in ("error", "result") or
+                e["data"].get("subtype") in ("compact", "context_reset", "interrupted"))]
+            assert reporting and all(e["data"].get("compaction_seq") == start["seq"]
+                                     for e in reporting), (mode, reporting)
+            reports = [e["data"] for e in events if e["data"].get("subtype") == "compact"]
+            assert reports == ([{"subtype": "compact", "trigger": "manual",
+                                 "text": "Context compacted", "engine": "opencode",
+                                 "compaction_seq": start["seq"]}] if success else []), (mode, reports)
             assert "context_used" not in result
             assert "cost_usd" not in result
             current = db.get_session(case.id)

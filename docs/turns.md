@@ -107,6 +107,39 @@ compaction](opencode-compaction.md). Compact joins the queue as a runnable
 idle with an empty queue. A tool turn never receives agent bridges, guidance,
 steering, or a handoff.
 
+### How a compaction shows
+
+Every compaction is one card in the console ([conversation
+view](conversation-view.md#compaction-cards)), built from rows that name each
+other. All of it is additive: an older console shows the new start row as a
+plain info line, and rows written before these fields still render.
+
+- A Tools compaction's turn starts with `info {subtype:"tool", tool:"compact",
+  phase:"start", engine}`. An engine compacting inside a prompt's turn writes
+  `info {subtype:"compact_start", trigger, engine}` as it starts: claude on the
+  turn's first `compacting` status, codex when a `contextCompaction` item
+  starts. In a Tools turn the runner drops it; the turn's start row stands for
+  it.
+- The engine's report is `info {subtype:"compact", trigger, engine}` with
+  `pre_tokens` where the engine measured it (claude's
+  `compact_metadata.pre_tokens`): claude's `compact_boundary`, a codex
+  `contextCompaction` item completing (the item is `{type, id}` alone in
+  codex-cli 0.177.4's app-server schema; the size afterwards is the turn
+  result's `context_used`), OpenCode's verified summary. `trigger` is
+  `manual` for a Tools turn and a typed claude `/compact`, `auto` for one the
+  engine started.
+- The runner stamps `compaction_seq`, the start row's seq, on the engine's
+  report and - in a Tools turn, which is the compaction's own - on the turn's
+  `error` rows, its `result`, its `interrupted` row and its `context_reset`. A
+  report in a prompt turn closes the compaction; nothing later in that turn is
+  stamped.
+- A queued compaction skipped because its engine is no longer in force is
+  `info config_skipped` with `tool`, `engine` (the engine it was queued for)
+  and `session_engine`, its text naming both by label; one that comes up in a
+  session with no turn yet is an `error` with `tool:"compact"`.
+- A typed claude `/compact` whose turn compacted says `compacted: true` on its
+  result, as a Tools compaction does.
+
 ## Steering
 
 A turn result ends new steering, but does not reject steering already sent. The
