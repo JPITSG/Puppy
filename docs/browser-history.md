@@ -8,7 +8,7 @@ There is no extra entry trapping the reader at the console's starting page.
 
 | Surface or action | History behavior |
 | --- | --- |
-| Open or select a session, Settings, Search, terminal, browser, VNC or preview tab | One destination; Back changes the selected view and keeps other tabs and running work alive |
+| Open or select a session, Settings, Search, terminal, browser, VNC or preview tab, including a browser's or terminal's row under Processes in Host activity | One destination; Back changes the selected view and keeps other tabs and running work alive. On a phone a Processes row puts the drawer away and its layer with it, as a session picked there does, so neither Back nor Forward brings the drawer back over the tab |
 | Context window in the chat wrench | Choosing a size leaves the form open. Cancel and Back discard unsaved edits. Forward checks the current model again and reads its saved or queued choice. No form values enter history and traversal never saves a setting. |
 | Focus another split pane, or move a tab into another pane | Records the selected destination; traversal uses the tab's current pane and preserves the edited layout |
 | Main and task tabs, including tasks opened from the Tasks sheet | Records the selected conversation, including hidden task tabs reopened by history |

@@ -1362,7 +1362,12 @@ for yours. See [worker threads](docs/worker-pools.md).
   corner closing each last child: the engines, their turn-bound agent bridges,
   managed browsers and terminals, each with its CPU share and memory, folded
   where a row repeats (*agent bridges ×5*) and trimmed with a *+n more* where
-  a branch is too wide or too deep to read. The box slides in under the engine
+  a branch is too wide or too deep to read. A click on a managed browser's or
+  a terminal's row, or on any row under it, brings that tool's tab forward,
+  or opens one when this console has none; on a phone the drawer closes so
+  the tab shows. With the keyboard, Tab reaches the tool's own row and Enter or
+  Space opens it. VNC and Remote Desktop connections run inside Puppy's own
+  process, so they have no row of their own. The box slides in under the engine
   stats and slides shut again the way the sidebar's other panels do, the
   engine stats giving up their height in the same motion. The console polls
   the panel only while it is open and the page is visible. Each backend keeps

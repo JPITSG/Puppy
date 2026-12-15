@@ -25,6 +25,26 @@ survive the trim have their command lines read.
 Engine and browser rows are recognised through `drivers.engine_keys()` and
 `browser.BINARY_CANDIDATES`, never a hardcoded name.
 
+### Tools in the tree
+
+A managed browser's own process and a terminal's (`Manager.pid`,
+`TerminalInstance.pid`) carry the additive `tool`, `{kind: "browser" |
+"terminal", id}`. `h_metrics` reads `tool_pids()` on the event loop before the
+scan - the registries belong to the loop, and it never creates one - and hands
+the scan a plain mapping. The root is never a tool, and a tool's own process
+never folds into a counted row: two idle terminals' shells are two terminals.
+VNC and Remote Desktop connections run inside Puppy's own process, so no row is
+one.
+
+The console (`hostProcessTool`, `hostProcessToolRow`) marks that row and every
+row under it `.tool`. A press calls `RUNNING_KINDS[kind].open` with what this
+console already knows of the tool, so the tab it has comes forward or one
+attaches in the focused pane, and a phone's drawer goes away. Only the tool's
+own row is a keyboard stop (`role=button`, Enter or Space), so a browser's
+helper processes are not a dozen more; a redraw hands the focus to that row's
+replacement, or to the Processes chevron once the tool has gone. No row shows
+the text caret, and a tool's rows show the pointer.
+
 ### Disk space
 
 The same answer carries the additive `disks` (drawn between CPU and Latency):

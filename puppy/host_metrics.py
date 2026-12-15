@@ -19,7 +19,8 @@ from typing import Optional, Tuple
 
 from aiohttp import web
 
-from puppy import browser, config, db, place_scout, places, runner, session_directories, workers
+from puppy import (browser, config, db, place_scout, places, runner, session_directories,
+                   terminal, workers)
 from puppy.drivers import engine_keys
 
 
@@ -342,17 +343,37 @@ def _scan(proc: str, monotonic: float) -> dict:
     return records
 
 
-def _node(record: dict, root_pid: int, proc: str) -> dict:
-    """Describe one kept process: its readable name, family and command."""
+def tool_pids() -> dict:
+    """pid -> the managed browser or terminal that process is, so a console
+    can open its tab from the row. The registries belong to the event loop,
+    so this runs there and the scan gets a plain mapping; it never creates a
+    registry. VNC and Remote Desktop connections run inside Puppy's own
+    process and have no row of their own."""
+    tools = {}
+    for pid, browser_id in browser.running_pids().items():
+        tools[pid] = {"kind": "browser", "id": browser_id}
+    for pid, terminal_id in terminal.running_pids().items():
+        tools[pid] = {"kind": "terminal", "id": terminal_id}
+    return tools
+
+
+def _node(record: dict, root_pid: int, proc: str, tools: dict) -> dict:
+    """Describe one kept process: its readable name, family and command, and
+    the tool it is when it is a managed browser's or terminal's own process
+    (the rows under it belong to that tool too; a console reads them so)."""
     argv = _argv(proc, record["pid"])
     label = _label(argv, record["comm"])
-    return {
+    node = {
         "pid": record["pid"], "label": label,
         "cmd": _display_command(argv, record["comm"]),
         "kind": "puppy" if record["pid"] == root_pid else _kind(label, argv, record["comm"]),
         "cpu": record["cpu"], "rss": record["rss"], "threads": record["threads"],
         "state": record["state"], "uptime": record["uptime"], "children": [],
     }
+    tool = tools.get(record["pid"]) if record["pid"] != root_pid else None
+    if tool:
+        node["tool"] = dict(tool)
+    return node
 
 
 def _group_key(node: dict):
@@ -365,10 +386,11 @@ def _group_key(node: dict):
 
 
 def _fold_siblings(nodes: list) -> list:
-    """Fold identical childless siblings into one counted row."""
+    """Fold identical childless siblings into one counted row. A tool's own
+    process never folds: two idle terminals' shells are two terminals."""
     groups, order = {}, []
     for node in nodes:
-        key = _group_key(node) if not node["children"] else None
+        key = _group_key(node) if not node["children"] and "tool" not in node else None
         if key is None:
             order.append(node)
             continue
@@ -401,18 +423,20 @@ def _sort_key(node: dict):
     return (-(node.get("cpu") or 0.0), -(node.get("rss") or 0), node.get("label") or "")
 
 
-def build_tree(records: dict, root_pid: int, proc: str = "/proc") -> Optional[dict]:
+def build_tree(records: dict, root_pid: int, proc: str = "/proc",
+               tools: Optional[dict] = None) -> Optional[dict]:
     """The subtree below this Puppy process, trimmed to stay readable."""
     root = records.get(root_pid)
     if root is None:
         return None
+    tools = tools or {}
     children = {}
     for record in records.values():
         children.setdefault(record["ppid"], []).append(record)
     budget = {"left": MAX_NODES - 1, "hidden": 0}
 
     def descend(record: dict, depth: int) -> dict:
-        node = _node(record, root_pid, proc)
+        node = _node(record, root_pid, proc, tools)
         kids = children.get(record["pid"], [])
         if not kids:
             return node
@@ -447,8 +471,9 @@ def build_tree(records: dict, root_pid: int, proc: str = "/proc") -> Optional[di
 
 
 def processes(proc: str = "/proc", root_pid: Optional[int] = None,
-              now: Optional[float] = None) -> dict:
-    """One trimmed snapshot of the tree, cached briefly for concurrent viewers."""
+              now: Optional[float] = None, tools: Optional[dict] = None) -> dict:
+    """One trimmed snapshot of the tree, cached briefly for concurrent viewers.
+    ``tools`` is ``tool_pids()``, read on the event loop beforehand."""
     key = (proc, root_pid)
     with _process_lock:
         moment = time.time() if now is None else now
@@ -458,7 +483,7 @@ def processes(proc: str = "/proc", root_pid: Optional[int] = None,
                 0 <= monotonic - _process_cache["at"] < PROCESS_CACHE_SECONDS:
             return cached
         records = _scan(proc, monotonic)
-        tree = build_tree(records, os.getpid() if root_pid is None else root_pid, proc)
+        tree = build_tree(records, os.getpid() if root_pid is None else root_pid, proc, tools)
         payload = {
             "root": tree, "total": len(records),
             "counted": _count(tree), "hidden": (tree or {}).get("hidden", 0),
@@ -586,9 +611,9 @@ def project_directories() -> list:
 
 
 def snapshot(app, window_seconds: float = DEFAULT_WINDOW_SECONDS,
-             proc: str = "/proc", disk_space=None) -> dict:
-    """Everything the console's CPU panel shows for one node, its disks read
-    beforehand."""
+             proc: str = "/proc", disk_space=None, tools: Optional[dict] = None) -> dict:
+    """Everything the console's CPU panel shows for one node, its disks and
+    tools read beforehand."""
     sample = latest(app) or {}
     now = time.time()
     return {
@@ -606,7 +631,7 @@ def snapshot(app, window_seconds: float = DEFAULT_WINDOW_SECONDS,
         "load": _load_average(),
         "uptime": _host_uptime(proc),
         "disks": disk_space,
-        "processes": processes(proc, now=now),
+        "processes": processes(proc, now=now, tools=tools),
     }
 
 
@@ -619,7 +644,9 @@ async def h_metrics(request: web.Request):
         window = DEFAULT_WINDOW_SECONDS
     app = request.app
     disk_space = await disks(project_directories())
-    payload = await workers.host.run(lambda: snapshot(app, window, disk_space=disk_space))
+    tools = tool_pids()
+    payload = await workers.host.run(
+        lambda: snapshot(app, window, disk_space=disk_space, tools=tools))
     return web.json_response(payload)
 
 

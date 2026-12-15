@@ -9708,8 +9708,49 @@ function hostProcessRails(rails, last) {
   return box;
 }
 
-function hostProcessRow(process, rails, last) {
-  const row = el("div", "host-proc");
+/* A managed browser's or a terminal's own process carries `tool` - its kind
+   and ID - from a node that knows it, and every row under it belongs to that
+   tool as well. Anything else in that place is not a tool. VNC and Remote
+   Desktop connections run inside Puppy's own process, so no row is one. */
+const HOST_TOOL_NAMES = { browser: "Browser", terminal: "Terminal" };
+
+function hostProcessTool(process) {
+  const tool = process && process.tool;
+  if (!tool || typeof tool !== "object" || typeof tool.kind !== "string" ||
+      !Object.prototype.hasOwnProperty.call(HOST_TOOL_NAMES, tool.kind)) return null;
+  const id = String(tool.id || "").toUpperCase();
+  return /^[A-Z0-9]{4}$/.test(id) ? { kind: tool.kind, id } : null;
+}
+
+/* A press brings the tool's tab forward, or attaches one in the focused pane
+   when this console has none, just as a chat's chip for it does; on a phone
+   the drawer goes away so the tab is what shows. */
+function showHostProcessTool(bid, tool) {
+  const spec = RUNNING_KINDS[tool.kind];
+  const item = (spec.known(bid) || []).find(entry => entry &&
+    String(entry.id || "").toUpperCase() === tool.id) || { id: tool.id };
+  spec.open(bid, item, state.activeGroup);
+  closeDrawer();
+}
+
+/* Every row of a tool opens it; only the tool's own row is a keyboard stop,
+   so a browser's helper processes are not a dozen more of them. */
+function hostProcessToolRow(row, bid, tool, own) {
+  row.onclick = () => showHostProcessTool(bid, tool);
+  if (!own) return;
+  row.dataset.tool = `${bid}:${tool.kind}:${tool.id}`;
+  row.setAttribute("role", "button");
+  row.tabIndex = 0;
+  row.setAttribute("aria-label", `Show ${HOST_TOOL_NAMES[tool.kind]} ${tool.id}`);
+  row.addEventListener("keydown", event => {
+    if (event.repeat || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    showHostProcessTool(bid, tool);
+  });
+}
+
+function hostProcessRow(process, rails, last, bid = 0, tool = null, own = false) {
+  const row = el("div", tool ? "host-proc tool" : "host-proc");
   /* The root of a node's tree has no rails, so its dot takes the same column
      as the node's own head above it; a row with rails is indented past it. */
   const dot = el("span", `host-proc-dot k-${process.kind || "proc"}`);
@@ -9725,25 +9766,29 @@ function hostProcessRow(process, rails, last) {
   row.appendChild(el("span", `host-proc-cpu${process.cpu ? "" : " quiet"}`, cpu || "–"));
   row.appendChild(el("span", "host-proc-rss", hostBytes(process.rss)));
   row.title = [
+    tool ? `${HOST_TOOL_NAMES[tool.kind]} ${tool.id}` : "",
     process.count > 1 ? `${process.count} processes` : `pid ${process.pid}`,
     process.threads > 1 ? `${process.threads} threads` : "",
     typeof process.uptime === "number" ? `up ${hostDuration(process.uptime)}` : "",
     process.cmd || "",
   ].filter(Boolean).join(" · ");
+  if (tool) hostProcessToolRow(row, bid, tool, own);
   return row;
 }
 
 /* `rails` is one continuation flag per level above this row and `last` says
    how its own elbow is drawn - null for the root, which has neither. A cut
    branch's "+n more" is the last row of that level, so the children above it
-   keep their tee. */
-function hostProcessRows(process, rails, last, into) {
-  into.appendChild(hostProcessRow(process, rails, last));
+   keep their tee. `inherited` is the tool an ancestor row is. */
+function hostProcessRows(process, rails, last, into, bid = 0, inherited = null) {
+  const own = hostProcessTool(process);
+  const tool = own || inherited;
+  into.appendChild(hostProcessRow(process, rails, last, bid, tool, !!own));
   const children = process.children || [];
   const trimmed = process.more > 0;
   const below = last === null ? rails : rails.concat(!last);
   children.forEach((child, index) => hostProcessRows(
-    child, below, !trimmed && index === children.length - 1, into));
+    child, below, !trimmed && index === children.length - 1, into, bid, tool));
   if (trimmed) {
     const more = el("div", "host-proc host-proc-more");
     more.appendChild(hostProcessRails(below, true));
@@ -9770,7 +9815,7 @@ function hostProcessGroup(node) {
   if (!root) group.appendChild(el("div", "host-empty", entry.error || "Reading…"));
   else {
     const tree = el("div", "host-tree");
-    hostProcessRows(root, [], null, tree);
+    hostProcessRows(root, [], null, tree, node.bid);
     group.appendChild(tree);
   }
   return group;
@@ -9780,6 +9825,12 @@ function renderHostPanel() {
   const root = $("foot-host");
   if (!root || !hostPanel.open) return;
   const scrolled = root.scrollTop;
+  /* Every poll draws the tree again, so the tool row the keyboard is on
+     hands the focus to its own replacement - or, once that tool has gone,
+     to the section's chevron - rather than dropping it on the page. */
+  const focused = document.activeElement;
+  const focusedTool = focused && focused.dataset && focused.dataset.tool &&
+    focused.closest && focused.closest("#foot-host") ? focused.dataset.tool : "";
   hostPanel.charts.clear();
   const nodes = hostPanelNodes();
   for (const key of hostSectionAttention(nodes))
@@ -9797,6 +9848,12 @@ function renderHostPanel() {
       root.insertBefore(section, root.children[index] || null);
   });
   root.scrollTop = scrolled;
+  if (focusedTool) {
+    const again = [...root.querySelectorAll(".host-proc[data-tool]")]
+      .find(row => row.dataset.tool === focusedTool) ||
+      root.querySelector("#host-section-processes .disclosure-toggle");
+    if (again && document.activeElement !== again) again.focus({ preventScroll: true });
+  }
   /* The first readings usually land while the box is still opening: aim its
      slide at the height they need rather than snapping to it at the end. */
   refreshDisclosureHeight(root);

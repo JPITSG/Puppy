@@ -511,6 +511,17 @@ def manager() -> "BrowserRegistry":
     return _manager
 
 
+def running_pids() -> dict:
+    """pid -> browser ID for every instance whose browser process is up, so
+    the host box's process tree can open its tab from the row. Read on the
+    event loop; never creates the registry."""
+    if _manager is None:
+        return {}
+    return {instance.pid: instance.browser_id
+            for instance in list(_manager.instances.values())
+            if instance.running and type(instance.pid) is int and instance.pid > 0}
+
+
 # ---- spawn helpers ----
 
 def _dup_high(fd: int) -> int:

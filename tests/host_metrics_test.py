@@ -12,8 +12,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
@@ -23,7 +25,8 @@ os.environ["PUPPY_DATA"] = str(TEST_ROOT / "data")
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from puppy import auth, backends, config, db, host_metrics, place_scout, places, protocol
+from puppy import (auth, backends, browser, config, db, host_metrics, place_scout, places,
+                   protocol, terminal)
 from puppy import web as webui
 from backend.puppy_backend.app import build_app as backend_app
 
@@ -176,6 +179,75 @@ def _flatten(node):
     for child in node.get("children", ()):
         for item in _flatten(child):
             yield item
+
+
+def tool_rows():
+    """A managed browser's and a terminal's own processes name the tool they
+    are, so a console can open its tab from the row; the rows under them are
+    left for the console to read as the same tool. A tool never folds into a
+    counted row: two idle terminals' shells are two terminals."""
+    root = fake_proc(TEST_ROOT / "tools")
+    write_process(root, 100, 1, "python3", ["python3", "-m", "puppy"])
+    write_process(root, 300, 100, "chromium", ["/usr/bin/chromium", "--headless"])
+    for index in range(4):
+        write_process(root, 310 + index, 300, "chromium",
+                      ["/usr/bin/chromium", "--type=renderer"])
+    # two terminals' idle shells beside three shells that are no terminal
+    for pid in (400, 401, 402, 403, 404):
+        write_process(root, pid, 100, "bash", ["bash"])
+    write_process(root, 500, 100, "java", ["java", "-jar", "app.jar"])
+    write_process(root, 501, 500, "bash", ["bash"])
+    tools = {300: {"kind": "browser", "id": "K3QZ"},
+             400: {"kind": "terminal", "id": "AB12"},
+             401: {"kind": "terminal", "id": "CD34"},
+             501: {"kind": "terminal", "id": "EF56"},     # a tool below another row
+             100: {"kind": "terminal", "id": "ROOT"}}     # Puppy itself is never one
+    host_metrics.reset_for_tests()
+    host_metrics._scan(str(root), 3000.0)
+    tree = host_metrics.build_tree(host_metrics._scan(str(root), 3004.0), 100, str(root), tools)
+    assert "tool" not in tree
+    by_pid = {node["pid"]: node for node in _flatten(tree) if "pid" in node}
+    assert by_pid[300]["tool"] == {"kind": "browser", "id": "K3QZ"}
+    assert by_pid[400]["tool"] == {"kind": "terminal", "id": "AB12"}
+    assert by_pid[401]["tool"] == {"kind": "terminal", "id": "CD34"}
+    assert by_pid[501]["tool"] == {"kind": "terminal", "id": "EF56"}
+    assert "tool" not in by_pid[500]
+    # each row has a copy of its own, never the caller's mapping
+    assert by_pid[300]["tool"] is not tools[300]
+    # the renderers still fold, and carry no tool of their own
+    renderers = by_pid[300]["children"]
+    assert len(renderers) == 1 and renderers[0]["count"] == 4 and "tool" not in renderers[0]
+    # the plain shells fold; the terminals' shells stand apart
+    shells = [node for node in tree["children"] if node["label"] == "bash"]
+    folded = [node for node in shells if node.get("group")]
+    assert len(folded) == 1 and folded[0]["count"] == 3 and "tool" not in folded[0], shells
+    assert sorted(node["tool"]["id"] for node in shells if "tool" in node) == ["AB12", "CD34"]
+    # without a mapping nothing is a tool, as before
+    host_metrics.reset_for_tests()
+    host_metrics._scan(str(root), 3008.0)
+    plain = host_metrics.build_tree(host_metrics._scan(str(root), 3012.0), 100, str(root))
+    assert not [node for node in _flatten(plain) if "tool" in node]
+
+    # The registries are read as they stand and never made: a node with no
+    # browser or terminal yet has no tools, and still has no registry after.
+    saved = (browser._manager, terminal._manager)
+    try:
+        browser._manager = terminal._manager = None
+        assert host_metrics.tool_pids() == {}
+        assert browser._manager is None and terminal._manager is None
+        browser._manager = SimpleNamespace(instances={
+            "K3QZ": SimpleNamespace(browser_id="K3QZ", pid=300, running=True),
+            "IDLE": SimpleNamespace(browser_id="IDLE", pid=None, running=False),
+            "GONE": SimpleNamespace(browser_id="GONE", pid=310, running=False)})
+        terminal._manager = SimpleNamespace(instances={
+            "AB12": SimpleNamespace(terminal_id="AB12", pid=400, running=True),
+            "DONE": SimpleNamespace(terminal_id="DONE", pid=402, running=False),
+            "ODD1": SimpleNamespace(terminal_id="ODD1", pid=True, running=True)})
+        assert host_metrics.tool_pids() == {
+            300: {"kind": "browser", "id": "K3QZ"},
+            400: {"kind": "terminal", "id": "AB12"}}
+    finally:
+        browser._manager, terminal._manager = saved
 
 
 def trimming():
@@ -379,6 +451,23 @@ async def routes(factory, proc_root):
                 host_metrics.DEFAULT_WINDOW_SECONDS
         response = await client.get("/api/host/metrics?window=120", headers=headers)
         assert (await response.json())["cpu"]["window"] == 120
+        # A terminal the node runs is named on its own process's row, read
+        # from the registry as the request is answered.
+        child = subprocess.Popen(["sleep", "30"])
+        saved = terminal._manager
+        try:
+            terminal._manager = SimpleNamespace(instances={"AB12": SimpleNamespace(
+                terminal_id="AB12", pid=child.pid, running=True)})
+            host_metrics.reset_for_tests()
+            response = await client.get("/api/host/metrics", headers=headers)
+            tree = (await response.json())["processes"]["root"]
+            row = [node for node in _flatten(tree) if node.get("pid") == child.pid]
+            assert row and row[0]["tool"] == {"kind": "terminal", "id": "AB12"}, tree
+            assert "tool" not in tree
+        finally:
+            terminal._manager = saved
+            child.kill()
+            child.wait()
 
 
 async def latency():
@@ -532,6 +621,7 @@ async def main():
         parsing()
         proc_root = tree_shape()
         await concurrent_scans(proc_root)
+        tool_rows()
         trimming()
         history_window()
         await disk_space()

@@ -569,7 +569,10 @@ changes; while either runs the node is busy like a task apply.
 Host activity is additive `host-metrics-v1`: both execution runtimes serve
 `GET /api/host/metrics`, returning that node's in-memory CPU history, its
 cores/load/memory/uptime, the trimmed process tree below its own Puppy
-process and the additive `disks` object: `mounts` (one row per filesystem
+process - a managed browser's or terminal's own process carrying the additive
+`tool`, `{kind: "browser" | "terminal", id}`, which a console reads as the
+tool every row under it belongs to and ignores when absent or unknown - and
+the additive `disks` object: `mounts` (one row per filesystem
 holding Puppy's program or data directory or a session's working directory -
 `mount`, `fs`, `total`/`used`/`available` bytes from `statvfs`, `puppy`,
 `projects` and up to six sample `paths`; or `error` in place of the sizes),

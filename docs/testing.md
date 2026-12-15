@@ -666,8 +666,10 @@ space (projects counted per mount with its filesystem, a missing project left
 out, a mount that hangs named within the deadline and at once when that is
 known, a link's own mount never blamed for where it leads, one reading shared),
 the /proc parsing (a command containing `") "`, a recycled pid, a process that
-ends), the trimmed tree against a fabricated /proc, the route on both
-authenticated runtimes with its window clamp, and the controller's latency
+ends), the trimmed tree against a fabricated /proc, a managed browser's and
+terminals' own processes named as tools and never folded (the registries read,
+never created), the route on both authenticated runtimes with its window clamp
+and a real terminal's child named in it, and the controller's latency
 measurement against a stub backend on loopback - including background sampling,
 bounded retention, cached reads, coalescing, recovery, late results and its
 refusal to probe a node the health worker has marked offline.
@@ -675,11 +677,16 @@ refusal to probe a node the health worker has marked offline.
 `node tests/host_panel_ui_test.js` runs the box against the fake DOM: what
 opening and closing it polls, which sections each opening opens, the drawn chart
 and the gaps it breaks on, the live sample that repaints one chart, the latency
-rows, and the process tree with its folded and trimmed rows.
-`tests/console_browser_test.py` adds the real-browser half: a real click on the
-reading, the node answering over its own route, the chart drawn where the data
-says, the indented tree and the box scrolling instead of the session list. No
-engine, network or quota.
+rows, and the process tree with its folded and trimmed rows; a tool's rows
+opening it (the own row a keyboard stop with Enter and Space, a helper row a
+press only, anything not a known tool nothing) and the focus kept through a
+redraw. `tests/console_browser_test.py` adds the real-browser half: a real
+click on the reading, the node answering over its own route, the chart drawn
+where the data says, the indented tree, the box scrolling instead of the
+session list, and a real browser and terminal on the node - no row with the
+text caret, their rows with the pointer, a real press or Enter bringing each
+one's tab forward, and on a phone the drawer put away. No engine, network or
+quota.
 
 ## Token usage
 

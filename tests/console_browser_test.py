@@ -11534,6 +11534,118 @@ async def host_section_checks(instance, capture=False):
     print("PASS: background latency history on the first panel read, independent host section chevrons, backend spacing, live updates during slides, keyboard focus and Enter/Space on desktop and phone in both themes", flush=True)
 
 
+async def host_tool_row_checks(instance):
+    """A managed browser and a terminal in the open box's tree, in a real
+    browser: the node names each one's own process, no row shows the text
+    caret while a tool's rows show the pointer, and a real press on the
+    terminal's row or on one of the browser's helper rows, or Enter on the
+    browser's own row, brings that tool's tab forward - on a phone with the
+    drawer put away."""
+    before = await evaluate(instance, "state.active")
+    page = await browser.manager().create(origin="agent")
+    shell, term_id = None, ""
+
+    async def press(script):
+        # a row stands still under the pointer before it is pressed: the
+        # phone's drawer slides in
+        last, end = None, time.monotonic() + 5
+        while True:
+            point = await evaluate(instance, """(() => { const n = %s;
+                n.scrollIntoView({block: 'center'});
+                const b = n.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+                const hit = document.elementFromPoint(x, y);
+                return hit && hit.closest('.host-proc') === n ? {x, y} : null; })()""" % script)
+            if point is not None and point == last:
+                break
+            assert time.monotonic() < end, ("the row never stood still under the pointer", script, point)
+            last = point
+            await asyncio.sleep(.15)
+        for kind in ("mousePressed", "mouseReleased"):
+            await instance.call("Input.dispatchMouseEvent", dict(point, type=kind, button="left",
+                                                                 clickCount=1), session=instance.page_session)
+
+    try:
+        shell = await terminal.manager().create(command="", cwd=str(ROOT), origin="agent")
+        term_id = shell.terminal_id
+        own = "document.querySelector('#foot-host .host-proc[data-tool=\"0:%s:%s\"]')"
+        term_row, browser_row = own % ("terminal", term_id), own % ("browser", page.browser_id)
+        helper_row = ("[...document.querySelectorAll('#foot-host .host-proc.tool:not([data-tool])')]"
+                      ".find(n => n.title.startsWith(%s))" % json.dumps("Browser %s · " % page.browser_id))
+        term_tab = ("state.tabs.find(t => t.type === 'term' && (t.bid || 0) === 0 && t.terminalId === %s)"
+                    % json.dumps(term_id))
+        # The node's answer is cached for a second, so read it until both
+        # tools are in it; then hold the tree still, since a poll redraws it
+        # in CPU order and could move a row between measuring and pressing.
+        end = time.monotonic() + 10
+        while not await evaluate(instance, "pollHostPanel().then(() => !!(%s) && !!(%s) && !!(%s))"
+                                 % (term_row, browser_row, helper_row)):
+            assert time.monotonic() < end, "the tools' rows never came"
+            await asyncio.sleep(.3)
+        await evaluate(instance, """(() => { if (hostPanel.timer !== null) clearTimeout(hostPanel.timer);
+            hostPanel.timer = null; hostPanel.sequence++; return true; })()""")
+        rows = await evaluate(instance, """(() => {
+            const all = [...document.querySelectorAll('#foot-host .host-proc')];
+            const tool = n => n.classList.contains('tool');
+            const cursors = rows => [...new Set(rows.flatMap(n => [n, ...n.querySelectorAll('*')])
+                .map(n => getComputedStyle(n).cursor))];
+            const term = %s, page = %s, helpers = all.filter(n => tool(n) && !n.dataset.tool);
+            return {plain: cursors(all.filter(n => !tool(n))), tools: cursors(all.filter(tool)),
+                    owners: all.filter(n => n.dataset.tool).map(n => n.dataset.tool),
+                    stops: [term.tabIndex, page.tabIndex, ...new Set(helpers.map(n => n.tabIndex))],
+                    labels: [term.getAttribute('aria-label'), page.getAttribute('aria-label')],
+                    roles: [term.getAttribute('role'), page.getAttribute('role')]};
+        })()""" % (term_row, browser_row))
+        assert rows["plain"] == ["default"] and rows["tools"] == ["pointer"], rows
+        assert {"0:terminal:" + term_id, "0:browser:" + page.browser_id} <= set(rows["owners"]), rows
+        assert rows["stops"] == [0, 0, -1] and rows["roles"] == ["button", "button"], rows
+        assert rows["labels"] == ["Show Terminal " + term_id, "Show Browser " + page.browser_id], rows
+        # the terminal's own row attaches its tab here, a helper of the
+        # browser's is the browser, and the terminal's row again goes back to
+        # the tab it has rather than opening another
+        assert await evaluate(instance, "!(%s)" % term_tab), "the terminal has no tab here yet"
+        await press(term_row)
+        await until(instance, "!!(%s) && state.active === (%s).id" % (term_tab, term_tab))
+        await press(helper_row)
+        await until(instance, "state.active === 'b:0:%s'" % page.browser_id)
+        await press(term_row)
+        await until(instance, "state.active === (%s).id" % term_tab)
+        assert await evaluate(instance, "state.tabs.filter(t => t.type === 'term' && t.terminalId === %s)"
+                              ".length" % json.dumps(term_id)) == 1
+        await evaluate(instance, "(%s).focus(); true" % browser_row)
+        for kind in ("keyDown", "keyUp"):
+            await instance.call("Input.dispatchKeyEvent", {"type": kind, "key": "Enter", "code": "Enter",
+                                "windowsVirtualKeyCode": 13}, session=instance.page_session)
+        await until(instance, "state.active === 'b:0:%s'" % page.browser_id)
+        assert await evaluate(instance, "hostPanel.open && !!(%s)" % term_row), "the box stays open"
+        # on a phone the box is in the drawer, which a press puts away
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True}, session=instance.page_session)
+        await until(instance, "drawerLayout()")
+        await evaluate(instance, "openDrawer(); true")
+        await until(instance, "$('app').classList.contains('side-open')")
+        await press(term_row)
+        await until(instance, "state.active === (%s).id && !$('app').classList.contains('side-open')" % term_tab)
+    finally:
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+        await evaluate(instance, """(() => {
+            for (const t of [...state.tabs])
+                if ((t.type === 'term' && t.terminalId && t.terminalId === %s) || t.id === %s) closeTab(t.id);
+            if (%s && state.tabs.some(t => t.id === %s)) activateTab(%s);
+            closeDrawer(); pollHostPanel(); return true; })()""" % (
+            json.dumps(term_id), json.dumps("b:0:" + page.browser_id),
+            json.dumps(before), json.dumps(before), json.dumps(before)))
+        try:
+            await browser.manager().close(page.browser_id)
+        except Exception:
+            pass
+        if shell is not None:
+            try:
+                await terminal.manager().close(shell.terminal_id, "test finished")
+            except Exception:
+                pass
+
+
 async def host_panel_checks(instance, capture=False):
     """The CPU reading's box, in a real browser: a real click opens it, the
     node answers over the real HTTP route, the chart is drawn where the data
@@ -11808,6 +11920,7 @@ async def host_panel_checks(instance, capture=False):
                                            session=instance.page_session)
                 (BASE / "data" / ("host-panel-" + theme + ".png")).write_bytes(
                     base64.b64decode(shot["data"]))
+        await host_tool_row_checks(instance)
         # It leaves the way the sidebar's other panels do: the moment it is
         # closed it is still on screen and still holding what it was showing,
         # clipped and aimed at nothing, with its own rule and padding going
@@ -11865,7 +11978,8 @@ async def host_panel_checks(instance, capture=False):
     assert abs(footer["back"] - footer["shut"]) < 0.5, footer
     assert abs(footer["gap"] - 4) < 0.6, footer
     print("PASS: the CPU reading opens a drawn, scrolling host box - real route, "
-          "chart geometry, indented tree - and it slides shut and stops polling", flush=True)
+          "chart geometry, indented tree, a browser's and a terminal's rows opening their "
+          "tabs on desktop and phone - and it slides shut and stops polling", flush=True)
 
 async def notices_panel_checks(instance, capture=False):
     """The tray's box, in a real browser: a real click on the tray between the

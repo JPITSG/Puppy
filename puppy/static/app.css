@@ -742,10 +742,15 @@ html.popout body::after{--side-w:0px}
    them. The cells stretch the full row height, so the bars of one level join
    up the column without a canvas. */
 .host-tree{display:flex;flex-direction:column;min-width:0;--rail-w:10px}
+/* A row is a reading, not text to edit, so it never shows the text caret; a
+   managed browser's or terminal's rows open its tab, the pointer their only
+   tell, as with the footer's engine names. */
 .host-proc{
   display:flex;align-items:center;gap:6px;min-width:0;min-height:16px;
-  font-size:var(--fs-2xs);color:var(--txt2);
+  font-size:var(--fs-2xs);color:var(--txt2);cursor:default;
 }
+.host-proc.tool{cursor:pointer}
+.host-proc.tool:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 /* The rails start half a cell left of the dot column, so the first level's
    bar hangs from the root's own dot rather than beside it. */
 .host-proc-rails{

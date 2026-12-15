@@ -9,7 +9,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { FakeDocument } = require("./fake_dom.js");
+const { FakeDocument, FakeEvent } = require("./fake_dom.js");
 const source = fs.readFileSync(path.join(__dirname, "../puppy/static/app.js"), "utf8");
 
 function between(from, to) {
@@ -85,8 +85,17 @@ function consoleFor(options = {}) {
     backends: options.backends || [],
     remoteOk: options.remoteOk || {},
     nodeCapabilities: options.nodeCapabilities || ["host-metrics-v1"],
+    activeGroup: "pane-1",
   };
   const calls = [];
+  /* A tool's row opens through the same per-kind spec a chat's chip uses,
+     which lives outside this slice: record what it is asked for. */
+  const opened = [];
+  let drawerClosed = 0;
+  const runningKind = kind => ({
+    known: bid => (options.known || {})[`${bid}:${kind}`] || null,
+    open: (bid, item, groupId) => { opened.push({ kind, bid, item, groupId }); },
+  });
   const slides = [];
   let aimed = 0, noticesClosed = 0;
   const context = vm.createContext({
@@ -94,6 +103,9 @@ function consoleFor(options = {}) {
     /* The footer holds one box under the engine stats: opening this one
        closes the notification box, whose own test covers the other way. */
     closeNoticesPanel: () => { noticesClosed++; },
+    RUNNING_KINDS: { browser: runningKind("browser"), terminal: runningKind("terminal"),
+                     vnc: runningKind("vnc") },
+    closeDrawer: () => { drawerClosed++; },
     document, el, state, console, Date, Math, Number, Array, JSON, Set, Map,
     Promise, isNaN, parseFloat,
     setTimeout: () => 1, clearTimeout: () => {},
@@ -144,7 +156,8 @@ function consoleFor(options = {}) {
   /* The box's own state is a script-scoped const, like every other module
      private in app.js: read it out of the context rather than exporting it. */
   const hostPanel = vm.runInContext("hostPanel", context);
-  return { context, document, state, calls, hostPanel, slides,
+  return { context, document, state, calls, hostPanel, slides, opened,
+    drawerClosed: () => drawerClosed,
     aimed: () => aimed, noticesClosed: () => noticesClosed,
     panel: () => document.getElementById("foot-host"),
     foot };
@@ -428,6 +441,129 @@ async function processTree() {
   assert.ok(tree[2].title.startsWith("5 processes"), tree[2].title);
   const note = text(rows(app.panel(), "host-node-note")[1]);
   assert.equal(note, "4 of 411");
+  // rows that are no browser or terminal are readings: nothing to press
+  for (const row of tree) {
+    assert.equal(row.className.split(" ").includes("tool"), false);
+    assert.equal(row.getAttribute("role"), null);
+    assert.equal(typeof row.onclick, "undefined");
+  }
+}
+
+/* ---- a managed browser's and a terminal's rows open its tab ---- */
+async function processTools() {
+  const proc = (pid, label, kind, extra = {}) => ({ pid, label, kind, cmd: label, cpu: 0.2,
+    rss: 1048576, threads: 1, state: "S", uptime: 60, children: [], ...extra });
+  const here = metrics();
+  here.processes.root.children = [
+    proc(30, "chromium", "browser", { tool: { kind: "browser", id: "k3qz" }, children: [{
+      label: "chromium renderer", kind: "browser", count: 3, group: true, cpu: 0.1,
+      rss: 3145728, threads: 3, cmd: "chromium --type=renderer", pids: [31, 32, 33],
+      children: [] }] }),
+    proc(40, "bash", "shell", { tool: { kind: "terminal", id: "AB12" },
+      children: [proc(41, "java app.jar", "proc")] }),
+    // nothing else a node might send there is a tool
+    proc(50, "vnc row", "proc", { tool: { kind: "vnc", id: "ZZ99" } }),
+    proc(51, "bad id", "proc", { tool: { kind: "terminal", id: "AB!2" } }),
+    proc(52, "inherited name", "proc", { tool: { kind: "toString", id: "AAAA" } }),
+    proc(53, "bare id", "proc", { tool: "AB12" }),
+  ];
+  const there = metrics();
+  there.processes.root.children = [proc(60, "zsh", "shell", { tool: { kind: "terminal", id: "RM01" } })];
+  const shell = { id: "AB12", engine: "claude", session_id: 7, running: true };
+  const app = consoleFor({
+    backends: [{ id: 2, name: "Workshop", capabilities: ["host-metrics-v1"] }],
+    remoteOk: { 2: true },
+    known: { "0:terminal": [{ id: "ZZ00" }, shell] },
+    answers: { "0:host/metrics": here, "2:host/metrics": there,
+      "0:backends/latency": { backends: [{ id: 2, name: "Workshop", ok: true, ms: 2 }] } },
+  });
+  app.context.openHostPanel();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const row = name => rows(app.panel(), "host-proc").find(item =>
+    text(item.querySelector(".host-proc-name")) === name);
+  const tool = item => item.className.split(" ").includes("tool");
+  const last = () => app.opened[app.opened.length - 1];
+  // what the console built lives in its own realm: compare it as data
+  const plain = value => JSON.parse(JSON.stringify(value));
+  const key = (target, name, extra = {}) => {
+    const event = new FakeEvent("keydown", { key: name, bubbles: true, ...extra });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  assert.equal(tool(row("python3 -m puppy")), false, "Puppy itself is no tool");
+  // the browser's own row: a keyboard stop named for the browser
+  const browserRow = row("chromium");
+  assert.ok(tool(browserRow));
+  assert.equal(browserRow.getAttribute("role"), "button");
+  assert.equal(browserRow.tabIndex, 0);
+  assert.equal(browserRow.getAttribute("aria-label"), "Show Browser K3QZ");
+  assert.equal(browserRow.dataset.tool, "0:browser:K3QZ");
+  assert.ok(browserRow.title.startsWith("Browser K3QZ · pid 30"), browserRow.title);
+  // its helpers belong to it and open it too, without being stops of their own
+  const helpers = row("chromium renderer");
+  assert.ok(tool(helpers));
+  assert.equal(helpers.getAttribute("role"), null);
+  assert.equal(helpers.tabIndex, undefined);
+  assert.equal(helpers.dataset.tool, undefined);
+  assert.ok(helpers.title.startsWith("Browser K3QZ · 3 processes"), helpers.title);
+  helpers.click();
+  assert.deepEqual(plain(last()), { kind: "browser", bid: 0, item: { id: "K3QZ" }, groupId: "pane-1" });
+  assert.equal(app.drawerClosed(), 1, "a phone's drawer goes away to show the tab");
+  browserRow.click();
+  assert.equal(app.opened.length, 2);
+  assert.deepEqual(plain(last().item), { id: "K3QZ" });
+
+  // the terminal opens as the node lists it, by Enter or Space, once a press
+  const shellRow = row("bash");
+  assert.equal(shellRow.getAttribute("aria-label"), "Show Terminal AB12");
+  assert.ok(key(shellRow, "Enter").defaultPrevented);
+  assert.equal(last().kind, "terminal");
+  assert.equal(last().item, shell, "the listed terminal, with its engine and session");
+  assert.equal(last().groupId, "pane-1");
+  key(shellRow, " ");
+  assert.equal(app.opened.length, 4);
+  key(shellRow, "Enter", { repeat: true });
+  key(shellRow, "a");
+  assert.equal(app.opened.length, 4, "a held key and other keys press nothing");
+  row("java app.jar").click();
+  assert.equal(last().item, shell, "a command run in the terminal belongs to it");
+  assert.equal(app.drawerClosed(), 5);
+
+  for (const name of ["vnc row", "bad id", "inherited name", "bare id"]) {
+    const item = row(name);
+    assert.equal(tool(item), false, name);
+    assert.equal(item.getAttribute("role"), null, name);
+    item.click();
+  }
+  assert.equal(app.opened.length, 5, "a row that is no tool opens nothing");
+
+  // another node's terminal opens on that node
+  const remote = app.document.querySelectorAll("#host-section-processes .host-node")[1]
+    .querySelectorAll(".host-proc").find(item => text(item.querySelector(".host-proc-name")) === "zsh");
+  assert.equal(remote.dataset.tool, "2:terminal:RM01");
+  remote.click();
+  assert.deepEqual(plain(last()), { kind: "terminal", bid: 2, item: { id: "RM01" }, groupId: "pane-1" });
+
+  /* Every poll draws the rows again: the keyboard stays on the same tool's
+     new row, and once that tool has gone it moves to the section's chevron
+     rather than being dropped on the page. */
+  shellRow.focus();
+  app.context.renderHostPanel();
+  const again = app.document.activeElement;
+  assert.notEqual(again, shellRow);
+  assert.equal(again.dataset.tool, "0:terminal:AB12");
+  assert.ok(again.closest("#foot-host"));
+  here.processes.root.children = here.processes.root.children.filter(item => item.pid !== 40);
+  app.context.renderHostPanel();
+  assert.equal(app.document.activeElement,
+    app.document.querySelector("#host-section-processes .disclosure-toggle"));
+  // focus elsewhere is left where it is
+  const elsewhere = app.document.createElement("button");
+  app.document.body.appendChild(elsewhere);
+  elsewhere.focus();
+  app.context.renderHostPanel();
+  assert.equal(app.document.activeElement, elsewhere);
 }
 
 /* ---- disk space: every filesystem the node's work lives on ---- */
@@ -662,6 +798,7 @@ async function main() {
   charting();
   await liveSamples();
   await processTree();
+  await processTools();
   await backends();
   await cachedLatency();
   await allUnreachable();

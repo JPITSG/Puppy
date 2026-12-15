@@ -1079,6 +1079,17 @@ def manager() -> TerminalRegistry:
     return _manager
 
 
+def running_pids() -> dict:
+    """pid -> terminal ID for every terminal whose process is up, so the host
+    box's process tree can open its tab from the row. Read on the event loop;
+    never creates the registry."""
+    if _manager is None:
+        return {}
+    return {instance.pid: instance.terminal_id
+            for instance in list(_manager.instances.values())
+            if instance.running and type(instance.pid) is int and instance.pid > 0}
+
+
 def _request_spec(source) -> dict:
     if "cmd" in source:
         raise TerminalError("cmd is unsupported; use command")
