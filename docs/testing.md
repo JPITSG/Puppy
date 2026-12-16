@@ -774,6 +774,21 @@ Claude and Codex rows (start, report, trigger, size, a typed `/compact`'s
 result), and `python3 tests/opencode_compact_test.py` the runner's
 `compaction_seq` on every row of a real Tools turn.
 
+## When a turn ended
+
+`node tests/tool_result_ui_test.js` renders result lines through
+`buildEventNode` against the fake DOM: the facts and then `turnStamp`'s time,
+a row from today marked for the day turning and one from another day not.
+`python3 tests/browser_test.py`'s clock checks run the real `turnStamp`,
+`localDayKey` and `refreshTurnStamps`: the bare clock today, the day as well
+yesterday and tomorrow, spaces that do not break, and a marked row dated once
+the day turns and only then. `python3 tests/console_browser_test.py
+--result-stamp-only` opens a session whose first turn ended two days ago over
+the node's own route: that line ends with the date, today's with the clock
+alone, each time one run of text with the rest that wraps whole and stays in
+the transcript on a desktop and a phone in both themes, and a clock moved two
+days on dates today's line within a tick. No engine, network or quota.
+
 ## OpenCode compaction
 
 `python3 tests/opencode_compact_test.py` drives OpenCode compaction against

@@ -19,7 +19,9 @@ let clockNow = 2000000, sessionMeta = null;
 const context = vm.createContext({
   document, Map, console, choiceSvg: icon, toolIconNode: icon,
   Element: FakeElement, window: {addEventListener() {}}, Date: {now: () => clockNow},
-  findSessionMeta: () => sessionMeta, fmtTime: () => "12:00", fmtTokens: String,
+  findSessionMeta: () => sessionMeta, fmtTokens: String,
+  /* today's turns end at 5000 here; every other is another day's */
+  turnStamp: ts => ts === 5000 ? {text: "09:48", today: true} : {text: "Dec 15, 09:48", today: false},
   xIcon: icon, checkIcon: icon, promptSpinnerNode: icon,
   linkifyInto: (node, text) => { node.textContent = text; return node; },
 });
@@ -71,6 +73,24 @@ const resultText = card => {
   const bodies = card.querySelectorAll(".tool-body pre");
   return bodies.length ? bodies[bodies.length - 1].textContent : "";
 };
+
+/* A turn's result row ends with when the turn ended (turnStamp), in one run
+   of text with its facts: a row drawn with today's bare clock is marked for
+   the day turning to date it, and one from another day says its date. */
+{
+  const v = view();
+  v.renderEvent({seq: 40, ts: 5000, kind: "result", data: {ok: true, duration_ms: 1500,
+    usage: {input_tokens: 10, output_tokens: 2}, context_window: 200, context_used: 50}}, true);
+  v.renderEvent({seq: 41, ts: 1000, kind: "result", data: {ok: true, duration_ms: 500}}, true);
+  const [today, older] = v.inner.querySelectorAll(".result-line");
+  assert.equal(today.textContent, " · 1.5s · 10 in · 2 out · 25% ctx · 09:48");
+  assert.equal(today.dataset.ts, "5000");
+  assert.equal(today._stamp.textContent, "09:48", "the clock is the row's own text node");
+  assert.equal(older.textContent, " · 0.5s · Dec 15, 09:48");
+  assert.equal(older.dataset.ts, undefined, "another day's row has nothing to change at midnight");
+  assert.equal(older._stamp, undefined);
+}
+console.log("PASS: a result row ends with its turn's time - the clock alone today, its date as well on another day");
 
 /* The ordinary pair: one card, carrying the result, closed until opened. */
 {

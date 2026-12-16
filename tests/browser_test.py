@@ -6049,7 +6049,8 @@ def check_server_clock_format(ui_source: str) -> None:
 
     helpers = "\n".join(extract(name) for name in (
         "serverClockOptions", "fmtClockSetting", "parseClockSetting",
-        "clockSettingExample", "fmtTime", "fmtDateTime", "fmtStamp"))
+        "clockSettingExample", "fmtTime", "fmtDateTime", "fmtStamp", "localDayKey",
+        "turnStamp", "refreshTurnStamps"))
     script = r'''
 const state={clockFormat:"24h"};
 %s
@@ -6081,6 +6082,24 @@ for(const cycle of ["24h","12h"]){
   });
 }
 result.invalidStamp=fmtStamp("invalid");
+Date.prototype.toLocaleString=Date.prototype.toLocaleTimeString=function(locales,options){
+  return JSON.stringify(options)+" o'clock";};
+const turnAt=days=>new Date(year,today.getMonth(),today.getDate()+days,12).getTime()/1000;
+result.turns=[0,-1,1].map(days=>{const stamp=turnStamp(turnAt(days));
+  return [stamp.today,stamp.text.includes('"month"'),stamp.text.endsWith("\u00a0o'clock")];});
+let turnStampDay=localDayKey();
+const marked={dataset:{ts:String(turnAt(0))},_stamp:{textContent:"clock"}};
+const dated={dataset:{},_stamp:{textContent:"Dec 1"}};
+const document={querySelectorAll:selector=>selector===".result-line[data-ts]"?
+  [marked,dated].filter(row=>"ts" in row.dataset):[]};
+refreshTurnStamps();
+result.sameDay=[marked._stamp.textContent,"ts" in marked.dataset];
+const realNow=Date.now;
+Date.now=()=>realNow()+2*86400000;
+refreshTurnStamps();
+result.nextDay=[marked._stamp.textContent.includes('"month"'),"ts" in marked.dataset,
+  dated._stamp.textContent];
+Date.now=realNow;
 console.log(JSON.stringify(result));
 ''' % helpers
     proc = subprocess.run(["node", "-e", with_live_views(script)], capture_output=True, text=True)
@@ -6098,6 +6117,12 @@ console.log(JSON.stringify(result));
         "stamps24h": [["h23", True, False], ["h23", True, False], ["h23", True, True]],
         "stamps12h": [["h12", True, False], ["h12", True, False], ["h12", True, True]],
         "invalidStamp": "",
+        # a turn's own time is the bare clock today and the day and clock on
+        # any other, its spaces unbreakable; a row drawn today is dated once
+        # the day turns, and only then, and a row already dated is left as it is
+        "turns": [[True, False, True], [False, True, True], [False, True, True]],
+        "sameDay": ["clock", True],
+        "nextDay": [True, False, "Dec 1"],
     }
     assert 'time.type = "time"' not in ui_source
     assert 'time.type = "text"' in ui_source

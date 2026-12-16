@@ -1641,15 +1641,29 @@ function clockSettingExample() {
 /* One stamp for "when": the day and the clock, with the year as well beyond
    this year - one shape whatever the day, so a list of search hits, syncs,
    applies, requests or commits reads evenly down its column (a bare clock
-   for today's would set them apart from yesterday's). Only the live
-   transcript's result rows use the bare clock (fmtTime): they are always
-   today. */
+   for today's would set them apart from yesterday's). A transcript's result
+   rows are the one exception (turnStamp). */
 function fmtStamp(ts) {
   const d = new Date(Number(ts) * 1000);
   if (Number.isNaN(d.getTime())) return "";
   const opts = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
   if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
   return fmtDateTime(ts, opts);
+}
+/* The viewer's own calendar day, in the timezone every stamp here is drawn in. */
+function localDayKey(ms = Date.now()) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+/* When a turn ended, at the end of its result row: the bare clock for a turn
+   that ended today, read in the flow of the day, and fmtStamp's day and clock
+   for any other, so a transcript read on a later day says which day each turn
+   ended on. Its spaces do not break, so a narrow transcript wraps the line
+   before the stamp, never inside it. `today` marks a row for
+   refreshTurnStamps to date at midnight. */
+function turnStamp(ts) {
+  const today = localDayKey(Number(ts) * 1000) === localDayKey();
+  return { text: String(today ? fmtTime(ts) : fmtStamp(ts)).replace(/ /g, "\u00a0"), today };
 }
 function fmtTokens(n) {
   if (n == null) return "";
@@ -6103,9 +6117,26 @@ function noteSessionActivity(bid, sid, running, activeSince, serverTime,
   renderTabs();
 }
 
+/* A result row drawn with today's bare clock (turnStamp) takes its date once
+   the viewer's day turns, so a console left open overnight does not pass
+   yesterday's turns off as today's. */
+let turnStampDay = localDayKey();
+function refreshTurnStamps() {
+  const day = localDayKey();
+  if (day === turnStampDay) return;
+  turnStampDay = day;
+  for (const row of document.querySelectorAll(".result-line[data-ts]")) {
+    const when = turnStamp(row.dataset.ts);
+    if (when.today) continue;
+    if (row._stamp) row._stamp.textContent = when.text;
+    delete row.dataset.ts;
+  }
+}
+
 setInterval(() => {
   updateSessionActivityLabels();
   updateUptimeLabels();
+  refreshTurnStamps();
 }, 1000);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") updateSessionActivityLabels();
@@ -26317,8 +26348,14 @@ class SessionView {
         /* the native context at the end of the turn against the model's window */
         if (d.context_window > 0 && d.context_used != null)
           bits.push(Math.round(100 * d.context_used / d.context_window) + "% ctx");
-        bits.push(fmtTime(ev.ts));
-        n.append(outcome, document.createTextNode(" · " + bits.join(" · ")));
+        /* when it ended comes last, in a text node of its own - one run of
+           text with the rest - that the day turning can rewrite */
+        const when = turnStamp(ev.ts), stamp = document.createTextNode(when.text);
+        n.append(outcome, document.createTextNode(" · " + bits.map(bit => bit + " · ").join("")), stamp);
+        if (when.today) {
+          n.dataset.ts = String(ev.ts);
+          n._stamp = stamp;
+        }
         return n;
       }
     }

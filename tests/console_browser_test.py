@@ -1172,6 +1172,102 @@ async def model_substitute_checks(instance, capture=False):
     print("PASS: model stand-ins reach the real console, keep amber names under hover, fit desktop/phone in both themes, survive reattach and clear on recovery", flush=True)
 
 
+async def result_stamp_checks(instance, capture=False):
+    """When each turn ended, at the end of its result line, in a real browser
+    over the node's own route: the clock alone for a turn that ended today,
+    the date as well for one that ended on an earlier day, either way one run
+    of text with the rest of the line and inside the transcript on a desktop
+    and a phone in both themes; and once the viewer's day turns, the console's
+    one-second tick dates the row that showed today's bare clock."""
+    sid = db.create_session("Turn times preview", "claude", "/home/mira/projects/harbor",
+                            "main", "", "", "default")
+    db.add_event(sid, "user", {"text": "Check the dashboard layout."})
+    older = db.add_event(sid, "result", {"ok": True, "duration_ms": 1479600, "usage": {
+        "input_tokens": 26100000, "output_tokens": 17200},
+        "context_window": 200000, "context_used": 176000})
+    db.add_event(sid, "user", {"text": "And the phone layout."})
+    newer = db.add_event(sid, "result", {"ok": True, "duration_ms": 12400, "usage": {
+        "input_tokens": 8400, "output_tokens": 1250}})
+    # the first turn ended two days ago, as a session reopened today shows it
+    ended = time.time() - 2 * 86400
+    conn = db.connect()
+    conn.execute("UPDATE events SET created_at=? WHERE session_id=? AND seq<=?", (ended, sid, older["seq"]))
+    conn.commit()
+    runner.broadcast_sessions()
+    view = "state.views['s:0:%d'].activeView()" % sid
+    rows = "[...%s.root.querySelectorAll('.result-line')]" % view
+    try:
+        await until(instance, "!!findSessionMeta(0,%d)" % sid)
+        await evaluate(instance, "openSessionTab(0,%d,findSessionMeta(0,%d)); true" % (sid, sid))
+        await until(instance, "!!%s && %s.length===2" % (view, rows))
+        for width, height, name in [(1440, 900, "desktop"), (390, 844, "phone")]:
+            await instance.call("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": height, "deviceScaleFactor": 2,
+                "mobile": width < 900}, session=instance.page_session)
+            for theme in ("dark", "light"):
+                await evaluate(instance, "applyTheme(%s); true" % json.dumps(theme))
+                await evaluate(instance, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+                shown = await evaluate(instance, """(() => {
+                    const [older, newer] = %s, view = %s;
+                    view.scroll.scrollTop = view.scroll.scrollHeight;
+                    const box = view.scroll.getBoundingClientRect();
+                    const ink = node => { const range = document.createRange(); range.selectNode(node);
+                        return [...range.getClientRects()]; };
+                    /* the time follows the facts as the next word on their line
+                       would, with no box of its own and no flex gap before it,
+                       and wraps as a whole */
+                    const joined = row => { const facts = ink(row.childNodes[1]).at(-1), time = ink(row.lastChild)[0];
+                        return Math.abs(facts.top - time.top) > 1 || Math.abs(time.left - facts.right) < .5; };
+                    const whole = row => ink(row.lastChild).every(r => Math.abs(r.top - ink(row.lastChild)[0].top) < 1);
+                    const held = text => String(text).replace(/ /g, '\u00a0');
+                    const inside = row => { const r = row.getBoundingClientRect();
+                        return r.left >= box.left - .5 && r.right <= box.right + .5 && row.scrollWidth <= row.clientWidth + 1; };
+                    return {older: older.textContent, newer: newer.lastChild.textContent,
+                        stamp: held(fmtStamp(%r)), clock: held(fmtTime(%r)), olderClock: held(fmtTime(%r)),
+                        marked: [older.dataset.ts || null, newer.dataset.ts || null],
+                        nodes: [older.childNodes.length, newer.childNodes.length],
+                        joined: [joined(older), joined(newer)], whole: [whole(older), whole(newer)],
+                        inside: [inside(older), inside(newer)]};
+                })()""" % (rows, view, ended, newer["ts"], ended))
+                assert shown["older"] == " · 1479.6s · 26.1M in · 17.2k out · 88% ctx · " + shown["stamp"], shown
+                assert shown["stamp"] != shown["olderClock"], ("an earlier day's turn says its date", shown)
+                assert shown["newer"] == shown["clock"], ("today's turn says its clock alone", shown)
+                assert shown["marked"] == [None, str(newer["ts"])] and shown["nodes"] == [3, 3], shown
+                assert shown["joined"] == [True, True] and shown["whole"] == [True, True], (width, theme, shown)
+                assert shown["inside"] == [True, True], (width, theme, shown)
+                if capture:
+                    shot = await instance.call("Page.captureScreenshot", {"format": "png"},
+                                               session=instance.page_session)
+                    (BASE / "data" / ("result-stamp-" + name + "-" + theme + ".png")).write_bytes(
+                        base64.b64decode(shot["data"]))
+        # The day turns: within a tick, today's bare clock takes its date and
+        # the row is let go; the earlier day's row is left as it was.
+        dated = await evaluate(instance, """new Promise(resolve => {
+            const [older, newer] = %s, real = Date.now, started = performance.now(), before = older.textContent;
+            Date.now = () => real.call(Date) + 2 * 86400000;
+            const look = () => {
+                if (newer.dataset.ts && performance.now() - started < 4000) return void setTimeout(look, 50);
+                Date.now = real;
+                resolve({marked: newer.dataset.ts || null, text: newer.lastChild.textContent,
+                         stamp: fmtStamp(%r).replace(/ /g, '\u00a0'), clock: fmtTime(%r).replace(/ /g, '\u00a0'),
+                         older: older.textContent === before});
+            };
+            look();
+        })""" % (rows, newer["ts"], newer["ts"]))
+        assert dated["marked"] is None and dated["text"] == dated["stamp"] != dated["clock"], dated
+        assert dated["older"], dated
+    finally:
+        await evaluate(instance, "closeTab('s:0:%d'); activateTab('s:0:1'); applyTheme('dark'); true" % sid)
+        runner.drop_hub(sid)
+        db.delete_session(sid)
+        runner.broadcast_sessions()
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+    print("PASS: a result line ends with when its turn ended - the clock alone today, the date as well on an "
+          "earlier day, one run of text inside the transcript on desktop and phone in both themes - and a new "
+          "day dates today's", flush=True)
+
+
 async def loop_checks(instance, capture=False):
     """Real @ entry, dialog, history, and one atomic request to the node."""
     sid = db.create_session("Layout review", "claude", "/home/mira/projects/harbor", "", "", "", get_driver("claude").default_permission())
@@ -13330,6 +13426,9 @@ async def main(args):
             if args.model_substitute_only:
                 await model_substitute_checks(instances[0], args.screenshots)
                 return
+            if args.result_stamp_only:
+                await result_stamp_checks(instances[0], args.screenshots)
+                return
             if args.context_window_only:
                 await context_window_checks(instances[0])
                 return
@@ -13476,6 +13575,7 @@ async def main(args):
             await context_window_checks(instances[0])
             await engine_star_checks(instances[0])
             await model_substitute_checks(instances[0], args.screenshots)
+            await result_stamp_checks(instances[0], args.screenshots)
             await background_task_list_checks(instances[0])
             await chat_filter_checks(*instances, args.screenshots)
             await show_focus_checks(instances[0])
@@ -13522,6 +13622,7 @@ if __name__ == "__main__":
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--navigation-only", action="store_true")
     parser.add_argument("--model-substitute-only", action="store_true")
+    parser.add_argument("--result-stamp-only", action="store_true")
     parser.add_argument("--context-window-only", action="store_true")
     parser.add_argument("--engine-stars-only", action="store_true")
     parser.add_argument("--notices-only", action="store_true")

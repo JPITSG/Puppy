@@ -172,7 +172,8 @@ and multi-line editors save on Ctrl/Cmd+Enter.
 Wording: the machine a session runs on is a "backend" (the WebUI process is the
 "instance"), "Sign in"/"Sign out", browser/terminal/queue are common nouns,
 `backendStateNote()` is the one wording for an unreachable backend and
-`fmtStamp()` the one timestamp outside the live transcript. Form failures stay
+`fmtStamp()` the one timestamp shape, a result line's clock alone for a turn
+that ended today the one exception (`turnStamp`). Form failures stay
 inline in `.form-error` with the submit button busy, never a toast.
 
 ## Taking the caret

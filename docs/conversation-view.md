@@ -220,6 +220,19 @@ the engine's own; with no prompt on the page a `manual` row names only "You"
 and a row without `trigger` names nobody. See
 `tests/compaction_card_ui_test.js`.
 
+## When a turn ended
+
+A turn's result line ends with when it ended (`turnStamp`): the bare clock
+(`fmtTime`) for a turn that ended on the viewer's today, `fmtStamp`'s day and
+clock for any other, so a transcript reopened on a later day says which day
+each turn ended on. The stamp is the line's last text node, in one run of text
+with the facts before it rather than a flex item of its own, and its spaces do
+not break, so a narrow transcript wraps the line before the date, never inside
+it. A row drawn with today's bare clock carries `data-ts`; once the viewer's
+calendar day (`localDayKey`) turns, the console's one-second tick
+(`refreshTurnStamps`) dates those rows and drops the mark, so a console left
+open overnight does not pass yesterday's turns off as today's.
+
 ## A tool card's input
 
 A tool card's INPUT is `displayInput` (beside `displayValue`): within

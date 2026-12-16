@@ -24,7 +24,7 @@ const ENGINES = {claude: {label: "Claude Code"}, codex: {label: "Codex"}, openco
 const context = vm.createContext({
   document, Map, Set, console, choiceSvg: icon, toolIconNode: icon,
   Element: FakeElement, window: {addEventListener() {}}, Date: {now: () => 2000000},
-  findSessionMeta: () => null, fmtTime: () => "12:00", fmtTokens: String,
+  findSessionMeta: () => null, turnStamp: () => ({text: "12:00", today: true}), fmtTokens: String,
   xIcon: icon, checkIcon: icon, promptSpinnerNode: icon,
   engineInfo: (bid, key) => ENGINES[key] || null,
   linkifyInto: (node, text) => { node.textContent = text; return node; },
