@@ -1173,12 +1173,17 @@ async def model_substitute_checks(instance, capture=False):
 
 
 async def result_stamp_checks(instance, capture=False):
-    """When each turn ended, at the end of its result line, in a real browser
-    over the node's own route: the clock alone for a turn that ended today,
-    the date as well for one that ended on an earlier day, either way one run
-    of text with the rest of the line and inside the transcript on a desktop
-    and a phone in both themes; and once the viewer's day turns, the console's
-    one-second tick dates the row that showed today's bare clock."""
+    """A turn's result line in a real browser, over the node's own route: it
+    ends with when the turn ended - the clock alone for a turn that ended
+    today, the date as well for one from an earlier day - in one run of text
+    with the rest, and it stays one line at any width. On a desktop both
+    lines fit with no fade; on a phone in both themes the longer one runs past
+    the transcript, faded at its cut edge only and inside its box, a real
+    swipe and a real wheel turn move it sideways with the fades following,
+    and its touch-action leaves vertical swipes to the transcript. Once the
+    viewer's day turns, the one-second tick dates the line that showed
+    today's bare clock, and a transcript built afresh keeps every line's
+    fades following its width."""
     sid = db.create_session("Turn times preview", "claude", "/home/mira/projects/harbor",
                             "main", "", "", "default")
     db.add_event(sid, "user", {"text": "Check the dashboard layout."})
@@ -1196,6 +1201,10 @@ async def result_stamp_checks(instance, capture=False):
     runner.broadcast_sessions()
     view = "state.views['s:0:%d'].activeView()" % sid
     rows = "[...%s.root.querySelectorAll('.result-line')]" % view
+    strip = "%s[0].firstElementChild" % rows
+    # the fades each side of a line, as the shared edge cue draws them
+    fades = """(row => ['left', 'right'].map(side =>
+        parseFloat(row.style.getPropertyValue('--edge-scroll-' + side + '-fade-size')) || 0))"""
     try:
         await until(instance, "!!findSessionMeta(0,%d)" % sid)
         await evaluate(instance, "openSessionTab(0,%d,findSessionMeta(0,%d)); true" % (sid, sid))
@@ -1208,54 +1217,111 @@ async def result_stamp_checks(instance, capture=False):
                 await evaluate(instance, "applyTheme(%s); true" % json.dumps(theme))
                 await evaluate(instance, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
                 shown = await evaluate(instance, """(() => {
-                    const [older, newer] = %s, view = %s;
+                    const [older, newer] = %s, view = %s, fades = %s;
                     view.scroll.scrollTop = view.scroll.scrollHeight;
-                    const box = view.scroll.getBoundingClientRect();
+                    /* the transcript's content box, inside its padding */
+                    const pane = view.inner.getBoundingClientRect(), pad = getComputedStyle(view.inner);
+                    const box = {left: pane.left + parseFloat(pad.paddingLeft) + parseFloat(pad.borderLeftWidth),
+                                 right: pane.right - parseFloat(pad.paddingRight) - parseFloat(pad.borderRightWidth)};
                     const ink = node => { const range = document.createRange(); range.selectNode(node);
                         return [...range.getClientRects()]; };
-                    /* the time follows the facts as the next word on their line
-                       would, with no box of its own and no flex gap before it,
-                       and wraps as a whole */
-                    const joined = row => { const facts = ink(row.childNodes[1]).at(-1), time = ink(row.lastChild)[0];
-                        return Math.abs(facts.top - time.top) > 1 || Math.abs(time.left - facts.right) < .5; };
-                    const whole = row => ink(row.lastChild).every(r => Math.abs(r.top - ink(row.lastChild)[0].top) < 1);
-                    const held = text => String(text).replace(/ /g, '\u00a0');
+                    const strip = row => row.firstElementChild;
+                    /* the time follows the facts as the next word on their one
+                       line would, with no box of its own and no flex gap before it */
+                    const joined = row => { const facts = ink(strip(row).childNodes[1]), time = ink(strip(row).lastChild);
+                        return new Set([...facts, ...time].map(r => Math.round(r.top))).size === 1 &&
+                            Math.abs(time[0].left - facts.at(-1).right) < .5; };
                     const inside = row => { const r = row.getBoundingClientRect();
                         return r.left >= box.left - .5 && r.right <= box.right + .5 && row.scrollWidth <= row.clientWidth + 1; };
-                    return {older: older.textContent, newer: newer.lastChild.textContent,
-                        stamp: held(fmtStamp(%r)), clock: held(fmtTime(%r)), olderClock: held(fmtTime(%r)),
+                    const over = row => strip(row).scrollWidth > strip(row).clientWidth + 1;
+                    return {older: older.textContent, newer: strip(newer).lastChild.textContent,
+                        stamp: fmtStamp(%r), clock: fmtTime(%r), olderClock: fmtTime(%r),
                         marked: [older.dataset.ts || null, newer.dataset.ts || null],
-                        nodes: [older.childNodes.length, newer.childNodes.length],
-                        joined: [joined(older), joined(newer)], whole: [whole(older), whole(newer)],
-                        inside: [inside(older), inside(newer)]};
-                })()""" % (rows, view, ended, newer["ts"], ended))
+                        nodes: [strip(older).childNodes.length, strip(newer).childNodes.length],
+                        joined: [joined(older), joined(newer)], inside: [inside(older), inside(newer)],
+                        over: [over(older), over(newer)], fades: [fades(older), fades(newer)],
+                        size: parseFloat(getComputedStyle(older).getPropertyValue('--edge-scroll-fade-size')),
+                        touch: getComputedStyle(strip(older)).touchAction};
+                })()""" % (rows, view, fades, ended, newer["ts"], ended))
                 assert shown["older"] == " · 1479.6s · 26.1M in · 17.2k out · 88% ctx · " + shown["stamp"], shown
                 assert shown["stamp"] != shown["olderClock"], ("an earlier day's turn says its date", shown)
                 assert shown["newer"] == shown["clock"], ("today's turn says its clock alone", shown)
                 assert shown["marked"] == [None, str(newer["ts"])] and shown["nodes"] == [3, 3], shown
-                assert shown["joined"] == [True, True] and shown["whole"] == [True, True], (width, theme, shown)
-                assert shown["inside"] == [True, True], (width, theme, shown)
+                assert shown["joined"] == [True, True] and shown["inside"] == [True, True], (width, theme, shown)
+                assert shown["touch"] == "auto", ("a vertical swipe across a line scrolls the transcript", shown)
+                cut = width < 900
+                assert shown["over"] == [cut, False], (width, theme, shown)
+                assert shown["fades"] == [[0, shown["size"] if cut else 0], [0, 0]], (width, theme, shown)
                 if capture:
                     shot = await instance.call("Page.captureScreenshot", {"format": "png"},
                                                session=instance.page_session)
                     (BASE / "data" / ("result-stamp-" + name + "-" + theme + ".png")).write_bytes(
                         base64.b64decode(shot["data"]))
+        # On the phone, a real swipe takes the cut line to its end, the fades
+        # trading sides, with the transcript left where it was; a real wheel
+        # turn over it brings it back.
+        point = await evaluate(instance, """(() => { const r = %s.getBoundingClientRect();
+            return {x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
+                    top: %s.scroll.scrollTop}; })()""" % (strip, view))
+        await instance.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 1},
+                            session=instance.page_session)
+        try:
+            # a finger drawn leftwards across the line, as on a phone
+            await instance.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [
+                {"x": point["x"], "y": point["y"]}]}, session=instance.page_session)
+            for step in range(1, 9):
+                await instance.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [
+                    {"x": point["x"] - 20 * step, "y": point["y"]}]}, session=instance.page_session)
+                await asyncio.sleep(.016)
+            await instance.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []},
+                                session=instance.page_session)
+            await until(instance, "%s.scrollLeft >= %s.scrollWidth - %s.clientWidth - 1" % (strip, strip, strip))
+        finally:
+            await instance.call("Emulation.setTouchEmulationEnabled", {"enabled": False},
+                                session=instance.page_session)
+        # the fades follow the strip's own scroll event, which comes a frame
+        # after it moves
+        faded = "(f => f[0]===%r && f[1]===%r)(%s(%s[0]))"
+        await until(instance, faded % (shown["size"], 0, fades, rows))
+        top = await evaluate(instance, "%s.scroll.scrollTop" % view)
+        assert top == point["top"], ("a sideways swipe leaves the transcript where it was", top, point)
+        await instance.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": point["x"], "y": point["y"]},
+                            session=instance.page_session)
+        await instance.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": point["x"], "y": point["y"],
+                                                         "deltaX": 0, "deltaY": -600}, session=instance.page_session)
+        await until(instance, "%s.scrollLeft === 0 && " % strip + faded % (0, shown["size"], fades, rows))
         # The day turns: within a tick, today's bare clock takes its date and
-        # the row is let go; the earlier day's row is left as it was.
+        # the line is let go, its fades measured again for the longer text;
+        # the earlier day's line is left as it was.
         dated = await evaluate(instance, """new Promise(resolve => {
             const [older, newer] = %s, real = Date.now, started = performance.now(), before = older.textContent;
+            const fades = %s;
             Date.now = () => real.call(Date) + 2 * 86400000;
             const look = () => {
                 if (newer.dataset.ts && performance.now() - started < 4000) return void setTimeout(look, 50);
                 Date.now = real;
-                resolve({marked: newer.dataset.ts || null, text: newer.lastChild.textContent,
-                         stamp: fmtStamp(%r).replace(/ /g, '\u00a0'), clock: fmtTime(%r).replace(/ /g, '\u00a0'),
-                         older: older.textContent === before});
+                const strip = newer.firstElementChild, over = strip.scrollWidth > strip.clientWidth + 1;
+                resolve({marked: newer.dataset.ts || null, text: strip.lastChild.textContent,
+                         stamp: fmtStamp(%r), clock: fmtTime(%r), older: older.textContent === before,
+                         fadesKept: fades(newer)[1] > 0 === over});
             };
             look();
-        })""" % (rows, newer["ts"], newer["ts"]))
+        })""" % (rows, fades, newer["ts"], newer["ts"]))
         assert dated["marked"] is None and dated["text"] == dated["stamp"] != dated["clock"], dated
-        assert dated["older"], dated
+        assert dated["older"] and dated["fadesKept"], dated
+        # The transcript built afresh, as a reconnect or a jump does, empties
+        # the view's observer; the new lines join it, so they fade where they
+        # are cut and stop fading once a wider window fits them.
+        await evaluate(instance, """(async () => {
+            const view = %s;
+            const d = await api(view.tab.bid, 'sessions/' + view.tab.sid + '/events?after_seq=0&limit=200');
+            view.rebuildTranscript(d.events, {attached: true});
+            return true;
+        })()""" % view)
+        await until(instance, "%s.length===2 && " % rows + faded % (0, shown["size"], fades, rows))
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 2, "mobile": False}, session=instance.page_session)
+        await until(instance, faded % (0, 0, fades, rows))
     finally:
         await evaluate(instance, "closeTab('s:0:%d'); activateTab('s:0:1'); applyTheme('dark'); true" % sid)
         runner.drop_hub(sid)
@@ -1264,8 +1330,8 @@ async def result_stamp_checks(instance, capture=False):
         await instance.call("Emulation.setDeviceMetricsOverride", {
             "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
     print("PASS: a result line ends with when its turn ended - the clock alone today, the date as well on an "
-          "earlier day, one run of text inside the transcript on desktop and phone in both themes - and a new "
-          "day dates today's", flush=True)
+          "earlier day - as one line that fits a desktop and, cut on a phone, fades at its edge and moves under "
+          "a real swipe and wheel in both themes, also once rebuilt; a new day dates today's", flush=True)
 
 
 async def loop_checks(instance, capture=False):

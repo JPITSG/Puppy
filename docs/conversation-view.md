@@ -226,12 +226,24 @@ A turn's result line ends with when it ended (`turnStamp`): the bare clock
 (`fmtTime`) for a turn that ended on the viewer's today, `fmtStamp`'s day and
 clock for any other, so a transcript reopened on a later day says which day
 each turn ended on. The stamp is the line's last text node, in one run of text
-with the facts before it rather than a flex item of its own, and its spaces do
-not break, so a narrow transcript wraps the line before the date, never inside
-it. A row drawn with today's bare clock carries `data-ts`; once the viewer's
+with the facts before it rather than a flex item of its own.
+
+The line never wraps. The row is an `.edge-scroll-viewport` holding one
+`.result-scroll` strip, right-aligned and as wide as its text up to the
+transcript's width; past that the strip scrolls sideways under the shared edge
+fades, like the chat head's chips, by touch, trackpad or wheel
+(`WHEEL_SWIPE_STRIPS`). It keeps the default touch-action, so a vertical swipe
+across it still scrolls the transcript. `watchResultStrip` keeps each line's
+fades true: its own scroll events, and one `ResizeObserver` per view for every
+change of its width (the pane, the window, the view coming back on screen),
+emptied when `rebuildTranscript()` drops the rows and disconnected in
+`destroy()`.
+
+A row drawn with today's bare clock carries `data-ts`; once the viewer's
 calendar day (`localDayKey`) turns, the console's one-second tick
-(`refreshTurnStamps`) dates those rows and drops the mark, so a console left
-open overnight does not pass yesterday's turns off as today's.
+(`refreshTurnStamps`) dates those rows, measures their fades again for the
+longer text and drops the mark, so a console left open overnight does not pass
+yesterday's turns off as today's.
 
 ## A tool card's input
 

@@ -61,8 +61,9 @@ There is no build step, no npm, no daemon besides Puppy itself: Python 3.9+,
   shared draft. The indicator stops after a pause or disconnect and respects
   reduced motion.
 - **Built for the phone.** A responsive layout, a swipeable sidebar drawer, and
-  light and dark themes. Overflowing tab and chip strips fade their contents at
-  the edges while surrounding borders stay visible. Menus close when you tap or
+  light and dark themes. Overflowing tab and chip strips, and a turn's result
+  line, stay on one line, fade their contents at the edges and scroll sideways
+  while surrounding borders stay visible. Menus close when you tap or
   move focus elsewhere, including when you open the sidebar. On a touch screen,
   opening a session or switching tabs leaves the on-screen keyboard down until
   you tap the message box or terminal; with a mouse or trackpad the caret lands
@@ -133,7 +134,9 @@ side questions, engine switches and a result line for every turn with elapsed
 time, tokens in and out, how full the model's context is when the engine
 reports it, and when the turn ended: the clock alone for a turn that ended
 today, the date as well for one that ended on an earlier day (a console left
-open past midnight adds the date to the previous day's lines by itself). Click
+open past midnight adds the date to the previous day's lines by itself). On a
+narrow screen a line too long to fit stays on one line that you swipe
+sideways, faded where it is cut. Click
 a thinking section's label or chevron to expand or collapse its text,
 including while it streams. A section without thinking text stays
 closed. An opened tool card shows the call's input; when it is very long, the

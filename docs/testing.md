@@ -777,17 +777,22 @@ result), and `python3 tests/opencode_compact_test.py` the runner's
 ## When a turn ended
 
 `node tests/tool_result_ui_test.js` renders result lines through
-`buildEventNode` against the fake DOM: the facts and then `turnStamp`'s time,
-a row from today marked for the day turning and one from another day not.
-`python3 tests/browser_test.py`'s clock checks run the real `turnStamp`,
-`localDayKey` and `refreshTurnStamps`: the bare clock today, the day as well
-yesterday and tomorrow, spaces that do not break, and a marked row dated once
-the day turns and only then. `python3 tests/console_browser_test.py
---result-stamp-only` opens a session whose first turn ended two days ago over
-the node's own route: that line ends with the date, today's with the clock
-alone, each time one run of text with the rest that wraps whole and stays in
-the transcript on a desktop and a phone in both themes, and a clock moved two
-days on dates today's line within a tick. No engine, network or quota.
+`buildEventNode` against the fake DOM: one strip in an edge-fade viewport, the
+facts and then `turnStamp`'s time, a row from today marked for the day turning
+and one from another day not. `python3 tests/browser_test.py`'s clock checks
+run the real `turnStamp`, `localDayKey` and `refreshTurnStamps`: the bare clock
+today, the day as well yesterday and tomorrow, and a marked row dated and
+measured again once the day turns and only then. `python3
+tests/console_browser_test.py --result-stamp-only` opens a session whose first
+turn ended two days ago over the node's own route: that line ends with the
+date, today's with the clock alone, each one line and one run of text inside
+the transcript in both themes - fitting a desktop with no fade, the longer cut
+on a phone with the right fade only and the default touch-action - and on the
+phone a real swipe takes it to its end (the fades trading sides, the
+transcript unmoved) and a real wheel turn brings it back; a clock moved two
+days on dates today's line within a tick; and a transcript built afresh still
+fades its cut line, which stops fading once the window is wide enough. No
+engine, network or quota.
 
 ## OpenCode compaction
 

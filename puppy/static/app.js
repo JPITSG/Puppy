@@ -1658,12 +1658,10 @@ function localDayKey(ms = Date.now()) {
 /* When a turn ended, at the end of its result row: the bare clock for a turn
    that ended today, read in the flow of the day, and fmtStamp's day and clock
    for any other, so a transcript read on a later day says which day each turn
-   ended on. Its spaces do not break, so a narrow transcript wraps the line
-   before the stamp, never inside it. `today` marks a row for
-   refreshTurnStamps to date at midnight. */
+   ended on. `today` marks a row for refreshTurnStamps to date at midnight. */
 function turnStamp(ts) {
   const today = localDayKey(Number(ts) * 1000) === localDayKey();
-  return { text: String(today ? fmtTime(ts) : fmtStamp(ts)).replace(/ /g, "\u00a0"), today };
+  return { text: today ? fmtTime(ts) : fmtStamp(ts), today };
 }
 function fmtTokens(n) {
   if (n == null) return "";
@@ -6128,7 +6126,10 @@ function refreshTurnStamps() {
   for (const row of document.querySelectorAll(".result-line[data-ts]")) {
     const when = turnStamp(row.dataset.ts);
     if (when.today) continue;
-    if (row._stamp) row._stamp.textContent = when.text;
+    if (row._stamp) {
+      row._stamp.textContent = when.text;
+      syncHorizontalOverflow(row._stamp.parentNode, row);
+    }
     delete row.dataset.ts;
   }
 }
@@ -13204,15 +13205,17 @@ function syncHorizontalOverflow(scroller, viewport = scroller && scroller.parent
   viewport.style.setProperty("--edge-scroll-right-fade-size", right + "px");
 }
 
-/* The horizontal strips (tabs, chat/composer chips and browser/terminal
-   metadata) are swiped sideways on a touch screen. A mouse has no swipe, so a
-   vertical wheel turn over one of them moves it sideways instead of scrolling
-   the page - the cursor stays as it is and nothing has to be grabbed. It takes
-   only what the strip can actually move, so at either end the wheel falls
-   through to whatever scrolls behind it, and a trackpad's own sideways delta
-   is left to the browser. Every strip that gets the touch-swipe treatment
-   (overflow-x:auto with touch-action:pan-x) must be listed here too. */
-const WHEEL_SWIPE_STRIPS = [".tabs", ".chat-meta-scroll", ".composer-meta-scroll", ".br-meta-scroll"];
+/* The horizontal strips (tabs, chat/composer chips, browser/terminal
+   metadata and a turn's result line) are swiped sideways on a touch screen. A
+   mouse has no swipe, so a vertical wheel turn over one of them moves it
+   sideways instead of scrolling the page - the cursor stays as it is and
+   nothing has to be grabbed. It takes only what the strip can actually move,
+   so at either end the wheel falls through to whatever scrolls behind it, and
+   a trackpad's own sideways delta is left to the browser. Every strip that
+   gets the touch-swipe treatment (overflow-x:auto with touch-action:pan-x, or
+   the default touch-action inside the transcript) must be listed here too. */
+const WHEEL_SWIPE_STRIPS = [".tabs", ".chat-meta-scroll", ".composer-meta-scroll", ".br-meta-scroll",
+  ".result-scroll"];
 const wheelSwipeAnimations = new WeakMap();
 
 function stopWheelSwipe(strip) {
@@ -24126,6 +24129,7 @@ class SessionView {
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     window.removeEventListener("resize", this._onResize);
+    if (this.resultStrips) this.resultStrips.disconnect();
     if (this.ws) try { this.ws.close(); } catch (e) {}
     this.promptGutter.destroy();
     this.clearLive();
@@ -25876,6 +25880,8 @@ class SessionView {
     if (this._stopLoadNewer) this._stopLoadNewer();
     this.clearLive();
     this.inner.innerHTML = "";
+    /* the result lines just dropped leave the observer; new ones join it */
+    if (this.resultStrips) this.resultStrips.disconnect();
     this.toolCards = {};
     this.compactionCards = new Map();
     this.compactionEnds = new Map();
@@ -26326,7 +26332,10 @@ class SessionView {
         // old spinner acquire a new clock when the next queued turn starts.
         this.toolClockEndSeq = Math.max(this.toolClockEndSeq || 0, Number(ev.seq) || 0);
         refreshToolStates(this);
-        const n = el("div", "result-line");
+        /* one line at any width: the strip inside scrolls sideways under the
+           shared edge fades where the transcript is too narrow for it */
+        const n = el("div", "result-line edge-scroll-viewport");
+        const strip = n.appendChild(el("div", "result-scroll"));
         const outcome = el("span", d.ok ? "ok" : "bad");
         outcome.appendChild(d.ok ? checkIcon(13) : xIcon(13));
         outcome.setAttribute("role", "img");
@@ -26351,11 +26360,12 @@ class SessionView {
         /* when it ended comes last, in a text node of its own - one run of
            text with the rest - that the day turning can rewrite */
         const when = turnStamp(ev.ts), stamp = document.createTextNode(when.text);
-        n.append(outcome, document.createTextNode(" · " + bits.map(bit => bit + " · ").join("")), stamp);
+        strip.append(outcome, document.createTextNode(" · " + bits.map(bit => bit + " · ").join("")), stamp);
         if (when.today) {
           n.dataset.ts = String(ev.ts);
           n._stamp = stamp;
         }
+        this.watchResultStrip(strip);
         return n;
       }
     }
@@ -26490,6 +26500,19 @@ class SessionView {
     fill(unit);
     if (at) this.compactionEnds.set(at, unit);
     return compactionCardNode(this, unit);
+  }
+
+  /* A result line's edge fades follow its own scrolling and every change of
+     its width - the pane, the window, the view coming back on screen - through
+     one observer per view, which rebuildTranscript() and destroy() empty. */
+  watchResultStrip(strip) {
+    strip.addEventListener("scroll", () => syncHorizontalOverflow(strip), { passive: true });
+    if (typeof ResizeObserver !== "function") return;
+    if (!this.resultStrips)
+      this.resultStrips = new ResizeObserver(entries => {
+        for (const entry of entries) syncHorizontalOverflow(entry.target);
+      });
+    this.resultStrips.observe(strip);
   }
 
   /* live streaming bubble */

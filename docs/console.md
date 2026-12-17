@@ -232,6 +232,13 @@ turns become horizontal scroll, no cursor change, falls through to the page at
 either end). Whenever that swipe behavior is added to a new strip, add its
 selector to that list in the same change.
 
+A turn's result line is such a strip inside the transcript (`.result-scroll`
+in an `.edge-scroll-viewport`, see
+[the conversation view](conversation-view.md#when-a-turn-ended)). Being inside
+a vertical scroller, it keeps the default touch-action, so a vertical swipe
+across it still scrolls the conversation and only a sideways one moves the
+line.
+
 ## Clocks
 
 User-facing wall clocks follow the primary WebUI process's runtime `LC_TIME`

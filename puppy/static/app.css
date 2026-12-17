@@ -1981,8 +1981,17 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .aside-a .md{font-size:var(--fs-xl)}
 .aside-err{font-size:var(--fs-md);color:var(--err);font-family:var(--mono);white-space:pre-wrap}
 .aside-note{margin-top:6px;font-size:var(--fs-sm);color:var(--warn);font-family:var(--mono)}
-.result-line{align-self:flex-end;display:flex;align-items:center;gap:.5ch;font-size:var(--fs-xs);color:var(--txt3);font-family:var(--mono);padding:0 4px}
-.result-line>span{flex:none}
+.result-line{align-self:flex-end;display:flex;max-width:100%;min-width:0;font-size:var(--fs-xs);color:var(--txt3);font-family:var(--mono);padding:0 4px}
+/* One line at any width: where the transcript is too narrow the strip scrolls
+   sideways under the shared edge fades instead of wrapping. It lies inside the
+   scrolling transcript, so unlike the chrome's strips it keeps the default
+   touch-action - a vertical swipe across it still scrolls the conversation. */
+.result-scroll{
+  display:flex;align-items:center;gap:.5ch;min-width:0;overflow-x:auto;overflow-y:hidden;
+  white-space:nowrap;scrollbar-width:none;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;
+}
+.result-scroll::-webkit-scrollbar{display:none}
+.result-scroll>span{flex:none}
 .result-line svg{display:block}
 .result-line .ok{color:var(--ok)}
 .result-line .bad{color:var(--err)}

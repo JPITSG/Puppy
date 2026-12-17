@@ -75,14 +75,20 @@ const resultText = card => {
 };
 
 /* A turn's result row ends with when the turn ended (turnStamp), in one run
-   of text with its facts: a row drawn with today's bare clock is marked for
-   the day turning to date it, and one from another day says its date. */
+   of text with its facts on a strip that scrolls sideways when it does not
+   fit: a row drawn with today's bare clock is marked for the day turning to
+   date it, and one from another day says its date. */
 {
   const v = view();
   v.renderEvent({seq: 40, ts: 5000, kind: "result", data: {ok: true, duration_ms: 1500,
     usage: {input_tokens: 10, output_tokens: 2}, context_window: 200, context_used: 50}}, true);
   v.renderEvent({seq: 41, ts: 1000, kind: "result", data: {ok: true, duration_ms: 500}}, true);
   const [today, older] = v.inner.querySelectorAll(".result-line");
+  // one strip in a shared edge-fade viewport, its only child, holding it all
+  assert.ok(today.classList.contains("edge-scroll-viewport"));
+  assert.equal(today.children.length, 1);
+  assert.ok(today.children[0].classList.contains("result-scroll"));
+  assert.equal(today._stamp.parentNode, today.children[0]);
   assert.equal(today.textContent, " · 1.5s · 10 in · 2 out · 25% ctx · 09:48");
   assert.equal(today.dataset.ts, "5000");
   assert.equal(today._stamp.textContent, "09:48", "the clock is the row's own text node");
