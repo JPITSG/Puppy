@@ -1047,6 +1047,13 @@ measures the chips and the list on a desktop and a phone in both themes
 (`SEARCH_PICK_SHOT=<dir>` saves screenshots). No browser, engine, network or
 quota in the first.
 
+The sidebar's quick search has `node tests/side_search_ui_test.js` (the ticks,
+what the browser keeps, clearing, and which keys typed with the session list in
+hand go to the box) and the console suite's `--side-search-only` lane, which
+does the same with real clicks and keys: typing after a click that selected a
+row, after the list was redrawn under it, and after a double-click or a phone's
+tap opened the session.
+
 ## Remote workspaces
 
 `python3 tests/workspace_sync_test.py` exercises the reconcile planner, the

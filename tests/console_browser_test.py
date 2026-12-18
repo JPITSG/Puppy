@@ -7420,7 +7420,13 @@ async def side_search_checks(instance):
     reload. Left with words in it, the box keeps them out; a real click on the
     cross, or Escape, clears the words and puts all three choices back with
     the caret kept, and Escape on the empty box lets it go, the choices
-    sliding away with it."""
+    sliding away with it.
+
+    Real keys after a real click that selected a row land in the box, the
+    first one included and whether or not the list was redrawn under the
+    click, in place of an earlier search's words; a shortcut does not, nor
+    does anything typed once a double-click - or a tap in the phone's drawer -
+    opened the session."""
     box, panel, field = "$('side-search')", "$('side-search-in')", "$('side-search-input')"
     rows = "document.querySelectorAll('#sess-groups .sess-item').length"
 
@@ -7547,12 +7553,89 @@ async def side_search_checks(instance):
         await escape()
         await until(instance, "%s.hidden && %s" % (panel, settled))
         assert await evaluate(instance, "(%s).getBoundingClientRect().height" % box) == 30
+
+        # typing with the session list in hand
+        row = "document.querySelector('#sess-groups .sess-item[data-session-key=\"0:1\"]')"
+        typed = "({value: %s.value, caret: document.activeElement === %s, open: state.active})" % (field, field)
+
+        async def keys(text, **extra):
+            for char in text:
+                event = {"key": char, "code": "Key" + char.upper(), "windowsVirtualKeyCode": ord(char.upper()), **extra}
+                await instance.call("Input.dispatchKeyEvent", dict(event, type="keyDown", **(
+                    {} if extra else {"text": char})), session=instance.page_session)
+                await instance.call("Input.dispatchKeyEvent", dict(event, type="keyUp"), session=instance.page_session)
+
+        opened = await evaluate(instance, "state.active")
+        await click(row)
+        assert await evaluate(instance, "state.selectedSession === '0:1' && document.activeElement !== %s" % field)
+        await keys("a", modifiers=2)
+        assert await evaluate(instance, typed) == {"value": "", "caret": False, "open": opened}, "a shortcut is no search"
+        await keys("garden")
+        assert await evaluate(instance, typed) == {"value": "garden", "caret": True, "open": opened}
+        await until(instance, "!%s.hidden && %s" % (panel, settled))
+        found = "[...document.querySelectorAll('#sess-groups .sess-item')].map(n => n.dataset.sessionKey)"
+        assert await evaluate(instance, found) == ["0:3"]
+        # another row pressed in that shorter list starts a new search
+        await click("document.querySelector('#sess-groups .sess-item')")
+        await keys("harbor")
+        assert await evaluate(instance, typed) == {"value": "harbor", "caret": True, "open": opened}
+        await until(instance, "%s.includes('0:1')" % found)
+        # the list redrawn after the click has dropped the pressed row's focus
+        await click("$('side-search-go')")
+        await click(row)
+        await evaluate(instance, "renderSidebar(); true")
+        assert await evaluate(instance, "document.activeElement === document.body")
+        await keys("ph")
+        assert await evaluate(instance, typed) == {"value": "ph", "caret": True, "open": opened}
+        await evaluate(instance, "clearSideSearch(); %s.blur(); true" % field)
+
+        # a double-click opens the session, whose prompt box has the keys (the
+        # page answers as a mouse would: headless Chromium reports none)
+        await evaluate(instance, """window.sideSearchMedia=window.matchMedia;
+            window.matchMedia=q=>q==='(hover:hover) and (pointer:fine)' ? {matches:true} : sideSearchMedia.call(window,q);
+            true""")
+        try:
+            spot = await evaluate(instance, "(() => { const r = %s.getBoundingClientRect();"
+                                  " return {x: r.left + r.width / 2, y: r.top + 12}; })()" % row)
+            for count in (1, 2):
+                for kind in ("mousePressed", "mouseReleased"):
+                    await instance.call("Input.dispatchMouseEvent", dict(spot, type=kind, button="left", clickCount=count),
+                                        session=instance.page_session)
+            await until(instance, "state.active === 's:0:1' && document.activeElement === demoView.composer.ta")
+            await keys("ph")
+            assert await evaluate(instance, "demoView.composer.ta.value.endsWith('ph') && %s.value === ''" % field)
+        finally:
+            await evaluate(instance, "window.matchMedia=sideSearchMedia; delete window.sideSearchMedia;"
+                                     "demoView.composer.set('', true); document.activeElement.blur(); true")
+
+        # a tap in the phone's drawer opens it too, and leaves the closed drawer be
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True}, session=instance.page_session)
+        await instance.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 1},
+                            session=instance.page_session)
+        try:
+            await evaluate(instance, "openDrawer(); true")
+            await until(instance, "(() => { const r=%s.getBoundingClientRect(); return r.left>=0 && r.right<=innerWidth; })()" % row)
+            spot = await evaluate(instance, "(() => { const r = %s.getBoundingClientRect();"
+                                  " return {x: r.left + r.width / 2, y: r.top + 12}; })()" % row)
+            await instance.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [spot]},
+                                session=instance.page_session)
+            await instance.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []},
+                                session=instance.page_session)
+            await until(instance, "!$('app').classList.contains('side-open')")
+            await keys("ph")
+            assert await evaluate(instance, typed) == {"value": "", "caret": False, "open": "s:0:1"}
+        finally:
+            await instance.call("Emulation.setTouchEmulationEnabled", {"enabled": False}, session=instance.page_session)
+            await instance.call("Emulation.setDeviceMetricsOverride", {
+                "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
     finally:
         await evaluate(instance, "lsDel(SIDE_SEARCH_KEY); true")
     print("PASS: the quick search's choices slide out inside its border on a real click, spread from the text's "
           "column to the same inset at either width in both themes, keep the caret and filter at once, never "
           "leave nothing, stay while words are in the box, go with it when left empty, are kept by the browser and "
-          "start over at all three when the cross or Escape clears the search",
+          "start over at all three when the cross or Escape clears the search; real keys after a click on a session "
+          "row start a new search in it, the list redrawn or not, and go to the prompt box once the session is opened",
           flush=True)
 
 

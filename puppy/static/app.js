@@ -12214,6 +12214,31 @@ function clearSideSearch() {
   syncSideSearch();
 }
 
+/* Typing with the session list in hand searches it: after a click that only
+   selected a row, or with a row focused, the first character moves the caret
+   into the box and lands there, replacing whatever an earlier search left.
+   The list is rebuilt under the reader at any moment, taking the pressed row
+   and its focus with it, so what counts is the last thing pressed or focused
+   rather than where the focus is now. Opening a session closes the drawer,
+   which lets go of the keys: its prompt box has them. */
+let sessionListKeys = false;
+for (const kind of ["pointerdown", "focusin"])
+  document.addEventListener(kind, event => {
+    const target = event.target;
+    sessionListKeys = !!(target && target.closest && target.closest("#sess-groups .sess-item"));
+  }, { capture: true, passive: true });
+document.addEventListener("keydown", event => {
+  if (!sessionListKeys || event.defaultPrevented || event.isComposing) return;
+  /* characters only: no shortcut, and Space is the focused row's own press.
+     Alt with a letter is a shortcut too, unless it made another character. */
+  if (event.key.length !== 1 || event.key === " " || event.ctrlKey || event.metaKey ||
+      (event.altKey && event.key <= "~")) return;
+  if (modalStack.length || document.querySelector(".menu.dyn,.choice-menu.dyn")) return;
+  const input = $("side-search-input");
+  input.focus();
+  input.select();   // the browser now types the character here
+});
+
 /* ================= tabs ================= */
 let termSeq = 1;
 let dragTab = null;
@@ -13916,6 +13941,7 @@ function openDrawer() {
   drawerHistory = navigation.layer(closeDrawer, openDrawer);
 }
 function closeDrawer() {
+  sessionListKeys = false;   // whatever left the sidebar takes the typing along
   $("app").classList.remove("side-open");
   if (drawerHistory) { drawerHistory(); drawerHistory = null; }
 }

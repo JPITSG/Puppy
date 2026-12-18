@@ -1250,7 +1250,9 @@ The sidebar box filters sessions by title, location and backend as you type.
 While it is in use, three ticks inside it - Name, Path and Backend - choose
 which of those it looks in: all three by default, at least one always, and
 remembered in this browser. Clearing the search with its × (or Escape) puts
-all three back.
+all three back. You can also start from the list: click a session once to
+select it, or reach it with Tab, and type - the letters go to the box as a new
+search, in place of any words left there.
 The advanced **Search** tab searches the full history of every online backend:
 prompts, replies, thinking, tool activity and system notes, with phrases,
 `-exclusion`, `OR`, kind filters, a time window, relevance or newest ordering,

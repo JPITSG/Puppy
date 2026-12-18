@@ -4,8 +4,9 @@
    three by default, the browser keeping a narrower choice as one exact digit
    and reading anything else as all three, never nothing. Focusing the box
    brings them out; leaving it empty takes them away, and leaving it with
-   words in it does not; a press on a tick keeps the caret where it was.
-   No browser, engine, network or quota. */
+   words in it does not; a press on a tick keeps the caret where it was. And
+   typing with the session list in hand, which goes to the box. No browser,
+   engine, network or quota. */
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -29,7 +30,11 @@ function page(stored) {
   const row = make("div"), input = make("input", "side-search-input");
   row.append(input, make("button", "side-search-adv"), make("button", "side-search-go"));
   box.append(panel, row);
-  document.body.appendChild(box);
+  const list = make("div", "sess-groups"), session = make("button"), elsewhere = make("button");
+  session.className = "sess-item";
+  session.appendChild(make("span"));
+  list.appendChild(session);
+  document.body.append(make("div", "app"), list, box, elsewhere);
   const storage = new Map(stored === null ? [] : [["puppy.sideSearchIn", stored]]);
   const icon = name => () => { const svg = document.createElement("svg"); svg.dataset.icon = name; return svg; };
   const calls = { renders: 0, slides: [], searchTab: [] };
@@ -47,7 +52,7 @@ function page(stored) {
     },
     checkIcon: icon("check"), xIcon: icon("x"), searchIcon: icon("search"), tuneIcon: icon("tune"),
     openSearchTab: (group, text) => calls.searchTab.push([group, text]),
-    closeDrawer() {},
+    modalStack: [], drawerHistory: null,
     sessionLocationTitle: session => session.cwd,
     backendName: bid => bid ? "studio-2" : "studio",
   });
@@ -55,6 +60,7 @@ function page(stored) {
     between("const el = ", "/* Close buttons"),
     between("/* What the sidebar quick-search can see", "/* The engine whose own CLI"),
     between("/* ---- sidebar quick-search ----", "/* ================= tabs"),
+    between("function closeDrawer()", "/* Touch-only drawer drag"),
     "globalThis.peek = () => ({ mask: sideSearchIn, open: sideSearchOpen });",
   ].join("\n"), context);
   const choices = () => panel.querySelectorAll(".side-search-choice");
@@ -64,7 +70,7 @@ function page(stored) {
     ticked: choice.querySelector(".menu-check-mark").children.length === 1,
     locked: choice.getAttribute("aria-disabled") === "true",
   }));
-  return { document, context, box, panel, input, storage, calls, choices, read };
+  return { document, context, box, panel, input, storage, calls, choices, read, list, session, elsewhere };
 }
 const session = { id: 4, name: "Harbor dashboard", cwd: "/home/mira/projects/harbor" };
 
@@ -212,4 +218,71 @@ for (const [stored, mask] of [["1", 1], ["5", 5], ["6", 6], ["0", 7], ["8", 7], 
   assert.equal(p.storage.has("puppy.sideSearchIn"), false);
 }
 
-console.log("PASS: the quick search looks in the name, path and backend its ticks choose - all three by default, one exact digit kept by the browser and anything else read as all three, never nothing - sliding out on focus, staying while words are in the box or focus is inside it, going when left empty, keeping the caret through a press, and starting over at all three when the search is cleared");
+/* a letter typed with the session list in hand: whether it moved the caret to
+   the box, where the browser then puts it, and what it would replace there */
+{
+  const p = page(null), { document, input, list, session, elsewhere } = p;
+  const press = (key, init = {}, target = document.activeElement || document.body) => {
+    document.activeElement = null;
+    input.selectionStart = input.selectionEnd = String(input.value).length;
+    const event = fire(target, "keydown", { key, ...init });
+    assert.equal(event.defaultPrevented, false, "the browser types the character itself: " + key);
+    const took = document.activeElement === input;
+    if (took) fire(input, "focusin");   // as the browser says it
+    return took;
+  };
+  const select = () => fire(session.children[0], "pointerdown");
+  assert.equal(press("h"), false, "nothing pressed yet");
+  select();
+  assert.equal(press("h"), true, "a pressed row");
+  assert.equal(press("a"), false, "once there, the box types for itself");
+  // the list drawn again takes the pressed row with it, and its focus
+  select();
+  session.remove();
+  assert.equal(press("h", {}, document.body), true, "a row the list has since redrawn");
+  list.appendChild(session);
+  fire(session, "focusin");
+  assert.equal(press("7"), true, "a row reached with Tab");
+  // words an earlier search left are selected, so the character replaces them
+  input.value = "harbor";
+  select();
+  assert.equal(press("g"), true);
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [0, 6]);
+  // keys that type nothing, or belong to the row or the browser
+  for (const [key, init] of [[" "], ["Enter"], ["ArrowDown"], ["Escape"], ["Shift"], ["Dead"], ["Process"],
+    ["c", { ctrlKey: true }], ["c", { metaKey: true }], ["f", { altKey: true }], ["h", { isComposing: true }]]) {
+    select();
+    assert.equal(press(key, init), false, key);
+  }
+  for (const [key, init] of [["H", { shiftKey: true }], ["ł"], ["ł", { altKey: true }], ["-"]]) {
+    select();
+    assert.equal(press(key, init), true, key);
+  }
+  // a press or the focus anywhere else takes the typing with it
+  select();
+  fire(elsewhere, "pointerdown");
+  assert.equal(press("h"), false);
+  select();
+  fire(elsewhere, "focusin");
+  assert.equal(press("h"), false);
+  select();
+  fire(list, "pointerdown");
+  assert.equal(press("h"), false, "the list's empty part is no row");
+  // so does opening a session, which closes the drawer, whatever has the focus
+  select();
+  p.context.closeDrawer();
+  assert.equal(press("h", {}, session), false);
+  // a dialog or an open menu keeps the keys
+  select();
+  p.context.modalStack.push({});
+  assert.equal(press("h"), false);
+  p.context.modalStack.pop();
+  const menu = document.createElement("div");
+  menu.className = "menu dyn";
+  document.body.appendChild(menu);
+  assert.equal(press("h"), false);
+  menu.remove();
+  assert.equal(press("h"), true);
+}
+
+console.log("PASS: the quick search looks in the name, path and backend its ticks choose - all three by default, one exact digit kept by the browser and anything else read as all three, never nothing - sliding out on focus, staying while words are in the box or focus is inside it, going when left empty, keeping the caret through a press, and starting over at all three when the search is cleared; a character typed after pressing or focusing a session row lands in the box as a new search, never a shortcut, Space, or a key that belongs to a dialog, a menu or an opened session");

@@ -54,8 +54,21 @@ mouse press on one keeps the caret.
 tick is held), which the browser keeps as the exact digit `puppy.sideSearchIn`
 (absent = all, anything else read as all and left alone); `clearSideSearch` -
 the × (`#side-search-go` while a search is in force) and Escape over words -
-puts all three back. See `tests/side_search_ui_test.js` and the console suite's
-`--side-search-only` lane.
+puts all three back.
+
+Typing with the session list in hand goes to the same box. `sessionListKeys` is
+true while the last thing pressed or focused was a row of `#sess-groups` (the
+marks on it included), read from the document's capture pointerdown and focusin
+rather than from the focus, because `renderSidebar` rebuilds the rows at any
+moment and the pressed one's focus goes with it. The next character then moves
+the caret to the box on its keydown, so the browser types it there itself, over
+the selected words of an earlier search. Shortcuts, Space (the focused row's own
+press), a dialog or an open menu leave the box alone, and `closeDrawer()`, which
+opening a row calls, lets go of the keys: an opened session's prompt box has
+them.
+
+See `tests/side_search_ui_test.js` and the console suite's `--side-search-only`
+lane.
 
 ### Live filters
 
