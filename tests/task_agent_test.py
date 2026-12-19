@@ -114,7 +114,13 @@ async def clean_apply_and_fold():
     main_index = (path / ".git" / "index").read_bytes()
     finish(sid)
     assert tasks.public(sid)["auto_apply"]["phase"] == "waiting"
+    main = runner.hub(parent)
+    main.queue.append("Later")
     await worker_pass()
+    assert tasks.public(sid)["auto_apply"]["note"] == "waiting for Main to be idle"
+    assert main.set_queue_paused(0, "Later", True)["ok"]
+    await worker_pass()
+    assert main.queue == ["Later"] and main.paused_queue == {0}
     assert (path / "b.txt").read_text() == "b from the task\n" and (path / "new.txt").is_file()
     assert db.get_session(sid) is None and tasks.auto_record(sid) is None
     assert (path / ".git" / "index").read_bytes() == main_index, "Main's index is never touched"

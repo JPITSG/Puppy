@@ -378,9 +378,10 @@ reading anywhere further up is never pulled away from it.
   and, after a confirmation that spells out what goes, discards every one
   of them - tracked paths return to the last commit, untracked paths are
   deleted, ignored files and nested repositories are left alone, and a merge
-  stopped on a conflict is abandoned. Both are refused while a turn is running
-  or queued in any session on that project, or while a task is being prepared
-  or applied to it, and a prompt sent to the session meanwhile waits for them.
+  stopped on a conflict is abandoned. Both are refused while any session on
+  that project is running or has an unpaused prompt or tool queued, or while
+  a task is being prepared or applied to it. Prompts sent or resumed during
+  either action wait for it to finish.
   A mark that says "no repository", "not checked yet" or "could not be
   checked" opens nothing.
 - **Agent notes.** A mark on every session row shows whether its directory has
@@ -850,7 +851,9 @@ does not reopen its tab. Once started, use the task's **Stop** control.
 - **Review changes** shows the changed files with a coloured diff; **Apply to
   Main** writes that delta into your working tree, refusing overlapping edits
   that would not apply cleanly. Applied tasks can keep going; the next review
-  contains only what changed since.
+  contains only what changed since. Paused prompts in Main or another session
+  on the project leave it idle, even with settings changes queued between
+  them. You can create, refresh and apply tasks without clearing that queue.
 - **Refresh from Main**, directly below **Review changes** in a task's menu,
   replaces an unchanged task's files and starting point with Main's current
   working files, including uncommitted changes. Its conversation, directory

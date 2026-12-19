@@ -244,11 +244,11 @@ or reverted), a session mirroring another node's project (acted on there),
 Puppy draining, no repository or one `git` would not read, `Nothing to push`
 / `Nothing to revert`, a detached `HEAD` or no target for a push, and -
 because both run under the project lock a task apply takes, keyed by the
-work tree's real root - a turn running or queued in any session inside that
-project (`Main or another session is using this project; try again when it
-is idle`) or a task being prepared or applied to it. A prompt sent to a
-session in the project while an action runs waits for it, as it waits for an
-apply. A push honours the `operation-cancel-v1` header: cancelling ends
+work tree's real root - a running turn, an unpaused prompt or tool queued
+anywhere in that project (`Main or another session is using this project; try
+again when it is idle`) or a task being prepared or applied to it. Prompts
+sent or resumed during either action wait for it to finish.
+A push honours the `operation-cancel-v1` header: cancelling ends
 `git`'s process group while it still runs, and once it has succeeded the
 operation commits so a late cancel cannot misreport it. Ownership outlives a
 caller that disconnects, so a closed tab never abandons a push halfway;
@@ -477,8 +477,9 @@ push) → `act()`, which refuses a task's copy, a mirrored workspace and a
 draining Puppy, takes one fresh listing look for the root and the refusals (no
 repository, git's refusal, nothing to push/revert), then runs the action inside
 `session_tasks.workspace_operation(root)` - the same project lock an apply
-takes, so a running or queued turn anywhere in the project or a task being
-prepared/applied refuses it and a prompt sent meanwhile waits - calls
+takes, so paused prompts and pending settings leave the project available.
+A running turn, unpaused queued turn or task being prepared or applied
+blocks the action. On success it calls
 `operations.commit()` and answers one more fresh look stored and published like
 a refresh plus `pushed` (`to`, `commits`) or `reverted` (`changes`).
 

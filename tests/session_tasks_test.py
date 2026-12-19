@@ -443,6 +443,7 @@ async def toggle_api(app, parent, child):
         await resolution_api(client, parent)
         await remove_api(client, app, parent)
         await busy_creation_api(client, app)
+        await paused_main_api(client, app)
         for value in (None, 'true', 0, 1, [], {}):
             response = await client.patch(route, json={'tasks_digest': value})
             assert response.status == 400, await response.text()
@@ -1007,6 +1008,62 @@ async def busy_creation_api(client, app):
         db.delete_session(parent)
     print('PASS: ' + app['puppy_role'] + ' route starts a task beside a running Main from a clean project, '
           'and from a dirty one\'s last commit once asked')
+
+
+async def paused_main_api(client, app):
+    """Main has two paused prompts with a model change between them."""
+    project = committed_project('paused-' + app['puppy_role'])
+    parent = db.create_session('Paused', 'codex', str(project), '', '', '#e0784f', 'workspace-write')
+    hub = runner.hub(parent)
+    route = '/api/sessions/{}/tasks'.format(parent)
+    created = []
+    try:
+        with patch.object(runner.SessionHub, '_start_turn', start):
+            hub.status = 'running'
+            hub.send_message('First')
+            hub.queue_config({'model': 'alternative'})
+            hub.send_message('Second')
+            hub.set_queue_paused(0, 'First', True)
+            hub.set_queue_paused(2, 'Second', True)
+            assert hub._take_next_turn() is None and hub.status == 'idle'
+            key = 'session_queue.' + str(parent)
+            pending = db.meta_get(key)
+            assert pending['paused'] == [0, 2] and pending['queue'][1]['kind'] == 'config'
+            (project / 'a.txt').write_text('local edit\n')
+            response = await client.post(route, json={'prompt': 'Build', 'request_id': 'paused'})
+            data = await response.json()
+            assert response.status == 200, data
+            sid = data['session']['id']
+            created.append(sid)
+            copy = Path(data['session']['cwd'])
+            assert (copy / 'a.txt').read_text() == 'local edit\n'
+            finish(sid)
+            route += '/' + str(sid)
+            (project / 'a.txt').write_text('newer edit\n')
+            response = await client.post(route + '/refresh', json={})
+            assert response.status == 200 and (copy / 'a.txt').read_text() == 'newer edit\n'
+            (copy / 'b.txt').write_text('task edit\n')
+            response = await client.post(route + '/review', json={})
+            assert response.status == 200, await response.text()
+            apply = {'token': (await response.json())['token']}
+            # A later runnable row still blocks the apply, even behind paused rows.
+            for item in ('Third', {'kind': 'tool', 'fields': {'tool': 'compact'}}):
+                hub.queue.append(item)
+                response = await client.post(route + '/apply', json=apply)
+                assert response.status == 409 and 'using this project' in (await response.json())['error']
+                assert not (project / 'b.txt').exists()
+                hub.queue.pop()
+            response = await client.post(route + '/apply', json=apply)
+            assert response.status == 200 and (await response.json())['applied']
+            assert (project / 'b.txt').read_text() == 'task edit\n'
+            assert hub.status == 'idle' and hub.queue == pending['queue'] and hub.paused_queue == {0, 2}
+            assert db.meta_get(key) == pending and not db.get_session(parent)['model']
+    finally:
+        hub.status = 'idle'
+        drop_tasks(created)
+        runner.drop_hub(parent)
+        db.delete_session(parent)
+    print('PASS: ' + app['puppy_role'] + ' creation, refresh and apply leave paused Main work intact')
 
 
 async def configured_creation_api(client, parent):

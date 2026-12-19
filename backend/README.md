@@ -133,6 +133,11 @@ without those changes, which stay in Main untouched, and both conversations
 get a `session_task` row saying what the copy lacks. An idle project is still
 copied whole, and a repository with no commit is still refused.
 
+For task creation, refresh, sync and apply, the source project is busy while
+a session in it runs a turn or has an unpaused prompt or session tool queued.
+Paused prompts and queued settings or engine switches leave the project idle.
+Review and apply still require the task's own queue to be empty.
+
 Nodes advertising `session-task-attachments` accept attachment marker lines in a
 task `prompt` that name files staged under Main (`data/uploads/<main sid>/…`,
 as the console's prompt box writes them). Before the first turn the node copies
@@ -1127,10 +1132,11 @@ the read plus `"pushed": {"to": "origin/main", "commits": 1}` or
 copy, a mirrored workspace, Puppy draining, no repository or one `git` would
 not read, `Nothing to push`, `Nothing to revert`, a detached `HEAD` or no push
 target, a rejected push (`git`'s own reason, such as `[rejected] main -> main
-(fetch first)`), and a turn running or queued in any session inside the
-project or a task being prepared or applied to it - both run under the
-project lock an apply takes, a prompt sent meanwhile waits for them, and
-the node is busy for backups and upgrades while they run. A push honours the
+(fetch first)`), or a busy project. Both actions take the same project lock as
+a task apply. A running turn, an unpaused prompt or tool in any session's
+queue in the project, or a task being prepared or applied there blocks them.
+Prompts sent or resumed during either action wait for it to finish. The node
+is busy for backups and upgrades while they run. A push honours the
 `X-Puppy-Operation` cancel header; each `git` command is bounded to 300
 seconds. See [Git repositories](../docs/session-git.md).
 

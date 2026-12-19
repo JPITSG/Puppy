@@ -141,6 +141,11 @@ def _is_queued_tool(item) -> bool:
     return isinstance(item, dict) and item.get("kind") == "tool"
 
 
+def _is_queued_turn(item) -> bool:
+    """Only prompts and session tools start turns."""
+    return isinstance(item, str) or _is_queued_tool(item)
+
+
 def _is_queued_retry(item) -> bool:
     """The same prompt again after an engine's transient failure. Started
     directly by the turn that failed, ahead of the queue; never queued,
@@ -2826,6 +2831,13 @@ class SessionHub:
         self._start_turn(next_turn)
         return True
 
+    def has_queued_turn(self) -> bool:
+        """An unpaused turn reserves the project even during a queue drag
+        or a folder outage. Settings and engine switches start no work."""
+        return bool(self.queue) and any(
+            index not in self.paused_queue and _is_queued_turn(item)
+            for index, item in enumerate(self.queue))
+
     def _prompt_waiting(self) -> bool:
         """Whether the queue holds a prompt or tool row that would start as
         soon as the running turn ends: not paused, and no reorder holding
@@ -2834,9 +2846,7 @@ class SessionHub:
             return False
         if folder_paused(db.get_session(self.id)):
             return False   # nothing behind the wait could start
-        return any(index not in self.paused_queue and
-                   (not isinstance(item, dict) or _is_queued_tool(item))
-                   for index, item in enumerate(self.queue))
+        return self.has_queued_turn()
 
     def _take_next_turn(self):
         """Advance within an activity block, or close it when the queue is
@@ -2856,8 +2866,7 @@ class SessionHub:
             self.status = "idle"
             return None
 
-        prompt_indexes = [index for index, item in enumerate(self.queue)
-                          if not isinstance(item, dict) or _is_queued_tool(item)]
+        prompt_indexes = [index for index, item in enumerate(self.queue) if _is_queued_turn(item)]
         if not prompt_indexes:
             applied = False
             while self.queue:
@@ -2885,8 +2894,7 @@ class SessionHub:
         applied = False
         scan = 0
         while scan < next_prompt:
-            if isinstance(self.queue[scan], dict) and \
-                    not _is_queued_tool(self.queue[scan]):
+            if not _is_queued_turn(self.queue[scan]):
                 self._apply_queued_item(self._pop_queue(scan))
                 next_prompt -= 1
                 applied = True

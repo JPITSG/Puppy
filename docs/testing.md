@@ -538,12 +538,18 @@ engine, network or quota.
 
 ## Apply when done and the task tools
 
+`python3 tests/session_tasks_test.py` exercises creation, refresh, review and
+apply on both runtimes with paused prompts around a queued model change in
+Main. The queue stays intact, an idle copy includes local edits and a later
+unpaused prompt or tool still blocks apply.
+
 `python3 tests/task_agent_test.py` drives Apply to Main when done and the task
 tools on real scratch repositories: a clean apply folded and closed with Main's
 index untouched, Main's newer changes merged by Git beside the task's, a real
 conflict merged into the copy with markers and unmerged stages and its rounds
 (unresolved, still marked, resolved), the round bound and a switch turned off, a
-failed turn waiting for a successful one, an empty task folded, a busy Main
+failed turn waiting for a successful one, an empty task folded, an apply
+proceeding once Main's last waiting prompt is paused, a busy Main
 holding the apply back and a parked wait letting it through while its return is
 held, three tasks contending in completion order, a task's own `sync_main` (from
 Main's last commit while Main works, refused while conflicts remain), `read`
@@ -588,9 +594,10 @@ setting the upstream and the remote holding HEAD, Revert taking staged,
 modified, untracked and conflicted paths back while ignored files and a nested
 repository stay and the session's own untracked directory is put back, the merge
 abandoned, `Nothing to push`/`revert`, a rejected push's reason, the detached
-refusal, a running peer session in the same tree, a task's copy, the route's
-guards, a push cancelled through its operation with the project released, and on
-the full runtime the mutation count and the snapshot refusal.
+refusal, running, queued and paused work in a peer session in the same tree,
+a task's copy, the route's guards, a push cancelled through its operation with
+the project released, and on the full runtime the mutation count and the
+snapshot refusal.
 
 `node tests/sidebar_ui_test.js` adds the mark itself, its warn state and labels,
 the button a repository's mark becomes (and does not on a node without the

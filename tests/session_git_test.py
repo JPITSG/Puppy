@@ -965,6 +965,17 @@ async def actions(client, headers, app) -> None:
             assert (work / "again.txt").exists()
             response = await client.post(push, headers=headers, json={})
             assert response.status == 409
+            # A paused peer need not clear its queue. A later unpaused
+            # prompt still reserves the same work tree.
+            hub.queue = ["Later", "Another"]
+            hub.set_queue_paused(0, "Later", True)
+            hub.status = "idle"
+            response = await client.post(revert, headers=headers, json={})
+            assert response.status == 409 and (work / "again.txt").exists()
+            hub.set_queue_paused(1, "Another", True)
+            response = await client.post(revert, headers=headers, json={})
+            assert response.status == 200 and not (work / "again.txt").exists()
+            assert hub.queue == ["Later", "Another"] and hub.paused_queue == {0, 1}
         finally:
             hub.status = "idle"
             runner._hubs.pop(peer, None)
@@ -1019,6 +1030,7 @@ async def actions(client, headers, app) -> None:
         assert not session_tasks.busy() and not session_tasks._operations
         assert (await listed(client, headers))[sid]["unpushed"] == 1, "nothing was pushed"
         # and a revert can follow at once
+        (work / "again.txt").write_text("a\n")
         response = await client.post(revert, headers=headers, json={})
         assert response.status == 200 and (await response.json())["reverted"] == {"changes": 1}
 

@@ -669,14 +669,14 @@ def _real(session):
 
 
 def _project_busy(root, exclude=0, relied=None):
-    """Whether a turn is running, or waiting in a queue, anywhere in the
-    project: the engine may be writing its files. With ``relied``, a turn
-    parked in a task tool's wait - its engine blocked on that very call -
+    """Whether the project has a running turn or an unpaused turn in any
+    session's queue. With ``relied``, a turn parked in a task tool's
+    wait - its engine blocked on that very call -
     counts as idle and is collected there, so its wait can be held until
     the operation that relied on it is over."""
     from puppy import runner
     for sid, hub in runner._hubs.items():
-        if sid != exclude and (hub.status == "running" or hub.queue):
+        if sid != exclude and (hub.status == "running" or hub.has_queued_turn()):
             session = db.get_session(sid)
             if session and _project_contains(root, _real(session)):
                 if relied is not None and hub.status == "running" and _parked.get(sid):
@@ -694,9 +694,9 @@ def _idle_project(root, exclude=0, relied=None):
 async def _from_commit(parent, root, exclude=0, leave_out=False):
     """Where a new task starts: None for an idle project, which is copied as
     it stands, else the fresh look at the repository whose last commit it
-    starts from. A turn working in the project, or waiting in its queue, may
-    be writing those files, so the copy beside it is git's own checkout of
-    the last commit, which no edit in flight can tear. Only the local state
+    starts from. A running turn or one ready to start could write those
+    files, so the copy uses git's checkout of the last commit, which
+    no edit in flight can tear. Only the local state
     counts: with no uncommitted changes that commit is all of Main's files,
     pushed or not. With uncommitted changes it is not, so the task starts
     from it only with ``leave_out`` - the user's choice once offered, or

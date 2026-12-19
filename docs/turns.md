@@ -27,6 +27,13 @@ a row away from its model marks it skipped. An engine switch or a change
 of model resets the window. The queue's next choice and the session strip
 both follow this order. A running turn keeps its launch arguments.
 
+`SessionHub.has_queued_turn()` checks for an unpaused prompt or session tool
+anywhere in the queue. Those rows reserve the project for a turn even during
+a queue drag or a temporary folder outage. Paused prompts, settings and engine
+switches alone leave the project available for task operations and Git actions.
+`_prompt_waiting()` also checks whether the scheduler can start the turn when
+the current one ends.
+
 ### The queue strip
 
 Every waiting row drags, a change, switch or tool as much as a prompt:

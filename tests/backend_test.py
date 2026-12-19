@@ -6065,6 +6065,7 @@ async def exercise_queue_reorder(runner, db) -> None:
                                       setattr(h, "status", "running"))
         assert h._start_queue_if_ready() is False
         assert h.queue[0] == "one"
+        assert h.has_queued_turn() and not h._prompt_waiting(), "a drag only delays the turn"
 
         result = h.reorder_queue(
             owner, "drag-1", revision, [2, 1, 0, 3])
@@ -6074,6 +6075,7 @@ async def exercise_queue_reorder(runner, db) -> None:
         assert h._paused_wire() == [1, 2]
         assert h._queue_reorder is None
         assert h._queue_waiting_completion is None
+        assert not h.has_queued_turn()
 
         # A malformed drop releases the lease but never mutates the queue.
         h.status = "running"
@@ -6447,6 +6449,7 @@ async def exercise_engine_switch_queue(url: str, token: str, runner, db) -> None
             "engine": "codex", "model": codex_default, "effort": "",
             "permission_mode": codex_custom_permission, "fast_mode": "off"}
         assert h._paused_wire() == [1] and h.held == ["held prompt"]
+        assert not h.has_queued_turn(), "settings and a switch beside a paused prompt start no turn"
         # an engine upgrade must treat the queued switch target as busy work
         assert any(b["id"] == sid for b in runner.engine_blockers("codex"))
         assert any(b["id"] == sid for b in runner.engine_blockers("claude"))

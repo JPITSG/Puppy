@@ -201,8 +201,14 @@ source directory must be idle during refresh and apply. Other isolated tasks can
 continue running. External editors remain the user's responsibility; these
 working copies are not an OS security sandbox.
 
+Paused prompts in Main or another session on the project leave its files
+available for task creation, refresh, sync and manual or automatic apply.
+Settings changes and engine switches waiting alongside them stay in the
+queue. A prompt resumed during an operation waits for the project lock.
+The task's own queue must still be empty for review, refresh or apply.
+
 Creation does not wait for an idle project when Git says its work tree has no
-uncommitted changes. While a turn runs or a prompt waits in a queue anywhere in
+uncommitted changes. While a turn runs or an unpaused prompt or tool waits in
 the project, a fresh look at the repository (the Git mark's own check,
 published like a focus refresh) decides: with nothing staged, unstaged or
 untracked, the task starts from the last commit. Only this local state counts;
@@ -532,9 +538,10 @@ hidden. See `tests/status_bar_ui_test.js` and the status bar section of
 
 ### Starting a task beside a busy Main
 
-Apply and refresh require an idle local source project; task copies run
-together. Creation does too, except beside a turn running or queued in the
-project (`_project_busy`) when `_from_commit`'s fresh look
+Apply and refresh require an idle local source project. Task copies run
+together. `_project_busy` checks for running turns and uses
+`SessionHub.has_queued_turn()` for unpaused prompts and session tools.
+Creation can proceed beside such a turn when `_from_commit`'s fresh look
 (`session_git.refresh(parent, fresh=True)`, stored and published like a focus
 refresh) says `changes == 0` - the local state alone; unpushed commits never
 matter: then `_copy_project(root, path, committed=True)` keeps the clone's own
