@@ -56,7 +56,7 @@ IO_WORK = {
     ("puppy/browser_store.py", "_load_blocking"),  # one JSON file, bounded by its writer
     ("puppy/browser_store.py", "_save_blocking"),  # the same file
     ("puppy/runner.py", "uploads.store_tool_images"),  # pictures in memory, bounded, to Puppy's storage
-    ("puppy/shared_files.py", "shared"),          # one session's own share folder
+    ("puppy/shared_files.py", "listing"),         # one session's own share folder
 }
 # Threads made by hand: each has a reason that a pool would not serve.
 OWN_THREADS = {

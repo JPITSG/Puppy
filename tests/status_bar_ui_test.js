@@ -38,7 +38,8 @@ const context = vm.createContext({
   cancelSessionDrag() {}, cancelTabDrag() {}, positionContextMenu() {}, positionAnchoredMenu() {},
   backendSupportsEngineDefaults: () => false, backendSupportsSessionPinning: () => false,
   backendSupportsTaskRefresh: () => false, backendSupportsTaskAutoApply: () => false,
-  appendSessionTasksToggle() {}, sessionWorkspace: () => null, canMoveScratch: () => false,
+  appendSessionTasksToggle() {}, sharedFilesManagedOn: () => false,
+  sessionWorkspace: () => null, canMoveScratch: () => false,
   canMoveProject: () => false,
   titlePending: () => false, taskActivityTitle: () => "", promptStatusLabel: (text) => {
     const node = document.createElement("span"); node.textContent = text; return node;

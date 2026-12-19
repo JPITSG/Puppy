@@ -8,13 +8,14 @@ the read refused), how a share is stored (its own id form beside the uploads,
 private, the name the agent gave it, the same file answered again rather than
 copied, the caps per file, conversation and turn, never orphan-swept, moved to
 Main with a folded task, gone with its session), the routes on both runtimes
-(a download and nothing else: its headers, HEAD, ranges, refusals), a
-controller relaying a backend's file as a stream under its own headers
-whatever the backend says, the turn-bound bridge (its identity checks, the
-backup count held until the copy ends, the socket and the stdio MCP server),
-every driver carrying it, and a fixture engine speaking claude's stream-json
-through the real runner that calls the bridge's MCP server itself and links
-the file in its answer. No installed engine, network or model quota is used.
+(a download and nothing else: its headers, HEAD, ranges, refusals; what every
+conversation holds, and the user deleting from it), a controller relaying a
+backend's file as a stream under its own headers whatever the backend says, the
+turn-bound bridge (its identity checks, the backup count held until the copy
+ends, the socket and the stdio MCP server), every driver carrying it, and a
+fixture engine speaking claude's stream-json through the real runner that calls
+the bridge's MCP server itself and links the file in its answer. No installed
+engine, network or model quota is used.
 """
 from __future__ import annotations
 
@@ -453,6 +454,146 @@ async def runtime_contract(factory):
           "session alone, and deletes it with the session".format(app["puppy_role"]))
 
 
+class Watcher:
+    """A console's session socket, as far as a broadcast needs one."""
+
+    def __init__(self):
+        self.seen = []
+
+    async def send_json(self, payload):
+        self.seen.append(payload)
+
+
+async def management_contract(factory):
+    """The user sees what every conversation holds and deletes from it."""
+    app = factory()
+    app.on_startup.clear()
+    app.on_shutdown.clear()
+    app.on_cleanup.clear()
+    headers = {"X-Puppy-Token": TOKEN}
+    path = project("manage-" + app["puppy_role"])
+    async with TestClient(TestServer(app)) as client:
+        sid, task, other, empty = (
+            db.create_session(name, "claude", str(path), "", "", "", "default")
+            for name in ("Bracket design", "", "Nightly report", "Nothing shared"))
+        db.touch_session(other, archived=1)
+        try:
+            assert protocol.SHARED_FILES_MANAGE_CAPABILITY in protocol.execution_capabilities()
+            shares = []
+            for round_ in range(3):       # one name, shared again after each change
+                (path / "build" / "model.stl").write_bytes(STL * (round_ + 1))
+                shares.append(shared_files.share(sid, "build/model.stl"))
+                folder = shared_files._session_root(sid) / shares[-1]["id"]
+                os.utime(str(folder), (1000.0 + round_, 1000.0 + round_))
+            shares.append(shared_files.share(task, "build/model.stl"))
+            shares.append(shared_files.share(other, "build/model.stl", "report.pdf"))
+            first, second, third, of_task, of_other = [item["id"] for item in shares]
+
+            async def listed(session):
+                async with client.get("/api/sessions/{}/files".format(session), headers=headers) as response:
+                    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+                    return await response.json()
+
+            async def delete(session, body, status=200, **request):
+                async with client.post("/api/sessions/{}/files/delete".format(session), headers=headers,
+                                       **(request or {"json": body})) as response:
+                    assert response.status == status, (body, response.status, await response.text())
+                    return await response.json()
+
+            held = await listed(sid)
+            assert [item["id"] for item in held["files"]] == [third, second, first]
+            assert held["total"] == 3 and held["bytes"] == len(STL) * 6 and held["more"] is False
+            assert held["limit_bytes"] == shared_files.MAX_SESSION_BYTES
+            # every conversation that holds some, the fullest first, whatever its kind
+            from puppy import schedules, session_tasks
+            for route in ("/api/shared-files", "/api/sessions/{}/files".format(sid)):
+                async with client.get(route) as response:
+                    assert response.status == 401, "what is held is behind the sign-in"
+            with patch.object(session_tasks, "records", lambda: {task: {"parent": sid}}), \
+                    patch.object(schedules, "run_records", lambda: {other: {}}):
+                async with client.get("/api/shared-files", headers=headers) as response:
+                    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+                    view = await response.json()
+            mine = [entry for entry in view["sessions"] if entry["id"] in (sid, task, other, empty)]
+            assert mine == [
+                {"id": sid, "name": "Bracket design", "archived": False, "files": 3,
+                 "bytes": len(STL) * 6, "parent": None, "parent_name": "", "scheduled": False},
+                {"id": task, "name": "", "archived": False, "files": 1, "bytes": len(STL) * 3,
+                 "parent": sid, "parent_name": "Bracket design", "scheduled": False},
+                {"id": other, "name": "Nightly report", "archived": True, "files": 1,
+                 "bytes": len(STL) * 3, "parent": None, "parent_name": "", "scheduled": True},
+            ], mine
+            assert view["files"] == 5 and view["bytes"] == len(STL) * 12
+            assert view["limit_bytes"] == shared_files.MAX_SESSION_BYTES
+            # nothing but this session's own ids, each once, and nothing but ids
+            for body in ({}, {"ids": []}, {"ids": first}, {"ids": [first, first]}, {"ids": ["../" + first]},
+                         {"ids": [first[1:]]}, {"ids": [1]}, {"ids": [first], "all": True}, [first],
+                         {"ids": ["f" + "{:032x}".format(n) for n in range(shared_files.MAX_LISTED + 1)]}):
+                await delete(sid, body, 400)
+            await delete(sid, None, 400, data=b"not json")
+            await delete(999999, {"ids": [first]}, 404)
+            async with client.post("/api/sessions/{}/files/delete".format(sid), json={"ids": [first]}) as response:
+                assert response.status == 401
+            assert (await listed(sid))["total"] == 3, "a refused request deletes nothing"
+            for reason in ("backup", "restore"):
+                busy(client.server.app, reason)
+                await delete(sid, {"ids": [first]}, 503)
+            busy(client.server.app, None)
+            # two go, one of another session is not this one's to delete
+            watcher = Watcher()
+            runner.hub(sid).watchers.add(watcher)
+            answer = await delete(sid, {"ids": [first, of_task, second]})
+            assert answer["removed"] == [first, second] and answer["missing"] == [of_task]
+            assert answer["failed"] == [] and answer["total"] == 1 and answer["bytes"] == len(STL) * 3
+            assert [item["id"] for item in answer["files"]] == [third]
+            root = shared_files._session_root(sid)
+            assert sorted(child.name for child in root.iterdir()) == [third], "folders and all"
+            assert uploads._validated_upload_file(task, of_task).read_bytes() == STL * 3
+            await asyncio.sleep(0)
+            assert watcher.seen == [{"type": "shared_files_changed", "removed": [first, second]}]
+            async with client.get("/api/sessions/{}/files/{}".format(sid, first), headers=headers) as response:
+                assert response.status == 404
+            again = await delete(sid, {"ids": [first]})
+            assert again["removed"] == [] and again["missing"] == [first]
+            await asyncio.sleep(0)
+            assert len(watcher.seen) == 1, "nothing went, so nothing is announced"
+            # a deleted file shared again is a new copy, never the one that went
+            (path / "build" / "model.stl").write_bytes(STL)
+            fresh = shared_files.share(sid, "build/model.stl")
+            assert fresh["reused"] is False and fresh["id"] != first
+            # a folder that fails its checks is left alone and said so
+            odd = root / third / "extra"
+            odd.write_text("x")
+            answer = await delete(sid, {"ids": [third, fresh["id"]]})
+            assert answer["failed"] == [third] and answer["removed"] == [fresh["id"]]
+            assert (root / third / "model.stl").exists()
+            odd.unlink()
+            # beside a share still being copied it waits its turn, then says why
+            with patch.object(shared_files, "LOCK_SECONDS", 0.05), shared_files._session_lock(sid):
+                answer = await delete(sid, {"ids": [third]}, 409)
+            assert "still being shared" in answer["error"]
+            assert (await delete(sid, {"ids": [third]}))["total"] == 0
+            assert (await listed(sid))["bytes"] == 0
+            # what was freed can be shared into again, and the refusal says how
+            with patch.object(shared_files, "MAX_SESSION_BYTES", len(STL)):
+                kept = shared_files.share(sid, "build/model.stl")
+                (path / "build" / "model.stl").write_bytes(STL + b"2")
+                try:
+                    shared_files.share(sid, "build/model.stl")
+                    raise AssertionError("over the limit")
+                except shared_files.ShareError as exc:
+                    assert "ask the user to delete shared files" in str(exc), exc
+                await delete(sid, {"ids": [kept["id"]]})
+            assert shared_files.share(sid, "build/model.stl")["reused"] is False
+        finally:
+            for session in (sid, task, other, empty):
+                runner.drop_hub(session)
+                uploads.remove_session_storage(session)
+                db.delete_session(session)
+    print("PASS: {} lists what every conversation holds, the fullest first, and deletes exactly the "
+          "files named, never beside a backup or a copy, telling every open console".format(app["puppy_role"]))
+
+
 async def stub_backend():
     """A backend that says the wrong things: a page, inline, a cookie, a cut body."""
     seen = {}
@@ -546,6 +687,15 @@ async def proxy_contract():
                 assert response.headers["X-Content-Type-Options"] == "nosniff"
                 assert response.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
                 assert [item["id"] for item in (await response.json())["files"]] == [share["id"]]
+            async with client.get("/api/b/{}/shared-files".format(real), headers=headers) as response:
+                assert response.status == 200
+                assert [(entry["id"], entry["files"]) for entry in (await response.json())["sessions"]] == \
+                    [(sid, 1)]
+            async with client.post("/api/b/{}/sessions/{}/files/delete".format(real, sid), headers=headers,
+                                   json={"ids": [share["id"]]}) as response:
+                assert response.status == 200 and (await response.json())["removed"] == [share["id"]]
+            async with client.get(url, headers=headers) as response:
+                assert response.status == 404
             # whatever the backend says, this controller answers a download
             async with client.get("/api/b/{}/sessions/1/files/f1{}".format(hostile, "0" * 31),
                                   headers=headers) as response:
@@ -928,6 +1078,8 @@ async def main():
     test_reads()
     await runtime_contract(build_app)
     await runtime_contract(backend_app)
+    await management_contract(build_app)
+    await management_contract(backend_app)
     await proxy_contract()
     await bridge_contract()
     descriptors()

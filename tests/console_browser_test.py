@@ -3827,6 +3827,240 @@ async def shared_file_checks(instance):
           "file's own name and the gone one explains", flush=True)
 
 
+async def shared_files_sheet_checks(instance):
+    """The Shared files sheet and the Settings card, in real layout on a
+    desktop and a phone in both themes, over the node's own files. Real
+    presses open the sheet from the chat's session menu, tick a row by its
+    name, take a run with Shift, every file and every older copy, and move
+    nothing: the list, the line below it and the buttons stand where they
+    stood. The ticks share one column, a long list scrolls inside the sheet
+    with its rounded corners free of the thumb, and nothing spills sideways.
+    Delete asks first, in red, with the focus on Cancel, then takes exactly
+    the ticked files off the node's disk, marks their links in the chat as
+    gone and leaves the sheet open on what is left. The Settings card lists
+    the conversations that hold files, the fullest first, a row opens the
+    same sheet, and the card follows a deletion made in it."""
+    import tempfile
+    from puppy import shared_files
+    page = instance.page_session
+    sid = await evaluate(instance, "demoView.tab.sid")
+    other = next(s["id"] for s in db.list_sessions() if s["id"] != sid and s["name"] and
+                 s["name"] not in ("Card spacing", "Phone navigation"))
+    scratch = Path(tempfile.mkdtemp(prefix="puppy-share-sheet-"))
+    limit = shared_files.MAX_SESSION_BYTES
+    shared_files.MAX_SESSION_BYTES = 4 * 1024 * 1024
+
+    def put(session, name, size, at):
+        (scratch / name).write_bytes(os.urandom(size))
+        item = shared_files.share(session, str(scratch / name))
+        os.utime(str(shared_files._session_root(session) / item["id"]), (at, at))
+        return item["id"]
+
+    async def key(name, down):
+        await instance.call("Input.dispatchKeyEvent", {"type": "keyDown" if down else "keyUp", "key": name,
+            "code": name + "Left", "windowsVirtualKeyCode": 16, "modifiers": 8 if down else 0}, session=page)
+
+    async def click(expression, shift=False):
+        point = await evaluate(instance, """(async () => { const b = %s;
+            b.scrollIntoView({block: 'nearest'});
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const r = b.getBoundingClientRect(), x = r.left + Math.min(r.width / 2, 40), y = r.top + r.height / 2;
+            const hit = document.elementFromPoint(x, y);
+            return {x, y, hit: !!hit && (b.contains(hit) || hit.contains(b))}; })()""" % expression)
+        assert point["hit"], (expression, point)
+        for kind in ("mousePressed", "mouseReleased"):
+            await instance.call("Input.dispatchMouseEvent", {"type": kind, "x": point["x"], "y": point["y"],
+                "button": "left", "clickCount": 1, "modifiers": 8 if shift else 0}, session=page)
+
+    async def shot(name):
+        if os.environ.get("SHARE_SHOT"):
+            image = await instance.call("Page.captureScreenshot", {"format": "png"}, session=page)
+            Path(os.environ["SHARE_SHOT"], name + ".png").write_bytes(base64.b64decode(image["data"]))
+
+    async def size(width, height, mobile):
+        await instance.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height,
+            "deviceScaleFactor": 2 if mobile else 1, "mobile": mobile}, session=page)
+
+    now = time.time()
+    names = [("bracket.stl", 620_000, 9), ("bracket.stl", 640_000, 5), ("assembly guide.pdf", 310_000, 4),
+             ("bracket.stl", 655_000, 1)] + \
+        [("harbor-dashboard-phone-screenshots-dark-and-light-%02d.zip" % n, 90_000 + n * 1000, 12 + n) for n in range(10)]
+    ids = [put(sid, name, length, now - days * 86400 - 600) for name, length, days in names]
+    elsewhere = put(other, "notes.txt", 2048, now - 3600)
+    rows = "[...document.querySelectorAll('.shared-files-modal .sf-row')]"
+    ticked = rows + ".filter(r => r.querySelector('input').checked).map(r => r.querySelector('.sf-name').textContent)"
+    named = rows + ".find(r => r.querySelector('.sf-name').textContent === %s).querySelector('.sf-name')"
+    places = """(() => { const r = q => { const b = document.querySelector('.shared-files-modal ' + q).getBoundingClientRect();
+        return [b.left, b.top, b.width, b.height]; };
+        return [r('.shared-files-list'), r('.sf-picked'), r('#shared-files-close'), r('#shared-files-delete'),
+                r('.sf-older'), r('.sf-sort')]; })()"""
+    try:
+        await evaluate(instance, """(() => { closeDrawer(); activateTab(demoView.tab.id);
+            window.sheetAnswer = document.createElement('div');
+            sheetAnswer.appendChild(demoView.buildEventNode({kind: 'assistant', seq: 5, ts: 5, data: {text:
+                'The [first bracket](puppy-file:%s) and the [latest one](puppy-file:%s).'}}));
+            demoView.inner.appendChild(sheetAnswer); return true; })()""" % (ids[0], ids[3]))
+        await until(instance, "sheetAnswer.querySelectorAll('a.md-file[title^=Download]').length === 2")
+        await click("demoView.root.querySelector('.chat-head .icon-btn[aria-label=\"Session menu\"], "
+                    ".chat-head .chat-menu') || demoView.root.querySelector('.ch-menu')")
+        await until(instance, "[...document.querySelectorAll('.menu.dyn button')].some(b => b.textContent === 'Shared files')")
+        await click("[...document.querySelectorAll('.menu.dyn button')].find(b => b.textContent === 'Shared files')")
+        await until(instance, rows + ".length === 14")
+        assert await evaluate(instance, "document.activeElement.id") == "shared-files-close"
+        for width, height, mobile in ((1440, 900, False), (390, 844, True)):
+            await size(width, height, mobile)
+            for theme in ("dark", "light"):
+                label = (width, theme)
+                await evaluate(instance, "applyTheme(%s); true" % json.dumps(theme))
+                g = await evaluate(instance, """(() => { const m = document.querySelector('.shared-files-modal');
+                    const q = s => m.querySelector(s), list = q('.shared-files-list');
+                    const mid = n => { const b = n.getBoundingClientRect(); return b.left + b.width / 2; };
+                    const tall = n => { const b = n.getBoundingClientRect(); return b.top + b.height / 2; };
+                    const box = m.getBoundingClientRect();
+                    const rows = [...m.querySelectorAll('.sf-row')];
+                    return { facts: [...m.querySelectorAll('.ws-fact')].map(f => f.textContent),
+                        tone: q('.wsf-v').className, subject: q('.modal-subject').textContent,
+                        newest: rows.slice(0, 3).map(r => r.querySelector('.sf-name').textContent),
+                        older: rows.filter(r => r.textContent.includes('older copy')).length,
+                        columns: rows.map(r => mid(r.querySelector('input')) - mid(q('.sf-all'))),
+                        ends: new Set(rows.map(r => Math.round(r.querySelector('.sf-download').getBoundingClientRect().right))).size,
+                        scrolls: list.scrollHeight > list.clientHeight + 1, wide: list.scrollWidth > list.clientWidth,
+                        spills: m.scrollWidth > m.clientWidth || m.scrollHeight > m.clientHeight + 1,
+                        inside: box.top >= 0 && box.bottom <= innerHeight,
+                        track: getComputedStyle(list, '::-webkit-scrollbar-track').marginTop,
+                        radius: getComputedStyle(list).borderTopLeftRadius,
+                        level: Math.max(...rows.flatMap(r => ['input', '.sf-copy', '.sf-download']
+                            .map(s => Math.abs(tall(r.querySelector(s)) - tall(r))))),
+                        tools: Math.abs(tall(q('.sf-all')) - tall(q('.sf-older'))),
+                        sortWide: Math.abs(q('.sf-sort').getBoundingClientRect().width -
+                            list.getBoundingClientRect().width) < 1 }; })()""")
+                assert g["subject"] == "Harbor dashboard", (label, g)
+                assert g["facts"] == ["Stored3.0 MiB of 4.0 MiB", "Files14"] and g["tone"] == "wsf-v warn", (label, g)
+                assert g["level"] < 1.1 and g["tools"] < 1.1, ("each row on one centre", label, g)
+                assert g["sortWide"] is mobile, ("a phone's sort spans the list", label, g)
+                assert g["newest"] == ["bracket.stl", "assembly guide.pdf", "bracket.stl"] and g["older"] == 2, (label, g)
+                assert max(abs(x) for x in g["columns"]) < .6 and g["ends"] == 1, ("one column", label, g)
+                assert g["scrolls"] and not g["wide"] and not g["spills"] and g["inside"], (label, g)
+                assert g["track"] == g["radius"], ("the thumb keeps out of the corners", label, g)
+                # every way to tick, and nothing moves under any of them
+                before = await evaluate(instance, places)
+                assert await evaluate(instance, "document.querySelector('#shared-files-delete').disabled")
+                await click(rows + "[1].querySelector('.sf-name')")
+                assert await evaluate(instance, ticked) == ["assembly guide.pdf"], label
+                assert await evaluate(instance, "document.querySelector('.sf-all').indeterminate")
+                await key("Shift", True)
+                await click(rows + "[4].querySelector('.sf-name')", shift=True)
+                await key("Shift", False)
+                assert len(await evaluate(instance, ticked)) == 4, label
+                assert await evaluate(instance, "getSelection().toString()") == "", "a run selects no text"
+                assert await evaluate(instance, places) == before, label
+                await shot("sheet-%d-%s" % (width, theme))
+                await click("document.querySelector('.sf-all')")
+                assert len(await evaluate(instance, ticked)) == 14, label
+                await click("document.querySelector('.sf-older')")
+                assert await evaluate(instance, ticked) == ["bracket.stl"] * 2, label
+                assert (await evaluate(instance, "document.querySelector('.sf-picked').textContent")) == \
+                    "2 files selected · " + await evaluate(instance, "fmtBytes(1260000)"), label
+                assert await evaluate(instance, places) == before, label
+                await click("document.querySelector('.sf-all')")
+                await click("document.querySelector('.sf-all')")
+                assert await evaluate(instance, ticked) == [], label
+        await evaluate(instance, "applyTheme('dark'); true")
+        await size(1440, 900, False)
+        # sorted otherwise, the same files
+        await click("[...document.querySelectorAll('.sf-sort .seg-btn')][1]")
+        assert await evaluate(instance, rows + ".slice(0, 4).map(r => r.querySelector('.sf-sub').textContent"
+                              ".split(' · ')[0])") == [await evaluate(instance, "fmtBytes(%d)" % n)
+                                                        for n in (655000, 640000, 620000, 310000)]
+        await click("[...document.querySelectorAll('.sf-sort .seg-btn')][0]")
+        # Delete asks; Cancel keeps everything
+        await click("document.querySelector('.sf-older')")
+        await click("document.querySelector('#shared-files-delete')")
+        await until(instance, "document.querySelectorAll('.modal').length === 2")
+        asked = await evaluate(instance, """(() => { const m = [...document.querySelectorAll('.modal')].pop();
+            return [m.querySelector('h2').textContent, document.activeElement.textContent,
+                    m.querySelector('#mc-yes').className]; })()""")
+        assert asked == ["Delete 2 shared files?", "Cancel", "btn btn-danger btn-solid"], asked
+        await shot("sheet-confirm")
+        await click("document.querySelector('#mc-no')")
+        await until(instance, "document.querySelectorAll('.modal').length === 1")
+        assert len(shared_files.shared(sid)) == 14 and len(await evaluate(instance, ticked)) == 2
+        # then it deletes what was ticked, and only that
+        await click("document.querySelector('#shared-files-delete')")
+        await until(instance, "!!document.querySelector('#mc-yes')")
+        await click("document.querySelector('#mc-yes')")
+        await until(instance, rows + ".length === 12")
+        left = [item["id"] for item in shared_files.shared(sid)]
+        assert len(left) == 12 and ids[0] not in left and ids[1] not in left and ids[3] in left
+        assert await evaluate(instance, "[...document.querySelectorAll('.toast')].some(t => "
+                                        "t.textContent.includes('2 shared files deleted · 1.2 MiB freed'))")
+        assert await evaluate(instance, "[...sheetAnswer.querySelectorAll('a.md-file')].map(a => "
+                              "a.classList.contains('unavailable'))") == [True, False], "the chat's links say so"
+        assert await evaluate(instance, "document.querySelector('.sf-older').classList.contains('hidden') && "
+                              "document.querySelector('#shared-files-delete').disabled && "
+                              "document.activeElement.id === 'shared-files-close'")
+        # a file deleted elsewhere leaves the open sheet, announced by the node
+        gone = await evaluate(instance, "fetch('/api/sessions/%d/files/delete', {method: 'POST', headers: "
+                              "{'Content-Type': 'application/json'}, body: JSON.stringify({ids: ['%s']})})"
+                              ".then(r => r.status)" % (sid, ids[-1]))
+        assert gone == 200
+        await until(instance, rows + ".length === 11")
+        await click("document.querySelector('#shared-files-close')")
+        await until(instance, "!document.querySelector('.modal')")
+        # the Settings card: every conversation, the fullest first
+        await evaluate(instance, "openSettingsTab(); true")
+        card = "[...document.querySelectorAll('.shared-files-card .sf-session')]"
+        await until(instance, card + ".length >= 2")
+        for width, height, mobile in ((1440, 900, False), (390, 844, True)):
+            await size(width, height, mobile)
+            for theme in ("dark", "light"):
+                await evaluate(instance, "applyTheme(%s); closeDrawer(); document.querySelector('.shared-files-card')"
+                               ".scrollIntoView({block: 'center'}); true" % json.dumps(theme))
+                g = await evaluate(instance, """(() => { const c = document.querySelector('.shared-files-card');
+                    const rows = %s; return { names: rows.map(r => r.querySelector('.sf-name').textContent),
+                        subs: rows.map(r => r.querySelector('.sf-sub').textContent),
+                        total: c.querySelector('#shared-files-total').textContent,
+                        ends: new Set(rows.map(r => Math.round(r.querySelector('.sf-held').getBoundingClientRect().right))).size,
+                        wide: c.scrollWidth > c.clientWidth }; })()""" % card)
+                assert g["ends"] == 1 and not g["wide"], (width, theme, g)
+                assert "in 12 files · 2 conversations" in g["total"], g
+                assert "11 files" in g["subs"][0] and "1 file" in g["subs"][1], g
+                await shot("card-%d-%s" % (width, theme))
+        await evaluate(instance, "applyTheme('dark'); true")
+        await size(1440, 900, False)
+        await click(card + "[1]")
+        await until(instance, rows + ".length === 1")
+        await click(named % json.dumps("notes.txt"))
+        await click("document.querySelector('#shared-files-delete')")
+        await until(instance, "!!document.querySelector('#mc-yes')")
+        assert await evaluate(instance, "[...document.querySelectorAll('.modal')].pop().querySelector("
+                              "'.modal-subject').textContent") == "notes.txt"
+        await click("document.querySelector('#mc-yes')")
+        await until(instance, "document.querySelector('.shared-files-modal .shared-files-list').textContent === "
+                              "'No shared files'")
+        assert shared_files.shared(other) == [] and elsewhere
+        await until(instance, card + ".length === 1")
+        # Back closes the sheet, Forward opens it afresh on the same conversation
+        await evaluate(instance, "history.back(); true")
+        await until(instance, "!document.querySelector('.modal')")
+        await evaluate(instance, "history.forward(); true")
+        await until(instance, "!!document.querySelector('.shared-files-modal')")
+        await evaluate(instance, "modalStack[modalStack.length - 1].close(); true")
+    finally:
+        shared_files.MAX_SESSION_BYTES = limit
+        await size(1440, 900, False)
+        await evaluate(instance, """(() => { while (modalStack.length) modalStack[modalStack.length - 1].close();
+            closeAllMenus(null); if (window.sheetAnswer) sheetAnswer.remove(); delete window.sheetAnswer;
+            applyTheme('dark'); closeTab('settings'); activateTab(demoView.tab.id); return true; })()""")
+        shutil.rmtree(str(scratch), ignore_errors=True)
+        for session in (sid, other):
+            shared_files.remove(session, [item["id"] for item in shared_files.shared(session)])
+    print("PASS: the Shared files sheet opens from the session menu on a desktop and a phone in both themes, "
+          "ticks by row, run, all and older copies without moving anything, deletes exactly the ticked files "
+          "behind a red confirm and marks their links gone; the Settings card lists the conversations that "
+          "hold files, opens the same sheet and follows its deletions", flush=True)
+
+
 async def prompt_gutter_checks(instance):
     """The prompt gutter in real layout. A session longer than the page, its
     first prompts not loaded: a pin level with every prompt on the page,
@@ -13687,6 +13921,7 @@ async def main(args):
                 return
             if args.shared_files_only:
                 await shared_file_checks(instances[0])
+                await shared_files_sheet_checks(instances[0])
                 return
             if args.previews_only:
                 await preview_checks(instances[0], sid)
@@ -13735,6 +13970,7 @@ async def main(args):
             await image_original_checks(instances[0], sid)
             await tool_image_checks(instances[0])
             await shared_file_checks(instances[0])
+            await shared_files_sheet_checks(instances[0])
             await preview_checks(instances[0], sid)
             await avif_attachment_checks(instances[0])
             await upload_progress_checks(instances[0])

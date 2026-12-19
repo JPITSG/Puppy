@@ -27,9 +27,11 @@ Least privilege, in order:
   file can never run on the console's origin.  A controller relaying a
   backend's file imposes the same headers itself (``backends``).
 
-A share lives and dies with its session - deleted with it, carried in its
-backups like any upload, moved to Main when a task is folded into it - and the
-orphan sweep never takes one, because its id is not an upload id.
+A share lives until the user deletes it or its session is deleted, is carried
+in backups like any upload and moved to Main when a task is folded into it; the
+orphan sweep never takes one, because its id is not an upload id.  Only the
+user deletes one, from the console's Shared files: the agent's bridge has no
+such tool.
 """
 from __future__ import annotations
 
@@ -51,7 +53,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from puppy import config, db, uploads, workers
+from puppy import config, db, operations, uploads, workers
 
 log = logging.getLogger("puppy.shared_files")
 
@@ -61,7 +63,7 @@ MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_SESSION_BYTES = 1024 * 1024 * 1024
 MAX_TURN_SHARES = 20
 MAX_PATH_CHARS = 4096
-MAX_LISTED = 500
+MAX_LISTED = 2000
 COPY_CHUNK = 1024 * 1024
 LOCK_SECONDS = 20.0
 # Never shared even from a session working there: the kernel's views and the
@@ -346,6 +348,11 @@ def _recalled(session_id: int, file_id: str):
     return (known if known and known["copy"] == copy else None), (path, copy)
 
 
+def _forget(session_id: int, file_id: str) -> None:
+    with _known_lock:
+        _known.pop((int(session_id), file_id), None)
+
+
 def _share_digest(session_id: int, file_id: str):
     """A share's SHA-256: remembered, or read once and remembered."""
     known, stored = _recalled(session_id, file_id)
@@ -548,8 +555,82 @@ def share(session_id: int, path, name=None, turn: str = "") -> dict:
 
 def _session_full(held: int) -> str:
     return ("this conversation already holds {} of shared files, and one conversation may "
-            "hold {}; share a smaller file, or continue in a new session".format(
+            "hold {}; ask the user to delete shared files they no longer need (Shared files in "
+            "the session's menu), or share a smaller file".format(
                 _size(held), _size(MAX_SESSION_BYTES)))
+
+
+def listing(session_id: int) -> dict:
+    """A session's shares as the console reads them: the newest first, with
+    what they all take and what the session may hold."""
+    files = shared(session_id)
+    return {"files": files[:MAX_LISTED], "more": len(files) > MAX_LISTED,
+            "total": len(files), "bytes": sum(item["size"] for item in files),
+            "limit_bytes": MAX_SESSION_BYTES}
+
+
+def remove(session_id: int, ids) -> dict:
+    """Delete the named shares of one session; blocking, so run off the loop.
+
+    Held under the session's own lock, so never beside a share that is being
+    copied or compared. Each id is answered for: ``removed``, ``missing`` when
+    the session holds no such share (it was deleted before, perhaps from
+    another window) or ``failed`` when its storage did not pass the checks or
+    would not go, which leaves the file where it is.
+    """
+    removed, missing, failed = [], [], []
+    with _session_lock(session_id):
+        for file_id in ids:
+            if not FILE_ID.fullmatch(str(file_id)):
+                raise ValueError("invalid shared file id")
+            try:
+                target = uploads._validated_upload_file(int(session_id), file_id)
+                target.unlink()
+            except FileNotFoundError:
+                missing.append(file_id)
+                continue
+            except OSError as exc:
+                log.warning("session %s shared file %s could not be deleted: %s",
+                            session_id, file_id, exc)
+                failed.append(file_id)
+                continue
+            removed.append(file_id)
+            _forget(session_id, file_id)
+            try:
+                target.parent.rmdir()
+            except OSError as exc:
+                log.warning("session %s empty shared file folder %s stayed: %s",
+                            session_id, file_id, exc)
+        answer = listing(session_id)
+    if removed:
+        log.info("session %s: %d shared file(s) deleted", session_id, len(removed))
+    return dict(answer, removed=removed, missing=missing, failed=failed)
+
+
+def overview() -> dict:
+    """Every session of this node that holds shares, the most bytes first:
+    ordinary ones, tasks (with their Main), archived ones and the runs of
+    schedules, which no list shows and whose files would otherwise be out of
+    reach."""
+    from puppy import schedules, session_tasks
+    rows = {int(row["id"]): row for row in db.query("SELECT id,name,archived FROM sessions")}
+    tasks, runs = session_tasks.records(), schedules.run_records()
+    held = []
+    for sid, row in rows.items():
+        files = shared(sid)
+        if not files:
+            continue
+        entry = {"id": sid, "name": row["name"] or "", "archived": bool(row["archived"]),
+                 "files": len(files), "bytes": sum(item["size"] for item in files),
+                 "parent": None, "parent_name": "", "scheduled": sid in runs}
+        if sid in tasks:
+            parent = rows.get(tasks[sid]["parent"])
+            entry["parent"] = tasks[sid]["parent"]
+            entry["parent_name"] = (parent["name"] if parent else "") or ""
+        held.append(entry)
+    held.sort(key=lambda entry: (-entry["bytes"], entry["id"]))
+    return {"sessions": held, "files": sum(entry["files"] for entry in held),
+            "bytes": sum(entry["bytes"] for entry in held), "limit_bytes": MAX_SESSION_BYTES}
 
 
 def adopt(source_id: int, target_id: int) -> int:
@@ -620,13 +701,50 @@ async def h_list(request: web.Request):
     session_id = int(request.match_info["sid"])
     if db.get_session(session_id) is None:
         return web.json_response({"error": "session not found"}, status=404)
-    files = await workers.io.run(shared, session_id)
-    return web.json_response({"files": files[:MAX_LISTED], "more": len(files) > MAX_LISTED},
+    return web.json_response(await workers.io.run(listing, session_id),
+                             headers={"Cache-Control": "no-store"})
+
+
+async def h_delete(request: web.Request):
+    """Delete the shares the user picked. A change like any other: refused
+    while a backup or restore runs, and a backup never starts beside it."""
+    session_id = int(request.match_info["sid"])
+    if db.get_session(session_id) is None:
+        return web.json_response({"error": "session not found"}, status=404)
+    if request.app.get("puppy_snapshot_busy"):
+        return web.json_response({"error": "a Puppy backup or restore is in progress"},
+                                 status=503)
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    ids = body.get("ids") if isinstance(body, dict) and set(body) == {"ids"} else None
+    if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_LISTED or \
+            not all(isinstance(item, str) and FILE_ID.fullmatch(item) for item in ids) or \
+            len(set(ids)) != len(ids):
+        return web.json_response({"error": "name the shared files to delete"}, status=400)
+    try:
+        answer = await operations.to_thread(remove, session_id, ids)
+    except ShareError as exc:
+        return web.json_response({"error": str(exc)}, status=409)
+    if answer["removed"]:
+        from puppy import runner
+        # every open console marks the links it drew to them as gone
+        runner.hub(session_id).broadcast({"type": "shared_files_changed",
+                                          "removed": answer["removed"]})
+    return web.json_response(answer, headers={"Cache-Control": "no-store"})
+
+
+async def h_overview(request: web.Request):
+    # every session's folder: it grows with the node, so not among the pages
+    return web.json_response(await workers.jobs.run(overview),
                              headers={"Cache-Control": "no-store"})
 
 
 def register(app: web.Application) -> None:
+    app.router.add_get("/api/shared-files", h_overview)
     app.router.add_get("/api/sessions/{sid:\\d+}/files", h_list)
+    app.router.add_post("/api/sessions/{sid:\\d+}/files/delete", h_delete)
     app.router.add_get("/api/sessions/{sid:\\d+}/files/{file_id:f[0-9a-f]{32}}", h_download)
 
     async def on_startup(_app):

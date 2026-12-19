@@ -188,8 +188,15 @@ still contain a value written before that release.
   content policy and `private, no-store`. A share is an `f<32 hex>` one-file
   directory beside the session's uploads, never orphan-swept, deleted with the
   session and carried in its backups. A controller streams a backend's share
-  and imposes the download headers itself. No event, database or snapshot
-  shape changes. See [Shared files](shared-files.md).
+  and imposes the download headers itself. No database or snapshot shape
+  changes. See [Shared files](shared-files.md).
+- `shared-files-manage` adds POST `/api/sessions/{sid}/files/delete` (`{ids}`:
+  one to 2000 different share ids; answers `removed`, `missing` and `failed`
+  beside the fresh list), GET `/api/shared-files` (every session holding shares,
+  the most bytes first) and `total`, `bytes` and `limit_bytes` in the session's
+  list. A deletion sends the session's sockets an ephemeral
+  `shared_files_changed` event with the `removed` ids. No database, config or
+  snapshot shape changes.
 - Session reordering requires both starting-order and pin-cohort compare tokens.
   `session-order-recency` adds durable `order_at` timestamps for merging the
   sidebar across backends below all pins, and an optional `expected_recency`

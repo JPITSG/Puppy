@@ -15,6 +15,7 @@ const document = new FakeDocument();
 const state = { views: {}, nodeCapabilities: ["session-task-refresh"],
   backends: [{ id: 7, capabilities: ["session-task-refresh"] }] };
 let reviewed;
+const shared = [];
 let complete, fail;
 const requests = [], notices = [];
 const context = vm.createContext({
@@ -26,6 +27,8 @@ const context = vm.createContext({
   sessionViewShowsMeta: () => true, setSessionShowsMeta() {}, appendSessionTasksToggle() {},
   sessionWorkspace: () => null, isScratchWorkspace: () => true, findSessionMeta: () => null,
   positionAnchoredMenu() {},
+  sharedFilesManagedOn: bid => bid === 0,
+  modalSharedFiles: (bid, session) => shared.push([bid, session.id]),
   modalReviewTask: (workspace, session) => { reviewed = { workspace, session }; },
   api: (bid, path, opts) => new Promise((resolve, reject) => {
     requests.push({ bid, path, opts }); complete = resolve; fail = reject;
@@ -59,6 +62,15 @@ for (const bid of [0, 7]) {
   const anchor = document.createElement("button");
   document.body.appendChild(anchor);
   view.showMenu(anchor);
+  /* a task has shared files of its own, offered where the node can delete them */
+  const files = view.taskReviewMenuButton.parentNode.children.find(row => row.textContent === "Shared files");
+  assert.equal(!!files, bid === 0);
+  if (files) {
+    files.click();
+    assert.deepEqual(shared.pop(), [0, 12]);
+    assert.equal(files.isConnected, false, "click closes the menu");
+    view.showMenu(anchor);
+  }
   const button = view.taskReviewMenuButton;
   const refresh = view.taskRefreshMenuButton;
   assert.ok(refresh);

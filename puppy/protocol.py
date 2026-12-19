@@ -79,6 +79,10 @@ TOOL_IMAGE_FILES_CAPABILITY = "session-tool-image-files"
 # bridge); GET|HEAD /api/sessions/{sid}/files/{id} serves it back only as a
 # download, and GET /api/sessions/{sid}/files lists a session's shares.
 SHARED_FILES_CAPABILITY = "session-shared-files"
+# The user deletes what agents shared: POST /api/sessions/{sid}/files/delete
+# takes the ids, GET /api/shared-files lists every session holding shares with
+# their sizes, and the session's own list says what it holds and may hold.
+SHARED_FILES_MANAGE_CAPABILITY = "shared-files-manage"
 # An agent shows a folder it built (the turn-bound puppy_preview bridge): GET
 # /api/sessions/{sid}/previews lists a session's previews with their secret
 # tokens, DELETE .../previews/{id} ends one, and GET /api/previews/{token}/
@@ -425,6 +429,7 @@ BASE_CAPABILITIES = (
     UPLOAD_ORIGINALS_CAPABILITY,
     TOOL_IMAGE_FILES_CAPABILITY,
     SHARED_FILES_CAPABILITY,
+    SHARED_FILES_MANAGE_CAPABILITY,
     PREVIEWS_CAPABILITY,
     ENGINE_AUTO_UPGRADE_CAPABILITY,
     ENGINE_DEFAULTS_CAPABILITY,

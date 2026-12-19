@@ -837,17 +837,21 @@ system locations), the storage (ids, modes, names, reuse, every byte read once -
 an untouched file not at all, a coarse clock's tick read again, an earlier share
 once a process - the three caps, parallel shares, a failed write, the orphan
 sweep, `adopt`), both runtimes' routes with their exact headers, HEAD and
-ranges, a controller streaming a real headless backend's share and a hostile
-stub's (wrong headers, a large body, cuts with and without a length, an
+ranges, what every conversation holds and the user's deletions on both runtimes
+(the ids a request may name, another session's files, a backup, a copy in
+progress, a folder that fails its checks, the announcement), a controller
+streaming a real headless backend's share and a hostile stub's (wrong headers, a large body, cuts with and without a length, an
 unreachable node), the bridge (identity, refusals, the backup count held for a
 copy the request stopped waiting for, its socket, the stdio MCP server), every
 driver's descriptor, and a fixture engine that calls the bridge's MCP server
 itself through the real runner.
 
 `tests/session_tasks_test.py`'s fold flow moves a task's share to Main. `node
-tests/shared_files_ui_test.js` runs the console's side against the fake DOM;
+tests/shared_files_ui_test.js` runs the console's side against the fake DOM,
+the Settings card over reachable, older and unreachable backends included;
 `python3 tests/console_browser_test.py --shared-files-only` measures it on a
-desktop and a phone in both themes and downloads byte for byte by real clicks
+desktop and a phone in both themes, downloads byte for byte by real clicks and
+drives the Shared files sheet and the Settings card with real presses
 (`SHARE_SHOT=<dir>` saves its screenshots). No engine, network or quota.
 
 ## Previews

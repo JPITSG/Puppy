@@ -677,7 +677,12 @@ result, and a link whose file has since gone reads as unavailable. Copies stay
 with the session's other files: deleted with it, carried in its backups, and
 moved into Main when a task is folded into it. One file may be up to 256 MiB, a
 conversation may hold 1 GiB of them and a turn may share 20; sharing the same
-unchanged file again reuses its copy. A file is read once, hashed while it is
+unchanged file again reuses its copy. **Shared files** in the session's menu
+lists what a conversation holds, newest first, with how much of its 1 GiB is
+used: tick files one by one, as a run with Shift, all at once or every older
+copy of a name that was shared again, and delete them behind one confirm. Their
+links then read as unavailable; the project's own files stay. Settings → **Shared
+files** lists every conversation that holds some. A file is read once, hashed while it is
 copied, and one shared before and untouched since is not read again at all. Puppy's own data folder, the engines'
 CLI homes, the hidden files and folders directly in the home folder (where
 sign-ins and keys live) and system locations such as `/etc/shadow` or `/proc`
@@ -1593,6 +1598,10 @@ backend name stays readable; long button labels wrap within the button.
   never assigned to the current login.
 - **File uploads** – the per-file attachment limit on each backend: 8 MiB by
   default, configurable from 0 to 1024 MiB; **0 disables uploads**.
+- **Shared files** – every conversation holding files its agents shared, on this
+  instance and each connected backend, the fullest first, with tasks, archived
+  sessions and scheduled runs included; a row opens that conversation's files to
+  delete what is no longer needed.
 - **Completion alerts** – success and failure commands, their shared backend,
   and a test button for each outcome. The enabled switch and sidebar bell
   control both commands; tests run the entered draft even while alerts are off.
@@ -1778,8 +1787,8 @@ node tests/compaction_card_ui_test.js # every compaction as one card, its rows f
 python3 tests/tool_images_test.py    # tool pictures: the reader, each driver, storage, both runtimes
 python3 tests/upload_originals_test.py # the picture under a marked copy: storage, sweeps, tasks, both runtimes
 node tests/image_viewer_ui_test.js   # the image viewer, and the pictures on tool cards
-python3 tests/shared_files_test.py   # files an agent shares: what may be shared, storage, routes, the relay, the tool
-node tests/shared_files_ui_test.js   # shared-file links in answers and on the share tool's card
+python3 tests/shared_files_test.py   # files an agent shares: what may be shared, storage, routes, deleting, the relay, the tool
+node tests/shared_files_ui_test.js   # shared-file links in answers and on the share tool's card, and Settings' list
 python3 tests/previews_test.py       # previews: what may be shown, the record, serving, the relay, the bridge
 node tests/previews_ui_test.js       # preview tabs, announcements, links, the pane and kept-alive frames
 node tests/session_request_ui_test.js # the session request and workflow sheet

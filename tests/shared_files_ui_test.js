@@ -4,7 +4,9 @@
    session and as plain words where they have none, named and sized by one
    read of the session's shares, unavailable once its file is gone, explained
    rather than followed when it cannot work, and a chip on the share tool's
-   own card. No browser, engine, network or quota. */
+   own card. Deleted files are announced once to the links, the open sheet and
+   the Settings card, which lists every backend's conversations and says which
+   backends it could not ask. No browser, engine, network or quota. */
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -38,8 +40,12 @@ const toasts = [];
 const reads = [];
 let answer = null;
 const state = {backends: [], remoteOk: {}, instance: "desk"};
+const opened = [];
 const context = vm.createContext({
-  document, Map, Set, URL, console, state,
+  document, Map, Set, URL, console, state, setTimeout, clearTimeout,
+  findSessionMeta: (bid, sid) => bid === 0 && sid === 7 ? {id: 7, name: "Bracket design", cwd: "/w"} : null,
+  remoteAvailability: bid => state.remoteOk[bid] === true ? "ok" : state.remoteOk[bid] === false ? "bad" : "pending",
+  modalSharedFiles: (bid, s) => opened.push([bid, s]),
   downloadIcon: icon,
   toast: (text, tone) => toasts.push([text, tone]),
   api: (bid, route, options) => {
@@ -66,7 +72,12 @@ vm.runInContext([
   between("function decorateMarkdownLinks(", "/* The same problem one step worse"),
   between("/* ================= files an agent shares", "const PLAIN_CODE_LANGS"),
   between("function fillToolResultInto(", "/* ================= tool images"),
-  "globalThis.sharedFileSessions = sharedFileSessions; globalThis.MD_URI_PATTERN = MD_URI_PATTERN;",
+  between("function nodeHasCapability(", "/* A task the node applies to Main"),
+  between("function sharedFileOlderCopies(", "const SHARED_FILE_SORTS"),
+  between("function backendStateNote(", "function engineStatusText("),
+  "globalThis.settingsCard = {" + between("  sharedFilesCard() {", "  /* One size for every session of every backend") + "};",
+  "globalThis.sharedFileSessions = sharedFileSessions; globalThis.MD_URI_PATTERN = MD_URI_PATTERN;" +
+    "globalThis.sharedFilesWatchers = sharedFilesWatchers;",
 ].join("\n"), context);
 
 const ID = "f" + "0123456789abcdef".repeat(2);
@@ -292,4 +303,115 @@ const reset = () => {
   }
   console.log("PASS: the share tool's card offers its file in the head and under the result, by its " +
               "stored name, and no other tool's output does");
+
+  /* The files a conversation holds, read for its links, its sheet and the card. */
+  const held = context.sharedFilesHeld;
+  const mib = 1024 * 1024;
+  assert.deepEqual({...held({bytes: 100 * mib, limit: 1024 * mib})}, {text: "100.0 MiB of 1.0 GiB", tone: ""});
+  assert.deepEqual({...held({bytes: 800 * mib, limit: 1024 * mib})}, {text: "800.0 MiB of 1.0 GiB", tone: "warn"});
+  assert.deepEqual({...held({bytes: 1000 * mib, limit: 1024 * mib})},
+    {text: "1000.0 MiB of 1.0 GiB · almost full", tone: "bad"});
+  assert.deepEqual({...held({bytes: 1030 * mib, limit: 1024 * mib})}, {text: "1.0 GiB of 1.0 GiB · full", tone: "bad"});
+  const copies = context.sharedFileOlderCopies([
+    {id: "d", name: "plan.pdf"}, {id: "c", name: "model.stl"}, {id: "b", name: "Model.stl"}, {id: "a", name: "model.stl"}]);
+  assert.deepEqual([...copies], ["a"], "only a name met again, to the letter, is an older copy");
+
+  /* A deletion reaches every link, the open sheet and the card - once. */
+  reset();
+  const both = bubble(`<a href="puppy-file:${ID}">a</a> <a href="puppy-file:${OTHER}">b</a>`);
+  context.decorateMarkdownLinks(both, {bid: 0, sid: 7});
+  await settle();
+  reads[0].resolve({files: [{id: ID, name: "a.stl", size: 1, created_at: 2}, {id: OTHER, name: "b.stl", size: 1, created_at: 1}],
+                    more: true, total: 2400, bytes: 4096, limit_bytes: 8192});
+  await settle();
+  const stored = context.sharedFileSessions.get("0:7");
+  assert.deepEqual({...stored.held}, {total: 2400, bytes: 4096, limit: 8192});
+  let sheetReads = 0, cardReads = 0;
+  stored.sheet = {read: () => { sheetReads += 1; }, render() {}};
+  const watcher = () => { cardReads += 1; };
+  context.sharedFilesWatchers.add(watcher);
+  context.sharedFilesRemoved(0, 7, [ID, "../x", null]);
+  const [first, second] = both.querySelectorAll("a.md-file");
+  assert.ok(first.classList.contains("unavailable") && !first.getAttribute("href"), "gone even from a list cut short");
+  assert.ok(!second.classList.contains("unavailable"));
+  assert.deepEqual([sheetReads, cardReads], [1, 1]);
+  context.sharedFilesRemoved(0, 7, [ID]);
+  context.sharedFilesRemoved(0, 7, undefined);
+  assert.deepEqual([sheetReads, cardReads], [1, 1], "heard again, it is no news");
+  const late = bubble(`<a href="puppy-file:${ID}">a</a>`);
+  context.decorateMarkdownLinks(late, {bid: 0, sid: 7});
+  await settle();
+  assert.equal(reads.length, 1, "a file known to be gone is asked about no more");
+  assert.ok(late.querySelector("a.md-file").classList.contains("unavailable"));
+  context.noteSharedFiles(stored, {files: [{id: ID, name: "a.stl", size: 1, created_at: 2}], more: false});
+  assert.ok(!first.classList.contains("unavailable"), "a restored file is there again");
+  context.sharedFilesWatchers.delete(watcher);
+  stored.sheet = null;
+  console.log("PASS: a deleted file is gone from its links, the open sheet and the card at once, announced once");
+
+  /* The card: every backend's conversations in one order, and who was not asked. */
+  reset();
+  state.nodeCapabilities = ["shared-files-manage"];
+  state.backends = [
+    {id: 3, name: "build-node", capabilities: ["shared-files-manage"]},
+    {id: 4, name: "old-node", capabilities: ["session-shared-files"]},
+    {id: 5, name: "away-node", capabilities: ["shared-files-manage"]},
+    {id: 6, name: "new-node", capabilities: []}];
+  state.remoteOk = {3: true, 4: true, 5: false};
+  const view = Object.assign(Object.create(context.settingsCard), {sharedFilesSync: null, sharedFilesRetire: null});
+  const box2 = view.sharedFilesCard();
+  document.body.appendChild(box2);
+  const rowsOf = () => box2.querySelectorAll(".sf-session").map(row => [row.querySelector(".sf-name").textContent,
+    row.querySelector(".sf-sub").textContent, row.querySelector(".sf-held").textContent, row.querySelector(".sf-held").className]);
+  const total = () => box2.querySelector("#shared-files-total").textContent;
+  const notesOf = () => box2.querySelector(".shared-files-notes").children.map(note => note.textContent);
+  view.sharedFilesSync();
+  assert.deepEqual(reads.map(read => [read.bid, read.route]), [[0, "shared-files"], [3, "shared-files"]],
+    "only who can be asked is asked");
+  assert.equal(total(), "Reading…");
+  view.sharedFilesSync();
+  assert.equal(reads.length, 2, "a status tick with the same backends asks nothing");
+  reads[0].resolve({sessions: [
+    {id: 7, name: "Bracket design", archived: false, files: 2, bytes: 1000 * mib, parent: null, parent_name: "", scheduled: false},
+    {id: 9, name: "", archived: false, files: 1, bytes: 10, parent: 7, parent_name: "Bracket design", scheduled: false}],
+    files: 3, bytes: 1000 * mib + 10, limit_bytes: 1024 * mib});
+  reads[1].resolve({sessions: [
+    {id: 2, name: "Nightly report", archived: true, files: 1, bytes: 5 * mib, parent: null, parent_name: "", scheduled: true}],
+    files: 1, bytes: 5 * mib, limit_bytes: 1024 * mib});
+  await settle();
+  await settle();
+  assert.deepEqual(rowsOf(), [
+    ["Bracket design", "desk · 2 files", "1000.0 MiB", "state-word sf-held bad"],
+    ["Nightly report", "build-node · 1 file · scheduled run · archived", "5.0 MiB", "state-word sf-held"],
+    ["Task 9", "desk · 1 file · task of Bracket design", "10 B", "state-word sf-held"]]);
+  assert.equal(total(), "1005.0 MiB in 4 files · 3 conversations");
+  assert.deepEqual(notesOf(), ["old-node: Backend upgrade required", "away-node: Backend unavailable",
+    "new-node: Checking backend…"]);
+  box2.querySelectorAll(".sf-session").forEach(row => row.onclick());
+  assert.deepEqual(opened.map(([bid, s]) => [bid, s.id, s.name]),
+    [[0, 7, "Bracket design"], [3, 2, "Nightly report"], [0, 9, "Task 9"]],
+    "a row opens its conversation, one no list shows included");
+  /* a backend that goes takes its rows with it; one that fails says why and keeps what it said */
+  state.remoteOk[3] = false;
+  view.sharedFilesSync();
+  assert.deepEqual(rowsOf().map(row => row[0]), ["Bracket design", "Task 9"]);
+  assert.equal(reads.length, 3);
+  reads[2].reject(new Error("request timed out"));
+  await settle();
+  await settle();
+  assert.deepEqual(rowsOf().map(row => row[0]), ["Bracket design", "Task 9"]);
+  assert.equal(notesOf()[0], "desk: request timed out");
+  view.sharedFilesSync(true);
+  reads[3].resolve({sessions: [], files: 0, bytes: 0, limit_bytes: 1024 * mib});
+  await settle();
+  await settle();
+  assert.equal(total(), "No shared files");
+  assert.ok(box2.querySelector(".shared-files-list").classList.contains("hidden"));
+  assert.equal(context.sharedFilesWatchers.size, 1);
+  view.sharedFilesRetire();
+  assert.equal(context.sharedFilesWatchers.size, 0);
+  view.sharedFilesSync(true);
+  assert.equal(reads.length, 4, "a card that is gone reads nothing");
+  console.log("PASS: the Settings card lists every reachable backend's conversations, the fullest first, names those " +
+              "it could not ask, and follows backends as they come and go");
 })().catch(error => { console.error(error); process.exit(1); });

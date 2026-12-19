@@ -1466,14 +1466,18 @@ entries directly in the home folder and system locations are refused; the path
 is opened without following a symbolic link anywhere; a file is at most 256
 MiB, a session holds at most 1 GiB and a turn shares at most 20.
 `GET /api/sessions/{sid}/files` lists a session's shares (`{files: [{id, name,
-size, created_at}], more}`, newest first, at most 500) and `GET|HEAD
+size, created_at}], more, total, bytes, limit_bytes}`, newest first, at most
+2000) and `GET|HEAD
 /api/sessions/{sid}/files/{id}` serves one only as a download:
 `application/octet-stream`, `Content-Disposition: attachment` with the UTF-8
 name, `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
 `private, no-store`, ranges supported. Shares are never orphan-swept, go with
 the session's storage and its backups, and move to Main when a task is folded.
 A controller relays a backend's share as a stream and imposes those download
-headers itself.
+headers itself. The additive `shared-files-manage` capability lets the user
+delete them: `POST /api/sessions/{sid}/files/delete` takes `{ids}` and answers
+which were `removed`, `missing` or `failed` beside the fresh list, and `GET
+/api/shared-files` lists every session that holds shares, the most bytes first.
 
 The additive `session-previews` capability covers previews: a folder an agent
 built (a page, a model viewer, a diagram) shown to the user in a tab beside the

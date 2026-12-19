@@ -3378,7 +3378,9 @@ function decorateMarkdownImages(root) {
    the URL but numbers and the checked id. One read of the session's shares
    (`GET sessions/{sid}/files`) gives every link its name and size and shows a
    link whose file is gone - or never was - as unavailable instead of a failed
-   download; it is read again only for an id it did not know yet. */
+   download; it is read again only for an id it did not know yet. The user
+   deletes shares in the Shared files sheet (modalSharedFiles), which reads
+   and shows the same record. */
 const SHARED_FILE_ID = /^f[0-9a-f]{32}$/;
 const SHARED_FILE_LINK = /^puppy-file:(f[0-9a-f]{32})$/;
 const SHARED_FILE_MENTION = /\[((?:\\.|[^\]\\\n]){0,400})\]\(puppy-file:(f[0-9a-f]{32})\)/g;
@@ -3390,6 +3392,10 @@ function sharedFilesEnabledFor(bid) {
   return !!backend && backendHasCapability(backend, "session-shared-files");
 }
 
+function sharedFilesManagedOn(bid) {
+  return nodeHasCapability(bid, "shared-files-manage");
+}
+
 function sharedFileUrl(bid, sid, id) {
   return apiPath(bid, `sessions/${sid}/files/${id}`);
 }
@@ -3398,8 +3404,8 @@ function sharedFileRecord(bid, sid) {
   const key = `${bid}:${sid}`;
   let record = sharedFileSessions.get(key);
   if (!record) {
-    record = { bid, sid, files: null, more: false, links: new Set(), wanted: new Set(), tried: new Set(),
-      loading: false, queued: false };
+    record = { bid, sid, files: null, more: false, held: null, links: new Set(), wanted: new Set(),
+      tried: new Set(), gone: new Set(), loading: false, queued: false, sheet: null };
     sharedFileSessions.set(key, record);
   }
   return record;
@@ -3416,7 +3422,7 @@ function sharedFilesIn(text) {
 function noteSharedFileLink(record, node, id) {
   node._sharedFileId = id;
   record.links.add(node);
-  if ((record.files && record.files.has(id)) || record.tried.has(id)) {
+  if ((record.files && record.files.has(id)) || record.tried.has(id) || record.gone.has(id)) {
     paintSharedFileLink(record, node);
     return;
   }
@@ -3438,25 +3444,59 @@ async function loadSharedFiles(record) {
   catch (_) { /* the links stay as they are; a press still tries */ }
   record.loading = false;
   if (answer && Array.isArray(answer.files)) {
-    record.files = new Map(answer.files
-      .filter(file => file && SHARED_FILE_ID.test(String(file.id || "")))
-      .map(file => [file.id, file]));
-    /* a list cut short proves nothing about what it left out */
-    record.more = !!answer.more;
     for (const id of asking) record.tried.add(id);
-  }
+    noteSharedFiles(record, answer);
+  } else paintSharedFiles(record);
+  /* ids a link named while this read was on its way */
+  if (record.wanted.size) loadSharedFiles(record);
+}
+
+/* What the node said the session holds, for every link drawn to one of its
+   files and for the sheet open on it. */
+function noteSharedFiles(record, answer) {
+  record.files = new Map(answer.files
+    .filter(file => file && SHARED_FILE_ID.test(String(file.id || "")))
+    .map(file => [file.id, file]));
+  /* a list cut short proves nothing about what it left out */
+  record.more = !!answer.more;
+  record.held = typeof answer.bytes === "number" ?
+    { total: Number(answer.total) || 0, bytes: answer.bytes, limit: Number(answer.limit_bytes) || 0 } : null;
+  for (const id of record.files.keys()) record.gone.delete(id);
+  paintSharedFiles(record);
+  if (record.sheet) record.sheet.render();
+}
+
+function paintSharedFiles(record) {
   for (const node of [...record.links]) {
     if (node.isConnected) paintSharedFileLink(record, node);
     else record.links.delete(node);
   }
-  /* ids a link named while this read was on its way */
-  if (record.wanted.size) loadSharedFiles(record);
+}
+
+/* Files deleted from the session, here or in another window: their links say
+   so at once, and a sheet or a Settings card showing them reads again - once,
+   though the window that deleted them hears of it twice. */
+const sharedFilesWatchers = new Set();
+function sharedFilesRemoved(bid, sid, ids) {
+  const record = sharedFileRecord(bid, sid);
+  let news = false;
+  for (const id of Array.isArray(ids) ? ids : []) {
+    if (!SHARED_FILE_ID.test(String(id)) || record.gone.has(id)) continue;
+    record.gone.add(id);
+    if (record.files) record.files.delete(id);
+    news = true;
+  }
+  if (!news) return;
+  paintSharedFiles(record);
+  if (record.sheet) record.sheet.read();
+  for (const watcher of sharedFilesWatchers) watcher();
 }
 
 function paintSharedFileLink(record, node) {
   const id = node._sharedFileId;
   const file = record.files ? record.files.get(id) : null;
-  const missing = !file && !!record.files && !record.more && record.tried.has(id);
+  const missing = !file && (record.gone.has(id) ||
+    (!!record.files && !record.more && record.tried.has(id)));
   node.classList.toggle("unavailable", missing);
   if (missing) {
     node.removeAttribute("href");
@@ -7463,6 +7503,238 @@ function modalAgentNotes(bid, s) {
   });
 }
 
+/* Of several files shared under one name only the newest is current: an agent
+   that changes a file shares it again. `files` run newest first. */
+function sharedFileOlderCopies(files) {
+  const seen = new Set(), older = new Set();
+  for (const file of files) {
+    if (seen.has(file.name)) older.add(file.id);
+    else seen.add(file.name);
+  }
+  return older;
+}
+
+/* What a conversation holds of what it may hold, in the status words' tones:
+   a share that does not fit is refused, so a conversation near its limit is
+   worth clearing out before the agent meets it. */
+function sharedFilesHeld(held) {
+  const share = held.limit ? held.bytes / held.limit : 0;
+  return { text: `${fmtBytes(held.bytes)} of ${fmtBytes(held.limit)}` +
+      (share >= 1 ? " · full" : share >= .9 ? " · almost full" : ""),
+    tone: share >= .9 ? "bad" : share >= .75 ? "warn" : "" };
+}
+
+const SHARED_FILE_SORTS = [
+  { key: "newest", label: "Newest", order: () => 0 },
+  { key: "largest", label: "Largest", order: (a, b) => b.size - a.size },
+  { key: "name", label: "Name", order: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) },
+];
+
+/* Every file the agents of one conversation shared, to download again or to
+   clear out: ticked one by one, as a run with Shift, all at once, or every
+   older copy of a file shared again under its name; then deleted behind one
+   destructive confirm. It shows the conversation's shared record
+   (sharedFileRecord), read fresh on opening, so a file an agent shares or
+   another window deletes meanwhile moves the list, with the ticks that still
+   apply kept. The selection's own line is always there and the Delete button
+   keeps its word, so a tick moves nothing. It needs only the session's id and
+   name: a scheduled run, which no list shows, opens here from Settings too. */
+function modalSharedFiles(bid, s) {
+  const { m, close, onClose } = modal(`<h2>Shared files</h2>
+    ${modalSubjectHtml(s.name || `Session ${s.id}`)}
+    <p class="modal-copy">Copies agents shared for download. Deleting one ends its link in the
+      conversation; the project's own files stay.</p>
+    <div class="ws-facts shared-files-facts"></div>
+    <div class="shared-files-tools">
+      <label class="check"><input type="checkbox" class="sf-all" disabled><span>All</span></label>
+      <button type="button" class="btn btn-sm sf-older hidden"></button>
+      <div class="seg sf-sort" role="group" aria-label="Sort by"></div>
+    </div>
+    <div class="shared-files-list"></div>
+    <p class="help sf-picked" role="status"></p>
+    <p class="form-error hidden" role="alert"></p>
+    <div class="m-btns"><button type="button" class="btn" id="shared-files-close">Close</button>
+      <button type="button" class="btn btn-danger" id="shared-files-delete" disabled>Delete</button></div>`,
+    "shared-files-modal", () => modalSharedFiles(bid, findSessionMeta(bid, s.id) || s));
+  const facts = m.querySelector(".shared-files-facts"), list = m.querySelector(".shared-files-list");
+  const all = m.querySelector(".sf-all"), older = m.querySelector(".sf-older");
+  const picked = m.querySelector(".sf-picked"), error = m.querySelector(".form-error");
+  const closeButton = m.querySelector("#shared-files-close");
+  const remove = m.querySelector("#shared-files-delete");
+  const record = sharedFileRecord(bid, s.id);
+  const chosen = new Set(), boxes = new Map();
+  let files = [], olderCopies = new Set(), sort = SHARED_FILE_SORTS[0];
+  let busy = false, reading = false, anchor = null, loaded = false;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  const paintPicked = () => {
+    let bytes = 0;
+    for (const file of files) if (chosen.has(file.id)) bytes += file.size;
+    for (const [id, box] of boxes) { box.checked = chosen.has(id); box.disabled = busy; }
+    picked.textContent = !loaded ? "" : chosen.size ?
+      `${plural(chosen.size, "file")} selected · ${fmtBytes(bytes)}` : "Nothing selected";
+    all.checked = files.length > 0 && chosen.size === files.length;
+    all.indeterminate = chosen.size > 0 && chosen.size < files.length;
+    all.disabled = busy || !files.length;
+    older.disabled = busy;
+    remove.disabled = busy || !chosen.size;
+  };
+  /* Shift from the last tick takes the whole run between them with it. */
+  const pick = (id, on, run) => {
+    const at = files.findIndex(file => file.id === id);
+    const from = run && anchor ? files.findIndex(file => file.id === anchor) : at;
+    for (const file of files.slice(Math.min(at, from < 0 ? at : from), Math.max(at, from) + 1)) {
+      if (on) chosen.add(file.id);
+      else chosen.delete(file.id);
+    }
+    anchor = id;
+    paintPicked();
+  };
+  const row = file => {
+    const line = el("div", "sf-row");
+    const label = el("label", "check");
+    const box = el("input");
+    box.type = "checkbox";
+    box.onclick = event => pick(file.id, box.checked, event.shiftKey);
+    boxes.set(file.id, box);
+    const copy = el("span", "sf-copy");
+    copy.appendChild(el("span", "sf-name", file.name));
+    copy.appendChild(el("span", "sf-sub", [fmtBytes(file.size), fmtStamp(file.created_at),
+      olderCopies.has(file.id) ? "older copy" : ""].filter(Boolean).join(" · ")));
+    label.append(box, copy);
+    const download = el("a", "icon-btn sf-download");
+    download.setAttribute("href", sharedFileUrl(bid, s.id, file.id));
+    download.setAttribute("download", "");
+    download.rel = "noopener";
+    download.title = `Download ${file.name}`;
+    download.setAttribute("aria-label", download.title);
+    download.appendChild(downloadIcon(14));
+    line.append(label, download);
+    return line;
+  };
+  const render = () => {
+    loaded = true;
+    const held = record.held || { total: record.files.size, bytes: 0, limit: 0 };
+    const newest = [...record.files.values()];
+    olderCopies = sharedFileOlderCopies(newest);
+    files = newest.sort(sort.order);
+    for (const id of [...chosen]) if (!record.files.has(id)) chosen.delete(id);
+    const stored = sharedFilesHeld(held);
+    facts.replaceChildren();
+    for (const [label, value, tone] of [["Stored", stored.text, stored.tone], ["Files", String(held.total), ""]]) {
+      const fact = el("div", "ws-fact");
+      fact.append(el("span", "field-lbl", label), el("span", "wsf-v" + (tone ? " " + tone : ""), value));
+      facts.appendChild(fact);
+    }
+    older.classList.toggle("hidden", !olderCopies.size);
+    older.textContent = `Older copies · ${olderCopies.size}`;
+    older.title = "Select every copy but the newest of each name";
+    const top = list.scrollTop;
+    boxes.clear();
+    list.replaceChildren(...files.map(row));
+    if (!files.length) list.appendChild(el("div", "sf-empty", "No shared files"));
+    if (record.more) list.appendChild(el("div", "sf-empty",
+      `The newest ${files.length} are listed · delete some to reach the older ones`));
+    list.scrollTop = top;
+    paintPicked();
+  };
+  const setError = text => {
+    error.textContent = text;
+    error.classList.toggle("hidden", !text);
+  };
+  const read = async () => {
+    if (busy || reading) return;
+    reading = true;
+    try {
+      const answer = await api(bid, `sessions/${s.id}/files`, { timeoutMs: 30000 });
+      if (!m.isConnected || busy) return;
+      setError("");
+      noteSharedFiles(record, answer);
+    } catch (err) {
+      if (!m.isConnected || busy) return;
+      if (!loaded) list.replaceChildren();
+      setError(err.message || "the shared files could not be read");
+    } finally {
+      reading = false;
+    }
+  };
+  for (const choice of SHARED_FILE_SORTS) {
+    const button = el("button", "seg-btn" + (choice === sort ? " on" : ""), choice.label);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(choice === sort));
+    button.onclick = () => {
+      sort = choice;
+      for (const other of m.querySelectorAll(".sf-sort .seg-btn")) {
+        other.classList.toggle("on", other === button);
+        other.setAttribute("aria-pressed", String(other === button));
+      }
+      if (!loaded) return;
+      render();
+      list.scrollTop = 0;
+    };
+    m.querySelector(".sf-sort").appendChild(button);
+  }
+  all.onclick = () => {
+    const on = all.checked;
+    chosen.clear();
+    if (on) for (const file of files) chosen.add(file.id);
+    anchor = null;
+    paintPicked();
+  };
+  older.onclick = () => {
+    chosen.clear();
+    for (const id of olderCopies) chosen.add(id);
+    anchor = null;
+    paintPicked();
+  };
+  remove.onclick = async () => {
+    const going = files.filter(file => chosen.has(file.id));
+    if (busy || !going.length) return;
+    const bytes = going.reduce((sum, file) => sum + file.size, 0), one = going.length === 1;
+    const ok = await modalConfirm(one ? "Delete shared file?" : `Delete ${going.length} shared files?`,
+      `This frees ${fmtBytes(bytes)}. ${one ? "Its link" : "Their links"} in the conversation ` +
+      "will no longer download anything, and this cannot be undone.",
+      { subject: one ? going[0].name : "", confirmLabel: "Delete", destructive: true });
+    if (!ok || busy || !m.isConnected) return;
+    busy = true;
+    setError("");
+    paintPicked();
+    m.setAttribute("aria-busy", "true");
+    let failure = "";
+    try {
+      const answer = await api(bid, `sessions/${s.id}/files/delete`,
+        { method: "POST", body: { ids: going.map(file => file.id) }, timeoutMs: 60000 });
+      const removed = new Set(answer.removed);
+      const freed = going.reduce((sum, file) => sum + (removed.has(file.id) ? file.size : 0), 0);
+      sharedFilesRemoved(bid, s.id, [...answer.removed, ...answer.missing]);
+      noteSharedFiles(record, answer);
+      if (answer.failed.length)
+        failure = `${plural(answer.failed.length, "file")} could not be deleted; the backend's log says why`;
+      if (removed.size) toast(`${plural(removed.size, "shared file")} deleted · ${fmtBytes(freed)} freed`, "ok");
+      else if (!failure) toast("Shared files already deleted", "info");
+    } catch (err) {
+      failure = err.message || "the files could not be deleted";
+      if (!m.isConnected) toast(`Could not delete the shared files · ${failure}`, "bad");
+    }
+    busy = false;
+    if (!m.isConnected) return;
+    m.removeAttribute("aria-busy");
+    setError(failure);
+    paintPicked();
+    /* the press's own button is held again, which drops the focus it had */
+    if (!document.activeElement || document.activeElement === document.body) closeButton.focus();
+  };
+  closeButton.onclick = close;
+  closeButton.focus();
+  const sheet = { render: () => { if (m.isConnected) render(); }, read };
+  record.sheet = sheet;
+  onClose(() => { if (record.sheet === sheet) record.sheet = null; });
+  /* what the conversation's links already read stands while it is read again */
+  if (record.files && record.held) render();
+  else { list.appendChild(el("div", "sf-empty", "Loading…")); paintPicked(); }
+  read();
+}
+
 /* git's own words for what it would do with a path, read from the
    two-column code its porcelain status carries: the index column for a
    staged path, the work-tree column for an unstaged one, the pair for an
@@ -8062,6 +8334,7 @@ function sessionContextMenu(ev, bid, s, options = {}) {
     () => positionContextMenu(menu, clientX, clientY)));
   appendSessionTasksToggle(menu, bid, s);
   menu.appendChild(el("div", "menu-sep"));
+  if (sharedFilesManagedOn(bid)) add("Shared files", () => modalSharedFiles(bid, s));
   const sessionWs = sessionWorkspace(s);
   add(isScratchWorkspace(s) ? "Copy workspace path" :
       sessionWs ? "Copy project path" : "Copy cwd",
@@ -24787,6 +25060,9 @@ class SessionView {
         handlePreviewActivity(this.tab.bid, this.tab.sid, d.preview_id, d.event,
           d.closed === true, d.name);
         break;
+      case "shared_files_changed":
+        sharedFilesRemoved(this.tab.bid, this.tab.sid, d.removed);
+        break;
     }
     const runningKinds = { user: 1, assistant: 1, thinking: 1, tool_use: 1, tool_result: 1 };
     if (!remoteStoppingMessage(this.tab.bid) &&
@@ -27582,6 +27858,8 @@ class SessionView {
     menu.appendChild(chatLogMenu(this.tab.bid, this.tab.sid, menu, anchor));
     appendSessionTasksToggle(menu, this.tab.bid, this.session);
     menu.appendChild(el("div", "menu-sep"));
+    if (this.session && sharedFilesManagedOn(this.tab.bid))
+      add("Shared files", () => modalSharedFiles(this.tab.bid, this.session));
     const sessionWs = sessionWorkspace(this.session);
     add(isScratchWorkspace(this.session) ? "Copy workspace path" :
       sessionWs ? "Copy project path" : "Copy cwd",
@@ -31677,6 +31955,8 @@ class SettingsView {
     this.titlesSync = null;
     this.titlesRetire = null;
     this.notesLimitRetire = null;
+    this.sharedFilesSync = null;
+    this.sharedFilesRetire = null;
     this.backupRetire = null;
     this.backupRefresh = null;
     this.systemPromptSync = null;
@@ -31712,6 +31992,8 @@ class SettingsView {
     this.titlesRetire = null;
     if (this.notesLimitRetire) this.notesLimitRetire();
     this.notesLimitRetire = null;
+    if (this.sharedFilesRetire) this.sharedFilesRetire();
+    this.sharedFilesSync = this.sharedFilesRetire = null;
     this.systemPromptSync = null;
     this.timerSettingsSync = null;
     this.timeoutSettingsSync = null;
@@ -31723,7 +32005,11 @@ class SettingsView {
       this.navigationBackends = backends;
       this.render();
     }
-    else { this.syncRemoteState(); this.startUpgradeReadinessPolling(); if (this.backupRefresh) this.backupRefresh(); }
+    else {
+      this.syncRemoteState(); this.startUpgradeReadinessPolling();
+      if (this.backupRefresh) this.backupRefresh();
+      if (this.sharedFilesSync) this.sharedFilesSync(true);
+    }
   }
 
   stopUpgradeReadinessPolling() {
@@ -32010,6 +32296,7 @@ class SettingsView {
     if (readinessFallback) this.startUpgradeReadinessPolling();
     else if (this.upgradePollActive) this.stopUpgradeReadinessPolling();
     this.syncEngineUpgrades();
+    if (this.sharedFilesSync) this.sharedFilesSync();
     if (this.localEngineGroup)
       this.localEngineGroup.update({ status: "ok", engines: state.engines });
     for (const [bid, group] of this.remoteEngineGroups) {
@@ -32695,6 +32982,105 @@ class SettingsView {
     };
     update(null, availability, supported);
     return { root, update, load };
+  }
+
+  /* Every conversation holding shared files, on this instance and on each
+     backend that can be asked, the fullest first: tasks, archived sessions
+     and scheduled runs too, since nothing else says what they hold. A row
+     opens that conversation's sheet. Read when the card is drawn, when its
+     tab is shown again, when a backend comes or goes and after a deletion;
+     what a backend last said stays while it is read again, and goes when it
+     cannot be reached. */
+  sharedFilesCard() {
+    const card = el("div", "card shared-files-card");
+    card.innerHTML = `<h2>Shared files</h2>
+      <p class="usage-refresh-copy">Files agents shared for download, kept until you delete them or the
+        session that holds them. Open a conversation to clear out what is no longer needed.</p>
+      <p class="help" id="shared-files-total" role="status">Reading…</p>
+      <div class="shared-files-list hidden"></div>
+      <div class="shared-files-notes hidden"></div>`;
+    const total = card.querySelector("#shared-files-total"), list = card.querySelector(".shared-files-list");
+    const notes = card.querySelector(".shared-files-notes");
+    const answers = new Map(), errors = new Map();
+    let asked = "", serial = 0, retired = false;
+    const nodes = () => [{ bid: 0, name: backendName(0) }]
+      .concat(state.backends.map(backend => ({ bid: backend.id, name: backend.name })))
+      .map(node => ({ ...node, skip:
+        node.bid && !backendConnectionAllowed(node.bid) ? backendStateNote("bad", false) :
+        sharedFilesManagedOn(node.bid) ? "" :
+        node.bid && remoteAvailability(node.bid) !== "ok" ? backendStateNote("pending", false) :
+        "Backend upgrade required" }));
+    const row = (node, entry) => {
+      const button = el("button", "sf-row sf-session");
+      button.type = "button";
+      const name = entry.name || `${entry.parent ? "Task" : "Session"} ${entry.id}`;
+      const copy = el("span", "sf-copy");
+      copy.appendChild(el("span", "sf-name", name));
+      copy.appendChild(el("span", "sf-sub", [state.backends.length ? node.name : "",
+        `${entry.files} file${entry.files === 1 ? "" : "s"}`,
+        entry.parent ? "task of " + (entry.parent_name || `session ${entry.parent}`) : "",
+        entry.scheduled ? "scheduled run" : "", entry.archived ? "archived" : ""]
+        .filter(Boolean).join(" · ")));
+      const held = sharedFilesHeld({ bytes: entry.bytes, limit: entry.limit });
+      button.append(copy, el("span", "state-word sf-held" + (held.tone ? " " + held.tone : ""),
+        fmtBytes(entry.bytes)));
+      button.onclick = () => modalSharedFiles(node.bid, findSessionMeta(node.bid, entry.id) ||
+        { id: entry.id, name });
+      return button;
+    };
+    const paint = reading => {
+      const entries = [], missing = [];
+      let files = 0, bytes = 0;
+      for (const node of nodes()) {
+        const answer = answers.get(node.bid);
+        if (node.skip || errors.has(node.bid)) missing.push(`${node.name}: ${node.skip || errors.get(node.bid)}`);
+        if (node.skip || !answer) continue;
+        files += answer.files;
+        bytes += answer.bytes;
+        for (const entry of answer.sessions) entries.push({ node, entry: { ...entry, limit: answer.limit_bytes } });
+      }
+      entries.sort((a, b) => b.entry.bytes - a.entry.bytes);
+      const active = document.activeElement, at = [...list.children].indexOf(active), top = list.scrollTop;
+      list.replaceChildren(...entries.map(item => row(item.node, item.entry)));
+      list.scrollTop = top;
+      if (at >= 0 && entries.length) list.children[Math.min(at, entries.length - 1)].focus({ preventScroll: true });
+      list.classList.toggle("hidden", !entries.length);
+      total.textContent = entries.length ?
+        `${fmtBytes(bytes)} in ${files} file${files === 1 ? "" : "s"} · ` +
+          `${entries.length} conversation${entries.length === 1 ? "" : "s"}` :
+        reading ? "Reading…" : "No shared files";
+      notes.replaceChildren(...missing.map(text => el("p", "help", text)));
+      notes.classList.toggle("hidden", !missing.length);
+    };
+    const load = async () => {
+      if (retired) return;
+      const request = ++serial, askable = nodes().filter(node => !node.skip);
+      asked = JSON.stringify(nodes());
+      for (const bid of [...answers.keys()]) if (!askable.some(node => node.bid === bid)) answers.delete(bid);
+      paint(true);
+      await Promise.all(askable.map(async node => {
+        let answer = null, failure = "";
+        try { answer = await api(node.bid, "shared-files", { timeoutMs: 30000 }); }
+        catch (error) { failure = error.message || "the shared files could not be read"; }
+        if (retired || request !== serial) return;
+        if (answer && Array.isArray(answer.sessions)) { answers.set(node.bid, answer); errors.delete(node.bid); }
+        else errors.set(node.bid, failure || "the shared files could not be read");
+      }));
+      if (!retired && request === serial) paint(false);
+    };
+    this.sharedFilesSync = again => { if (again || asked !== JSON.stringify(nodes())) load(); };
+    /* a deletion announced by several sockets at once is one read */
+    let queued = null;
+    const watcher = () => {
+      if (queued === null) queued = setTimeout(() => { queued = null; load(); }, 150);
+    };
+    sharedFilesWatchers.add(watcher);
+    this.sharedFilesRetire = () => {
+      retired = true;
+      if (queued !== null) clearTimeout(queued);
+      sharedFilesWatchers.delete(watcher);
+    };
+    return card;
   }
 
   /* One size for every session of every backend, on the upload limit's row:
@@ -35163,6 +35549,8 @@ class SettingsView {
     uploadCard.appendChild(uploadList);
     this.inner.appendChild(uploadCard);
     uploadLoads.forEach(load => load());
+    if (this.sharedFilesRetire) this.sharedFilesRetire();
+    this.inner.appendChild(this.sharedFilesCard());
     this.syncRemoteState();
     pollRemotes({ forceEngines: true })
       .catch(error => console.warn("settings remote poll failed", error));

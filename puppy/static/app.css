@@ -145,7 +145,8 @@ body::after{
 textarea::-webkit-scrollbar-track,.md pre::-webkit-scrollbar-track,
 .approval pre::-webkit-scrollbar-track,.dirpick::-webkit-scrollbar-track,
 .task-review-files::-webkit-scrollbar-track,.task-review-diff::-webkit-scrollbar-track,
-.session-git-list::-webkit-scrollbar-track,.session-request-list::-webkit-scrollbar-track{
+.session-git-list::-webkit-scrollbar-track,.session-request-list::-webkit-scrollbar-track,
+.shared-files-list::-webkit-scrollbar-track{
   margin:var(--r-sm);
 }
 .menu::-webkit-scrollbar-track,.choice-menu::-webkit-scrollbar-track,
@@ -927,6 +928,10 @@ html.popout body::after{--side-w:0px}
   content:"";width:13px;height:13px;background:currentColor;
   -webkit-mask:var(--check-tick) center/contain no-repeat;
           mask:var(--check-tick) center/contain no-repeat;
+}
+/* some, not all, of what it stands for */
+.check input[type=checkbox]:indeterminate::after{
+  content:"";width:7px;height:2px;border-radius:var(--r-xs);background:currentColor;
 }
 @media (hover:hover){
   .check input[type=checkbox]:hover{border-color:var(--txt3)}
@@ -4361,6 +4366,55 @@ html.light .prov-anthropic,html.light .prov-openai{background:var(--txt3)}
 @media (max-width:560px){
   .sgl-commits{grid-template-columns:max-content minmax(0,1fr)}
   .sgl-meta{grid-column:2}
+}
+
+/* ---------- shared files ----------
+   What agents shared, one conversation's files in its sheet and every
+   conversation in the Settings card, on one list: rows with the hover wash
+   on the review sheet's surface, a name over a help line, and at the row's
+   end the file's download or what the conversation holds. The sheet is the
+   review sheet's column, so a long list scrolls inside it and the figures
+   above and the buttons below stay in sight. */
+.shared-files-modal{--modal-w:var(--modal-w-editor);display:flex;flex-direction:column}
+.shared-files-modal>*{flex:0 0 auto}
+.shared-files-modal .modal-subject{margin-bottom:4px}
+.shared-files-facts{margin:0}
+.shared-files-facts .field-lbl{flex:0 0 84px;margin-bottom:0}
+.shared-files-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:12px 0 8px}
+/* the box stands in the rows' own column, one border further in */
+.shared-files-tools>.check{margin:0;height:var(--btn-h-sm);padding-left:11px;cursor:pointer}
+.shared-files-tools>.sf-sort{--settings-control-h:var(--btn-h-sm);margin-left:auto}
+.shared-files-list{
+  min-height:0;max-height:44vh;overflow:hidden auto;background:var(--panel2);
+  border:1px solid var(--line2);border-radius:var(--r-sm);
+}
+.shared-files-modal>.shared-files-list{flex:0 1 auto;min-height:104px}
+.sf-row{display:flex;align-items:center;gap:8px;min-width:0;padding:0 6px 0 0}
+.sf-row+.sf-row{border-top:1px solid var(--line)}
+@media (hover:hover){.sf-row:hover{background:var(--hov-soft)}}
+.sf-row>.check{flex:1;min-width:0;margin:0;gap:10px;padding:8px 0 8px 10px;cursor:pointer;user-select:none}
+.sf-copy{display:flex;flex-direction:column;min-width:0;gap:1px}
+.sf-name{font-size:var(--fs-sm);line-height:1.35;color:var(--txt);overflow-wrap:anywhere}
+.sf-sub{font-size:var(--fs-xs);line-height:1.35;color:var(--txt3);overflow-wrap:anywhere}
+.sf-download{width:var(--btn-h-sm);height:var(--btn-h-sm);text-decoration:none}
+.sf-empty{padding:9px 11px;font-size:var(--fs-sm);color:var(--txt3)}
+.sf-row+.sf-empty{border-top:1px solid var(--line)}
+.sf-picked{margin:8px 0 0;min-height:1.45em}
+.shared-files-modal .form-error{margin-top:10px}
+button.sf-session{
+  width:100%;margin:0;padding:8px 12px;border:0;background:none;text-align:left;font:inherit;color:inherit;
+  cursor:pointer;transition:background var(--t-fast) var(--ease);
+}
+button.sf-session+button.sf-session{border-top:1px solid var(--line)}
+button.sf-session:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.sf-session .sf-copy{flex:1}
+.sf-held{flex:0 0 auto;font-size:var(--fs-sm);font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+.shared-files-card .shared-files-list{max-height:280px;margin-top:8px}
+.shared-files-notes{margin-top:8px}
+@media (max-width:560px){
+  /* the sort takes the line below the ticks, the list's width */
+  .shared-files-tools>.sf-sort{flex:1 1 100%;margin-left:0}
+  .shared-files-tools>.sf-sort .seg-btn{flex:1 1 0}
 }
 
 /* ---------- token usage ----------

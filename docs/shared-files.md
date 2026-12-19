@@ -86,7 +86,8 @@ user's own browser.
 Limits: 256 MiB per file, 1 GiB of shares per conversation and 20 shares per
 turn (a reused share does not count). One session shares one file at a time,
 so its limits hold under parallel calls. A refusal says what was wrong and
-what to do instead, in words for the agent.
+what to do instead, in words for the agent: one for a full conversation asks it
+to have the user [delete what is no longer needed](#deleting-shared-files).
 
 ## Storage
 
@@ -118,14 +119,49 @@ call with the reason.
 There is no persisted record beyond the files themselves, so no database,
 config or snapshot shape changed.
 
+## Deleting shared files
+
+A share is kept until the user deletes it or its session goes. Nothing expires
+by itself, because an old answer's link is still an answer's link, and the agent
+cannot delete one: its bridge has only `share_file`. An agent that changes a file
+shares it again as a new copy, so a conversation that iterates on one fills up
+with its older versions until a share no longer fits.
+
+**Shared files** in a session's menu - the chat head's, a sidebar row's and a
+tab's, tasks included - opens the conversation's sheet: how much of its limit is
+stored (in the warn tone from three quarters, the bad one from nine tenths) and
+every file, newest first or by size or name, each with its download. A file whose
+name a newer one carries is an *older copy*. Files are ticked one by one, as a
+run with Shift, all at once, or every older copy with one button, and **Delete**
+takes them behind one destructive confirm that says how much it frees. The
+deletion is final: it removes the copies from the node's disk. The project's own
+files are never touched, and a file shared again later is a new copy.
+
+Settings → **Shared files** lists every conversation that holds some, on this
+instance and every connected backend, the fullest first: tasks, archived
+sessions and the runs of schedules too, which no list of sessions shows. A row
+opens the same sheet. A backend that is unreachable or too old for this is named
+below the list.
+
+Deletions are the node's: `shared_files.remove` takes the session's own lock, so
+it never runs beside a copy being made or compared, applies the same checks as a
+download to every file, and answers for every id - removed, missing (gone
+already) or failed (left where it is, with the reason in the log). One share of
+another session is simply missing here. A deletion is refused while a backup or
+restore runs, and a backup never starts beside one. The session's sockets hear
+`shared_files_changed` with the ids that went, so in every open console their
+links read as gone at once and an open sheet and the Settings card read again.
+
 ## Routes
 
-Both runtimes serve them, behind the additive `session-shared-files`
-capability:
+Both runtimes serve them, the first two behind the additive
+`session-shared-files` capability, the other two and the list's totals behind
+`shared-files-manage`:
 
 - `GET /api/sessions/{sid}/files` lists the session's shares, newest first:
-  `{files: [{id, name, size, created_at}], more}` (at most 500, `more` when
-  there are others), `Cache-Control: no-store`.
+  `{files: [{id, name, size, created_at}], more, total, bytes, limit_bytes}` (at
+  most 2000, `more` when there are others; the totals count them all),
+  `Cache-Control: no-store`.
 - `GET|HEAD /api/sessions/{sid}/files/{id}` serves one share, only as a
   download: `Content-Type: application/octet-stream`,
   `Content-Disposition: attachment; filename="<ASCII>"; filename*=UTF-8''<name>`,
@@ -137,6 +173,13 @@ capability:
   ("this file is no longer available"); a directory that fails its checks (not
   the service's, not exactly one regular file) is a 409; a restore in progress
   is a 503.
+- `POST /api/sessions/{sid}/files/delete` takes `{ids}`, one to 2000 different
+  share ids and nothing else, and answers the fresh list with `removed`,
+  `missing` and `failed`. A file still being shared into the session after
+  twenty seconds is a 409, a backup or restore a 503.
+- `GET /api/shared-files` lists every session holding shares, the most bytes
+  first: `{sessions: [{id, name, archived, files, bytes, parent, parent_name,
+  scheduled}], files, bytes, limit_bytes}`, `parent` being a task's Main.
 
 A shared HTML page or SVG is therefore always a file to save, never a page
 that runs on the console's origin. A controller relaying a backend's share
@@ -179,17 +222,20 @@ of it.
 ## Tests
 
 - `python3 tests/shared_files_test.py`: what may be shared, the storage
-  rules, both runtimes' routes, the controller's streaming relay against a
+  rules, both runtimes' routes, what every conversation holds and deleting
+  from it, the controller's streaming relay against a
   real headless backend and a hostile stub, the bridge and its socket, the
   stdio MCP server, every driver carrying the bridge, and a fixture engine
   calling the bridge's MCP server through the real runner.
 - `python3 tests/session_tasks_test.py`: shares moving to Main with a folded
   task, and gone with an unfolded one.
 - `node tests/shared_files_ui_test.js`: the link rule, the reads, the
-  unavailable state, the presses and the tool card's chips.
+  unavailable state, the presses, the tool card's chips, a deletion's
+  announcement and the Settings card over several backends.
 - `python3 tests/console_browser_test.py --shared-files-only`: real layout on
-  a desktop and a phone in both themes and real downloads checked byte for
-  byte.
+  a desktop and a phone in both themes, real downloads checked byte for
+  byte, and real presses in the Shared files sheet and the Settings card
+  checked against the node's disk.
 
 ## Implementation notes
 
@@ -238,6 +284,11 @@ never completes short; every buffered relay adds `RELAY_SAFETY_HEADERS`.
 
 ### The console in code
 
+Deleting sits behind `shared-files-manage`: `POST .../files/delete` (`h_delete`
+-> `remove` in `jobs`, under `_session_lock`, dropping the share's `_known`
+entry) and `GET /api/shared-files` (`h_overview` -> `overview`, in `jobs` too, since it looks into every session's
+folder); `listing` is the one shape of a session's list.
+
 The console: `MD_URI_PATTERN` (DOMPurify 3.1.6's own rule plus `puppy-file`),
 `decorateMarkdownLinks(root, source)` with a `{bid, sid}` source at the
 assistant bubble, the task archive and a schedule run's answer (no source, an
@@ -245,7 +296,11 @@ incapable backend: words only), the shared-files section before
 `PLAIN_CODE_LANGS` (`sharedFileRecord`, one batched list read per session,
 `paintSharedFileLink`'s unavailable state, `sharedFileClick` explaining instead
 of downloading), the share tool's card chips by `/share_file$/` on the tool name
-(`sharedFileChipsInto`) and `toolIconNode`'s download glyph.
+(`sharedFileChipsInto`) and `toolIconNode`'s download glyph. `modalSharedFiles`
+draws the same record (`record.sheet`), `noteSharedFiles` is the one place an
+answer lands, `sharedFilesRemoved` the one place a deletion does - the window's
+own and the event's, the second of which is no news - and
+`SettingsView.sharedFilesCard` listens through `sharedFilesWatchers`.
 
 See `tests/shared_files_test.py`, `tests/shared_files_ui_test.js` and the
 console browser suite's `--shared-files-only` lane.
