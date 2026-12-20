@@ -255,3 +255,19 @@ to the one length found by halving that lets the whole fit, never under
 description or timeout out of sight; what will not fit even so is cut as text as
 before. The head's one line (`toolSummary`) is unchanged. See the input section
 of `tests/tool_result_ui_test.js`.
+
+## Stopping a command
+
+`SessionView.setBackgroundTasks` replaces `stoppableCalls` with the executing
+node's live event numbers behind `session-tool-call-stop`. `syncToolStop`
+puts a square beside the spinner only on those running cards, including
+ones loaded later. The same button works with the card open or closed.
+A result, task ending, turn end, disconnect or removal from the set takes
+it away. Reconnection restores the current set.
+
+The button opens the shared destructive confirmation with the command
+summary as text and Cancel focused. Confirmation rechecks the button
+and event before sending and disables the button until the node reports
+the ending or refuses. A `stopped` task notice with `by_user` reads
+**Stopped by user** even on a collapsed card, and its stopped mark survives
+the command's exit code. See [background work](background-work.md#stopping-one-foreground-command).

@@ -48,6 +48,13 @@ does not hold, so the live set, not the answer, says the task is gone; and a
 stopped task never wakes the model, so a wait whose last task the person
 stopped would otherwise sit until the runner's wake grace.
 
+Foreground Bash, probed on claude 2.1.353 against a loopback Messages API:
+after about 3 s task_started names a local_bash task, is_backgrounded false,
+and its tool_use_id. stop_task with that task_id produces killed, stopped,
+then the control reply and a tool result. The next request to the model
+includes the CLI's own task notification attributing the stop to the user
+or connected app. No interrupt, steer or additional turn is needed.
+
 The model answering is read from system/init and from each assistant message
 of the main conversation, as claude 2.1.283's own SDK message schema defines
 them: a subagent's messages carry the parent_tool_use_id of its tool call and
@@ -607,7 +614,10 @@ BACKGROUND_GUIDANCE = (
     "the app running this session, will ask you whether any of them is still "
     "needed and stop them when none is. Before you answer, stop any server, "
     "watcher or waiter you no longer need, and leave a task running only when "
-    "its end should wake you to continue the work.")
+    "its end should wake you to continue the work. When a task notification "
+    "says the user or connected app stopped a foreground Bash command, the "
+    "user chose Stop command in Puppy. Leave that command stopped unless "
+    "the user asks to run it again.")
 
 
 def _task_row(item) -> dict:
@@ -1134,6 +1144,9 @@ class ClaudeDriver(Driver):
             # the call that started each task, by task id: only task_started
             # names it, the CLI's own task list does not
             "task_calls": {},
+            # Pending Bash calls. Only a native foreground task_started
+            # supplies a handle that can be stopped independently.
+            "shell_calls": {},
             # background agents: the model and effort each agent's call named,
             # by call; the model each agent's own messages answer on, by task
             # id and by call; where the CLI keeps their transcripts (a look
@@ -1241,17 +1254,31 @@ class ClaudeDriver(Driver):
             ctx["agent_folder"] = folder
         return effort
 
+    @staticmethod
+    def _stoppable_calls(ctx):
+        return {"a": "stoppable_calls", "calls": {
+            call: task for call, task in ctx["shell_calls"].items() if task}}
+
+    def _forget_shell_tasks(self, ctx, task_ids) -> list:
+        calls = ctx.get("shell_calls") or {}
+        retired = [call for call, task in calls.items() if task and task in task_ids]
+        for call in retired:
+            del calls[call]
+        return [self._stoppable_calls(ctx)] if retired else []
+
     def _set_tasks(self, ctx, tasks) -> list:
         tasks = [self._task_details(ctx, row) for row in tasks]
         if tasks == list(ctx.get("background_tasks") or []):
             return []
         ctx["background_tasks"] = tasks
-        return [{"a": "background_tasks", "tasks": [dict(row) for row in tasks]}]
+        acts = self._forget_shell_tasks(ctx, {task["id"] for task in tasks})
+        return acts + [{"a": "background_tasks", "tasks": [dict(row) for row in tasks]}]
 
     def _drop_task(self, ctx, task_id) -> list:
         task_id = str(task_id or "")
-        return self._set_tasks(ctx, [row for row in (ctx.get("background_tasks") or [])
-                                     if row.get("id") != task_id])
+        acts = self._forget_shell_tasks(ctx, {task_id})
+        return acts + self._set_tasks(ctx, [row for row in (ctx.get("background_tasks") or [])
+                                            if row.get("id") != task_id])
 
     def approval_payload(self, request_id, behavior, original_input, message="",
                          updated_permissions=None, request=None, answers=None):
@@ -1454,12 +1481,21 @@ class ClaudeDriver(Driver):
                 return self._set_tasks(ctx, [row for row in rows if row])
             if sub == "task_started":
                 row = _task_row(ev)
-                if row and ev.get("tool_use_id"):
+                call = ev.get("tool_use_id")
+                if row and isinstance(call, str) and call:
                     # recorded for any task: a foreground command the CLI
                     # moves to the background later keeps its call
-                    ctx.setdefault("task_calls", {})[row["id"]] = \
-                        str(ev["tool_use_id"])[:200]
+                    known = ctx.setdefault("task_calls", {}).setdefault(row["id"], call[:200])
+                    if known != call[:200]:
+                        # Conflicting ids cannot safely address a command.
+                        return self._forget_shell_tasks(ctx, {row["id"]})
                 listed = list(ctx.get("background_tasks") or [])
+                if row and isinstance(ev.get("task_id"), str) and row["type"] == "local_bash" and \
+                        ev.get("is_backgrounded") is False and isinstance(call, str) and \
+                        ctx.get("shell_calls", {}).get(call) == "" and \
+                        all(item.get("id") != row["id"] for item in listed):
+                    ctx["shell_calls"][call] = row["id"]
+                    return [self._stoppable_calls(ctx)]
                 if row and ev.get("is_backgrounded") and all(
                         item.get("id") != row["id"] for item in listed):
                     return self._set_tasks(ctx, listed + [row])
@@ -1484,8 +1520,7 @@ class ClaudeDriver(Driver):
                 task_id = str(ev.get("task_id") or "")
                 # a task the person stopped from the console says so, and
                 # one Puppy stopped as it ended the wait on it
-                stopped = ev.get("status") in _TASK_ENDED and \
-                    ev.get("status") != "completed"
+                stopped = ev.get("status") in ("killed", "stopped")
                 by_user = stopped and task_id in (ctx.get("user_stops") or ())
                 by_puppy = stopped and not by_user and \
                     task_id in (ctx.get("puppy_stops") or ())
@@ -1546,6 +1581,9 @@ class ClaudeDriver(Driver):
                 elif bt == "thinking" and blk.get("thinking"):
                     acts.append({"a": "event", "kind": "thinking", "data": {"text": blk["thinking"]}})
                 elif bt == "tool_use":
+                    call = blk.get("id")
+                    if blk.get("name") == "Bash" and isinstance(call, str) and 0 < len(call) <= 200:
+                        ctx.setdefault("shell_calls", {}).setdefault(call, "")
                     asked = self._note_agent_request(ctx, blk) or asked
                     acts.append({"a": "event", "kind": "tool_use",
                                  "data": {"tool": blk.get("name", "?"),
@@ -1588,6 +1626,9 @@ class ClaudeDriver(Driver):
                                      "ok": True, "error": ""})
                 for blk in content:
                     if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                        call = blk.get("tool_use_id")
+                        if isinstance(call, str) and ctx.get("shell_calls", {}).pop(call, None):
+                            acts.append(self._stoppable_calls(ctx))
                         data = {"tool_use_id": blk.get("tool_use_id", ""),
                                 "content": stringify_content(blk.get("content"))[:20000],
                                 "is_error": bool(blk.get("is_error"))}

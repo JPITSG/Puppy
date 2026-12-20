@@ -455,6 +455,15 @@ the turn waits. No engine, network or quota.
 
 ## Background task endings
 
+The foreground command tests in `tests/backend_test.py` exercise native
+call identity, promotion to background work, two identical commands, an
+empty acknowledgement, concurrent stop requests, continuation of the turn
+and the authenticated backend route. `node tests/background_task_ui_test.js`
+checks capability gating, refusal and completion during confirmation.
+`python3 tests/console_browser_test.py --tool-clock-only` covers the card,
+Cancel and Back, reconnect and the confirmed request through the console
+route with a stand-in engine on desktop and phone in both themes.
+
 `node tests/background_task_ui_test.js` exercises labeled, left-aligned engine
 task endings and their native-ID association with tool cards, and the list the
 header's count opens: kinds, names, ids, clocks, a way only to a named call,

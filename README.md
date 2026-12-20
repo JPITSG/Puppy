@@ -162,6 +162,15 @@ task ending, an answer to a side question, a result dropped into a card you
 opened - carries the view down with it, exactly as a new message does, while a
 reading anywhere further up is never pulled away from it.
 
+- **Stop one command.** On a running Claude Code **Bash** card, click the
+  square beside the spinner and confirm **Stop command**. It appears when
+  Claude Code gives the command its own task ID, usually after about three
+  seconds. The card reads **Stopped by user**. The agent learns you stopped
+  the command and is asked to leave it stopped. The rest of the turn continues
+  and changes already made stay in place. Background commands have their own
+  stop in the header's task list. The button requires a backend and engine
+  that can stop an individual call. Codex and OpenCode currently lack that
+  control in Puppy.
 - **Choose what the chat shows.** Open **Chat log** in the session's **…** menu
   to reveal **Questions**, **Answers** and **Tools** as check rows beneath it.
   Picks take effect immediately and keep the menu open. Questions covers your

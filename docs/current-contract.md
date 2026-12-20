@@ -406,6 +406,16 @@ still contain a value written before that release.
   person stopped adds `by_user: true` with the text "Stopped by user: …", and
   stopping the last task an answered turn waits on ends the wait at once with
   a `background_wait_stopped` row. No stored format changes.
+- `POST /api/sessions/{sid}/tool-calls/{seq}/stop` on both runtimes
+  (additive `session-tool-call-stop`) accepts the positive event number of
+  a live foreground command. The optional `stoppable_calls` array on the
+  `background_tasks` snapshot and replacements lists those numbers. Absence
+  clears the set. Only the server resolves a number to a native task ID.
+  Concurrent stops share one request. A matching stopped notice and a
+  successful engine reply within the existing 15 s timeout give
+  `200 {ok, call_seq}`. A stale, unsupported, refused or unconfirmed stop
+  gives `409 {error}`. The existing `task` notice with `by_user` records
+  the stop. No new persisted fields.
 - A wait the node ends (the background task limit, a STOP from its check, an
   engine that never continued, the person's Stop) ends its tasks with the
   same `stop_task` per task before closing stdin: since claude 2.1.288

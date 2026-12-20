@@ -9,6 +9,7 @@ workspace ownership, and both execution runtimes. The following gaps are fixed.
 | New browser | Cancel launch, terminate startup and close its new identity/profile | Successful handoff to the browser tab |
 | Browser navigation | Reload becomes Stop loading; sends `Page.stopLoading` and cancels pending viewer navigation tasks | Does not undo a page's completed actions |
 | New session | Cancel engine/catalog preparation | Directory/session creation; remote creation commits before sending its first mutation to another backend |
+| Running shell call | Stop command asks first and stops only the selected live call using its engine handle. The agent receives a stop notice and the turn continues. | Sending the stop request. Effects the command already had remain. |
 | New task | Cancel cloning, copying and attachment adoption; clean up before any task prompt starts | Task record and prompt dispatch |
 | Task review/apply | Cancel Git diff, apply-check and conflict-snapshot preparation; preserve Main | File apply, review-baseline update or dispatch of conflict resolution |
 | Task removal/folding | Cancel Git inspection and transcript condensation | Appending the archive and deleting the task |

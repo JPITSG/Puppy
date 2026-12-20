@@ -10203,6 +10203,8 @@ def clock_seconds(reading):
 
 
 async def tool_clock_checks(instance, capture=False):
+    engine = db.get_session(2)["engine"]
+    db.touch_session(2, engine="claude")
     h, events = seed_tool_clocks()
     key = "s:0:2"
 
@@ -10241,9 +10243,76 @@ async def tool_clock_checks(instance, capture=False):
         return await evaluate(instance, "%s+' · '+formatSessionActivity(%s*1000,%s*1000)" % (
             json.dumps(outcome), json.dumps(call["ts"]), json.dumps(ending["ts"])))
 
+    async def command_stop():
+        # A real card, socket and HTTP route. The engine is a stand-in.
+        seq = h._emit("tool_use", {"tool": "Bash", "tool_use_id": "shell-watch",
+                      "input": {"command": "npm test -- --watch", "timeout": 600000,
+                                "description": "Watch for changes and rerun tests"}})["seq"]
+        card = "clockView.toolCards['shell-watch']"
+        stop = card + ".querySelector('.tool-call-stop')"
+        yes = "document.querySelector('#mc-yes')"
+        async def sample(name):
+            if capture:
+                await asyncio.sleep(.3)
+                shot = await instance.call("Page.captureScreenshot", {"format": "png"}, session=instance.page_session)
+                (BASE / "data" / f"command-{name}-{width}-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        with patch.object(h, "_task_stop_ready", return_value=True), \
+                patch.object(h, "stop_tool_call", return_value={"ok": True, "call_seq": seq}) as sent, \
+                patch.object(h, "_stoppable_calls", {seq: "shell-task"}):
+            h._publish_background()
+            await until(instance, "!!" + card + " && !!" + stop)
+            assert await evaluate(instance, "clockView.root.querySelectorAll('.tool-call-stop').length===1")
+            await evaluate(instance, card + ".querySelector('.tool-head').click(); true")
+            for width in (1440, 390):
+                await instance.call("Emulation.setDeviceMetricsOverride", {
+                    "width": width, "height": 900 if width == 1440 else 844,
+                    "deviceScaleFactor": 1, "mobile": width == 390}, session=instance.page_session)
+                for theme in ("light", "dark"):
+                    await evaluate(instance, "applyTheme(%s); true" % json.dumps(theme))
+                    await evaluate(instance, card + ".scrollIntoView({block:'center'}); true")
+                    await until(instance, """(() => {
+                        const card=clockView.toolCards['shell-watch'], b=card.querySelector('.tool-call-stop');
+                        const r=b.getBoundingClientRect(), box=card.getBoundingClientRect();
+                        return r.left>=box.left && r.right<=box.right && r.right<=innerWidth &&
+                            b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                    })()""")
+                    await sample("stop")
+                    await evaluate(instance, stop + ".click(); true")
+                    await until(instance, "document.activeElement?.id==='mc-no'")
+                    assert await evaluate(instance, yes + ".textContent==='Stop command' && "
+                                          "clockView.toolCards['shell-watch'].classList.contains('open')")
+                    assert await evaluate(instance, "document.querySelector('.modal-subject').textContent.includes('npm test')")
+                    await sample("confirm")
+                    if theme == "light":
+                        await evaluate(instance, "history.back(); true")
+                    else:
+                        await evaluate(instance, "document.querySelector('#mc-no').click(); true")
+                    await until(instance, "!" + yes)
+            sent.assert_not_awaited()
+            await evaluate(instance, "clockView.retry=5000; clockView.ws.close(); true")
+            await until(instance, "clockView.reconnecting && !" + stop)
+            await evaluate(instance, "clockView.resumeConnection(); true")
+            await until(instance, "!clockView.reconnecting && !!" + stop)
+            await evaluate(instance, stop + ".click(); true")
+            await until(instance, "!!" + yes)
+            await evaluate(instance, yes + ".click(); true")
+            await until(instance, stop + ".disabled")
+            await until(instance, "!" + yes)
+            sent.assert_awaited_once_with(seq)
+        h._publish_background()
+        h._emit("info", {"subtype": "task", "task_id": "shell-task", "tool_use_id": "shell-watch",
+                         "status": "stopped", "by_user": True, "text": "Stopped by user: Watch for changes and rerun tests"})
+        h._emit("tool_result", {"tool_use_id": "shell-watch", "is_error": True, "content": "Exit code 137"})
+        await until(instance, "!" + stop)
+        await until(instance, card + ".querySelector('.task-update-label')?.textContent==='Stopped by user' && "
+                    "clockView.status==='running' && !!clockView.toolCards['clock-shell'].querySelector('.t-state.busy')")
+        await sample("stopped")
+
     try:
         await evaluate(instance, "openSessionTab(0,2,findSessionMeta(0,2)); true")
         await bind()
+        await command_stop()
         for width in (1440, 390):
             await instance.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": 900 if width == 1440 else 844,
                 "deviceScaleFactor": 1, "mobile": width == 390}, session=instance.page_session)
@@ -10349,7 +10418,7 @@ async def tool_clock_checks(instance, capture=False):
         assert await hover("clock-failed", failed) == failed
     finally:
         h.status, h.active_since = "idle", None
-        db.touch_session(2, status="idle")
+        db.touch_session(2, status="idle", engine=engine)
         db.execute("DELETE FROM events WHERE session_id=? AND seq>=?", (2, events[0]["seq"]))
         runner.broadcast_sessions()
         await evaluate(instance, "closeTab(%s); activateTab('s:0:1'); applyTheme('dark'); window.demoView=state.views['s:0:1'].activeView(); true" % json.dumps(key))

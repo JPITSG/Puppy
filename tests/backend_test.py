@@ -189,6 +189,25 @@ def exercise_driver_normalization() -> None:
     # a foreground command the CLI moves to the background later keeps the
     # call its start named
     fg_ctx = claude.turn_context({}, True, "build it", "fg-pin")
+    # A task id alone, or a call alone, cannot offer a command stop.
+    def bash_start(call):
+        return claude.parse_line(json.dumps({
+            "type": "assistant", "message": {"content": [{
+                "type": "tool_use", "name": "Bash", "id": call}]}}), fg_ctx)
+
+    def foreground(call, **fields):
+        return claude.parse_line(json.dumps({
+            "type": "system", "subtype": "task_started", "task_id": "f1",
+            "tool_use_id": call, "is_backgrounded": False,
+            "description": "build", "task_type": "local_bash", **fields}), fg_ctx)
+
+    assert foreground("unknown", task_id="other") == []
+    assert bash_start("toolu_build")[0]["kind"] == "tool_use"
+    assert foreground("toolu_build", ambient=True) == []
+    assert foreground("toolu_build", task_type="local_agent") == []
+    assert foreground("toolu_build", is_backgrounded=None) == []
+    assert foreground("toolu_build") == [
+        {"a": "stoppable_calls", "calls": {"toolu_build": "f1"}}]
     assert claude.parse_line(json.dumps({
         "type": "system", "subtype": "task_started", "task_id": "f1",
         "tool_use_id": "toolu_build", "is_backgrounded": False,
@@ -196,9 +215,20 @@ def exercise_driver_normalization() -> None:
     assert claude.parse_line(json.dumps({
         "type": "system", "subtype": "background_tasks_changed", "tasks": [
             {"task_id": "f1", "task_type": "local_bash", "description": "build"}]}),
-        fg_ctx) == [{"a": "background_tasks", "tasks": [
+        fg_ctx) == [{"a": "stoppable_calls", "calls": {}}, {"a": "background_tasks", "tasks": [
             {"id": "f1", "type": "local_bash", "description": "build",
              "tool_use_id": "toolu_build"}]}]
+    fg_ctx = claude.turn_context({}, True, "build it", "fg-pin")
+    bash_start("shell")
+    assert foreground("shell")
+    # A tool result alone also retires the handle.
+    assert claude.parse_line(json.dumps({
+        "type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "shell", "content": "ok"}]}}),
+        fg_ctx)[0] == {"a": "stoppable_calls", "calls": {}}
+    assert foreground("shell") == []
+    bash_start("new")
+    assert foreground("new") == [], "a reused task id cannot target another call"
     paused = claude.parse_line(json.dumps({
         "type": "result", "session_id": "s", "num_turns": 2, "duration_api_ms": 400,
         "total_cost_usd": 0.01, "stop_reason": "end_turn", "is_error": False,
@@ -1611,6 +1641,41 @@ if prompt.endswith("stale wakeup fake turn"):
 system("init", model="claude-fake", tools=[])
 send({"type": "user", "uuid": "u-1", "session_id": sid,
       "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}})
+if prompt.endswith("shell stop fake turn"):
+    # Foreground Bash on claude 2.1.353. Two identical commands, only
+    # their ids distinguish them. The first request gets an empty success
+    # without a stop, just as an id the CLI did not recognize would.
+    for i in ("1", "2"):
+        send({"type": "assistant", "message": {"model": "claude-fake", "content": [
+            {"type": "tool_use", "id": "call" + i, "name": "Bash",
+             "input": {"command": "sleep 60"}}]}})
+        system("task_started", task_id="sh" + i, task_type="local_bash",
+               is_backgrounded=False, tool_use_id="call" + i)
+    stops = flags.setdefault("stops", [])
+    for line in sys.stdin:
+        value = json.loads(line)
+        seen.append(value)
+        if not is_stop(value):
+            continue
+        task = value["request"]["task_id"]
+        stops.append(task)
+        if len(stops) == 2:
+            system("task_updated", task_id=task, patch={"status": "killed"})
+            system("task_notification", task_id=task, status="stopped",
+                   tool_use_id="call2", summary="sleep 60")
+        send({"type": "control_response", "response": {
+            "subtype": "success", "request_id": value["request_id"], "response": {}}})
+        if len(stops) == 2:
+            break
+    send({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "call2", "content": "Exit code 137",
+         "is_error": True},
+        {"type": "tool_result", "tool_use_id": "call1", "content": "done"}]}})
+    send({"type": "assistant", "message": {"model": "claude-fake", "content": [
+        {"type": "text", "text": "continued after stop"}]}})
+    result(2, 100, 0.01, 10, 2, "continued after stop")
+    stdin_eof(3)
+    finish()
 if "named" in prompt.split():
     # the call that starts the background command, and the CLI's own result
     # for it, ahead of the answer
@@ -1776,6 +1841,37 @@ finish()
         assert shape(turn_events("plain fake turn")) == [
             ("user", ""), ("assistant", ""), ("result", "")]
         assert db.get_session(sid)["native_session_id"]
+
+        prompt = "shell stop fake turn"
+        assert hub.send_message(prompt) == {"queued": False}
+        deadline = time.monotonic() + 5
+        while len(hub._stoppable_calls) != 2:
+            assert time.monotonic() < deadline, hub._stoppable_calls
+            await asyncio.sleep(0.01)
+        calls = [e["seq"] for e in turn_events(prompt) if e["kind"] == "tool_use"]
+        assert len(calls) == 2
+        assert hub.snapshot()["background_tasks"] == {
+            "tasks": [], "waiting": False, "stoppable": False, "text": "",
+            "stoppable_calls": calls}
+        assert "error" in await hub.stop_tool_call(calls[0] - 1)
+        assert "error" in await hub.stop_background_task("sh2")
+        assert "error" in await hub.stop_tool_call(calls[1])
+        first, second = await asyncio.gather(
+            hub.stop_tool_call(calls[1]), hub.stop_tool_call(calls[1]))
+        assert first == second == {"ok": True, "call_seq": calls[1]}, (first, second)
+        await finish_turn(prompt)
+        assert last_invocation()["flags"]["stops"] == ["sh2", "sh2"]
+        assert "sigint" not in last_invocation()["flags"]
+        assert any(m.get("stoppable_calls") == calls[:1] for m in capture.messages)
+        assert "stoppable_calls" not in hub.snapshot()["background_tasks"]
+        assert "error" in await hub.stop_tool_call(calls[1])
+        events = turn_events(prompt)
+        assert shape(events) == [
+            ("user", ""), ("tool_use", ""), ("tool_use", ""), ("info", "task"),
+            ("tool_result", ""), ("tool_result", ""), ("assistant", ""), ("result", "")]
+        assert events[3]["data"]["by_user"] and events[3]["data"]["tool_use_id"] == "call2"
+        assert events[6]["data"]["text"] == "continued after stop"
+        assert events[7]["data"]["ok"] and hub.last_completion_status == "ok"
 
         # the CLI wakes the model for a finished task in the same process
         assert hub.send_message("background fake turn") == {"queued": False}
@@ -3584,6 +3680,7 @@ async def exercise_node(url: str, token: str, expected_version: str,
         assert "spawn-reply" in ping["capabilities"]
         assert "session-turns-view" in ping["capabilities"]
         assert "session-background-task-stop" in ping["capabilities"]
+        assert "session-tool-call-stop" in ping["capabilities"]
         assert "session-search" in ping["capabilities"]
         assert "session-search-sessions" in ping["capabilities"]
         assert "session-event-window" in ping["capabilities"]
@@ -4161,6 +4258,13 @@ async def exercise_node(url: str, token: str, expected_version: str,
                 idle_stop = await response.json()
                 assert response.status == 409, idle_stop
             assert idle_stop == {"error": "that background task is no longer running"}
+            command = url + f"/api/sessions/{normal['id']}/tool-calls/{{}}/stop"
+            async with http.post(command.format(7), headers=good, ssl=pinned) as response:
+                assert response.status == 409 and "error" in await response.json()
+            async with http.post(command.format("sh2"), headers=good, ssl=pinned) as response:
+                assert response.status == 404
+            async with http.post(command.format(7), ssl=pinned) as response:
+                assert response.status == 401
             async with http.post(
                     url + f"/api/sessions/{normal['id']}/background-tasks/b%20x/stop",
                     headers=good, ssl=pinned) as response:

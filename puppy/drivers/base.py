@@ -128,6 +128,10 @@ Actions returned by parse_line() (consumed by the runner):
                                                      Only emit a complete live set
                                                      from native task evidence, never
                                                      infer it from tool calls/text.
+    {"a": "stoppable_calls", "calls": {...}}        complete map of foreground shell
+                                                     call ids to native task ids. Only
+                                                     when stopping one notifies the
+                                                     model and leaves the turn running.
     {"a": "stop_task_result", "request_id": "...", "ok": bool, "error": "..."}
                                                      the engine's answer to one
                                                      stop_task_payload; ok says it took
@@ -1143,8 +1147,8 @@ class Driver:
 
     def stop_task_payload(self, session: dict, ctx: dict, task_id: str,
                           request_id: str, by_user: bool = True):
-        """Return one stdin payload stopping one of the turn's background
-        tasks, or None when this engine or turn cannot.
+        """Return one stdin payload stopping one of the turn's tasks
+        (background or a stoppable call), or None when unsupported.
 
         The engine answers with a stop_task_result action; the task's end
         itself arrives as the usual background_tasks and task events, marked
@@ -1154,7 +1158,7 @@ class Driver:
         return None
 
     def stop_task_ready(self, session: dict, ctx: dict) -> bool:
-        """Whether the live driver context can stop one background task."""
+        """Whether the live driver context can stop an individual task."""
         return False
 
     async def status(self) -> dict:

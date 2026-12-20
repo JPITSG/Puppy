@@ -90,6 +90,34 @@ wakes no model, `stop_task_result` ends a wait whose last task it was at once.
 See the stop sections of `tests/background_task_ui_test.js` and
 `exercise_claude_background_turn`.
 
+### Stopping one foreground command
+
+On claude 2.1.353 a foreground Bash command still running after about three
+seconds gets a `task_started` with `task_type: local_bash`,
+`is_backgrounded: false`, a task ID and the originating `tool_use_id`. The
+driver keeps pending Bash calls in `shell_calls` and emits a replacement
+`stoppable_calls` map when it can pair one with that handle. A task ending,
+promotion to the background list or a tool result retires the handle. The
+runner resolves only pending calls of this turn to their event numbers.
+These travel beside the background list and never contribute to its count,
+pause, cleanup or wake-up logic.
+
+The [card's stop](conversation-view.md#stopping-a-command) uses the same
+native `stop_task` request as the list. A probe against a loopback Messages
+API with two concurrent commands saw the target's `killed` update,
+`stopped` notification, control reply and error result, then the other
+command's ordinary completion. The next model request included the CLI's
+own notice naming the command and attributing the stop to the user or app.
+The driver's prompt explains that a foreground stop came from the user
+and asks the model to leave that command stopped. Puppy sends no steer
+and starts no additional turn.
+
+On codex 0.179.0 a loopback app-server probe with a live `commandExecution`
+item confirmed that `command/exec/terminate` rejects its `processId`. That
+request addresses client-created `command/exec` sessions. OpenCode's ACP
+integration offers session cancellation only. Neither advertises these
+handles. Puppy never infers an operating system process from command text.
+
 ### Ending a wait
 
 Every end of a wait goes through `end_wait(reason)`: `_send_task_stops` writes

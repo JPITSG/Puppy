@@ -6982,6 +6982,12 @@ function backendSupportsBackgroundTaskStop(bid) {
     "session-background-task-stop");
 }
 
+function backendSupportsToolCallStop(bid) {
+  if (!bid) return true;
+  return backendHasCapability(state.backends.find(b => b.id === Number(bid)),
+    "session-tool-call-stop");
+}
+
 function backendSupportsSessionGitLog(bid) {
   if (!bid) return true;
   const backend = state.backends.find(b => b.id === bid);
@@ -18617,11 +18623,46 @@ function toolStateInto(stateEl, completed, isError) {
   return stateEl;
 }
 function toolInterruptedInto(card, label = "interrupted") {
+  card.querySelector(".tool-call-stop")?.remove();
   const mark = card.querySelector(".t-state");
   mark.className = "t-state warn";
   mark.textContent = label;
   mark.setAttribute("aria-label", label === "ended" ? "Turn ended; result not loaded" : label);
   card.classList.remove("err");
+}
+/* Only the executing node can identify a command it can stop independently.
+   The event number distinguishes even identical commands across turns. */
+function syncToolStop(view, card) {
+  const seq = card._toolSeq, existing = card.querySelector(".tool-call-stop");
+  if (!view.stoppableCalls?.has(seq) || !card.querySelector(".t-state").classList.contains("busy")) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const stop = el("button", "tool-call-stop");
+  stop.type = "button";
+  stop.title = "Stop this command and keep the turn running";
+  stop.setAttribute("aria-label", "Stop command");
+  stop.appendChild(stopSquareIcon());
+  stop.onclick = async event => {
+    event.stopPropagation();
+    if (stop.disabled || event.detail > 1) return;
+    const confirmed = await modalConfirm("Stop this command?",
+      "The agent will be told you stopped this command. The rest of the turn will continue. Changes already made will stay in place.",
+      {subject: toolSummary(card._toolName, card._toolInput), destructive: true, confirmLabel: "Stop command"});
+    if (!confirmed || !stop.isConnected || view.closed || !view.stoppableCalls?.has(seq)) return;
+    stop.disabled = true;
+    stop.setAttribute("aria-label", "Stopping command");
+    try {
+      await api(view.tab.bid, `sessions/${view.tab.sid}/tool-calls/${seq}/stop`,
+        {method: "POST", timeoutMs: 30000});
+    } catch (error) {
+      stop.disabled = false;
+      stop.setAttribute("aria-label", "Stop command");
+      if (stop.isConnected) toast(`Could not stop command · ${error.message}`, "bad", TOAST_LONG);
+    }
+  };
+  card.querySelector(".tool-head").appendChild(stop);
 }
 /* A history window may contain a call without its result. Only an active
    turn can own a spinner; do not invent success or failure for an unloaded
@@ -18637,6 +18678,7 @@ function refreshToolStates(view, cards = toolStateCards(view)) {
         (Number.isFinite(activeSince) && activeSince > 0 &&
          card._toolStartedAt > 0 && card._toolStartedAt < activeSince))
       toolInterruptedInto(card, "ended");
+    else if (view.stoppableCalls?.has(card._toolSeq)) syncToolStop(view, card);
   }
 }
 /* The event and active_since use the executing backend's clock. Its existing
@@ -19068,6 +19110,8 @@ function sessionTaskUpdateNode(d) {
 }
 
 function backgroundTaskUpdateNode(d) {
+  if (d.by_user && d.status === "stopped")
+    return taskUpdateNode("Stopped by user", "warn", String(d.text || ""), "background-task", true);
   const states = {completed: ["completed", "ok"], failed: ["failed", "bad"], stopped: ["stopped", "warn"]};
   const [label, tone] = Object.prototype.hasOwnProperty.call(states, d.status) ? states[d.status] : ["updated", ""];
   return taskUpdateNode(`Background task ${label}`, tone, String(d.text || ""), "background-task", true);
@@ -19188,6 +19232,7 @@ function backgroundTaskAge(view, task, now = Date.now()) {
    card's body until the reader opens it. `endedAt` is the result event's own
    stamp, which the mark's hover measures the call to. */
 function fillToolResultInto(card, d, endedAt, source = null, resultSeq = 0) {
+  card.querySelector(".tool-call-stop")?.remove();
   card._toolEndedAt = Number(endedAt);
   toolStateInto(card.querySelector(".t-state"), true, d.is_error);
   card.classList.toggle("err", !!d.is_error);
@@ -19293,6 +19338,7 @@ function toolImagesInto(card, body, images) {
 /* The task's ending decides the mark, so the call took until that ending. */
 function backgroundTaskStateInto(card, d, endedAt) {
   if (!["completed", "failed", "stopped"].includes(d.status)) return;
+  card.querySelector(".tool-call-stop")?.remove();
   card._toolEndedAt = Number(endedAt);
   const stateEl = card.querySelector(".t-state");
   if (d.status === "stopped") {
@@ -25083,6 +25129,13 @@ class SessionView {
     const valid = Array.isArray(tasks) && tasks.every(task => task &&
       typeof task.id === "string" && task.id.trim());
     const live = valid && this.status === "running" && !this.reconnecting ? tasks : [];
+    const calls = value?.stoppable_calls;
+    if (this.stoppableCalls?.size || Array.isArray(calls)) {
+      this.stoppableCalls = new Set(valid && this.status === "running" && !this.reconnecting &&
+        Array.isArray(calls) && backendSupportsToolCallStop(this.tab.bid) ?
+        calls.filter(seq => Number.isSafeInteger(seq) && seq > 0) : []);
+      for (const card of Object.values(this.toolCards || {})) syncToolStop(this, card);
+    }
     this.backgroundTasks = [...new Map(live.map(task => [task.id, task])).values()];
     this.backgroundStoppable = !!(value && value.stoppable === true) &&
       backendSupportsBackgroundTaskStop(this.tab.bid);

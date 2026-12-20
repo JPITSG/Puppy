@@ -1662,15 +1662,15 @@ button.background-task-main:focus-visible{background:var(--float-menu-hover)}
 .background-task-end button{pointer-events:auto}
 .background-task-rest{gap:10px}
 /* quiet at rest, the error tone under the pointer like the strip's bin */
-.background-task-stop{
+:is(.background-task-stop,.tool-call-stop){
   width:22px;height:22px;padding:0;display:grid;place-items:center;cursor:pointer;
   border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel2);color:var(--txt3);
   transition:background var(--t-fast) var(--ease),border-color var(--t-fast) var(--ease),color var(--t-fast) var(--ease),transform var(--t-fast) var(--ease);
 }
-.background-task-stop svg{display:block}
-@media (hover:hover){.background-task-stop:hover{background:var(--err-dim);border-color:var(--err-line);color:var(--err)}}
-.background-task-stop:active{transform:scale(.88);color:var(--err)}
-.background-task-stop:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+:is(.background-task-stop,.tool-call-stop) svg{display:block}
+@media (hover:hover){:is(.background-task-stop,.tool-call-stop):hover{background:var(--err-dim);border-color:var(--err-line);color:var(--err)}}
+:is(.background-task-stop,.tool-call-stop):active{transform:scale(.88);color:var(--err)}
+:is(.background-task-stop,.tool-call-stop):focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 /* asking: the row's tint is the question, over any wash */
 .background-task-row.armed{background:var(--err-dim)}
 .background-task-confirm{gap:6px}
@@ -1841,6 +1841,8 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .tool-head .t-sum{font-family:var(--mono);font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;color:var(--txt3)}
 /* State words and drawn marks share the head's center without contributing
    an inline SVG baseline or inheriting a different line height. */
+.tool-head .tool-call-stop{flex:none;margin-block:-2px}
+.tool-head .tool-call-stop:disabled{cursor:wait;color:var(--txt3)}
 .tool-head .t-state{font-size:var(--fs-2xs);flex-shrink:0;display:inline-flex;align-items:center;line-height:1;white-space:nowrap}
 .tool-head .t-state .spinner{width:10px;height:10px;border:2px solid var(--acc-dim);border-top-color:var(--acc);border-radius:50%;animation:spin .8s linear infinite;animation-delay:var(--prompt-spin-delay,0ms)}
 .tool-head .t-state svg{display:block}

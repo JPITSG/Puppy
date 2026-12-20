@@ -312,6 +312,9 @@ SESSION_TURNS_VIEW_CAPABILITY = "session-turns-view"
 # ``background_tasks`` payload says whether the turn can take one
 # (``stoppable``). A console offers the stop only to a node with this marker.
 SESSION_BACKGROUND_TASK_STOP_CAPABILITY = "session-background-task-stop"
+# The background_tasks snapshot and updates also name independently
+# stoppable foreground calls by event seq. Only the node knows the handle.
+SESSION_TOOL_CALL_STOP_CAPABILITY = "session-tool-call-stop"
 
 # Generated session titles. A node keeps the per-session intent (POST
 # /api/sessions with auto_title, the same field on task creation) as the
@@ -378,6 +381,7 @@ BASE_CAPABILITIES = (
     SESSION_REFERENCES_CAPABILITY,
     SESSION_TURNS_VIEW_CAPABILITY,
     SESSION_BACKGROUND_TASK_STOP_CAPABILITY,
+    SESSION_TOOL_CALL_STOP_CAPABILITY,
     "session-short-references",
     "session-communication",
     "session-coordination",

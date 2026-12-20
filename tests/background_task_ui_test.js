@@ -726,7 +726,7 @@ console.log("PASS: an agent's row names its engine, model and effort by the back
     toast: (text, tone) => toasts.push([text, tone]),
     TOAST_LONG: 9000,
     state: {tabs: [], backends: [{id: 7, capabilities: []},
-      {id: 8, capabilities: ["session-background-task-stop"]}]},
+      {id: 8, capabilities: ["session-background-task-stop", "session-tool-call-stop"]}]},
   });
   vm.runInContext([
     between("function backendHasCapability(", "function backendSupportsShutdownNotice("),
@@ -848,5 +848,49 @@ console.log("PASS: an agent's row names its engine, model and effort by the back
   newer.handle(snapshot(two));
   assert.equal(older.backgroundStoppable, false, "a node without the route");
   assert.equal(newer.backgroundStoppable, true, "a node that serves it");
+  // Two identical commands. Only the advertised event may be stopped.
+  const transcript = view();
+  for (const event of [tool("left", 60), tool("right", 61)]) transcript.renderEvent(event, true);
+  const cards = transcript.toolCards;
+  const control = () => cards.right.querySelector(".tool-call-stop");
+  const foreground = {tasks: [], stoppable_calls: [61]};
+  older.toolCards = newer.toolCards = cards;
+  older.handle(snapshot(foreground));
+  assert.equal(control(), null);
+  newer.handle(snapshot(foreground));
+  assert.equal(chip(newer), null);
+  assert.equal(cards.left.querySelector(".tool-call-stop"), null);
+  const original = control();
+  newer.handle({type: "background_tasks", ...foreground});
+  assert.equal(control(), original, "a duplicate live set leaves the button in place");
+  requests.length = toasts.length = 0;
+  context.modalConfirm = async (title, text, options) => {
+    assert.equal(options.destructive, true);
+    assert.equal(options.subject, "node tests/example.js");
+    return true;
+  };
+  answer = () => Promise.reject(new Error("command still running"));
+  control().click();
+  await flush();
+  assert.deepEqual(requests, [[8, "sessions/11/tool-calls/61/stop", "POST"]]);
+  assert.equal(control().disabled, false);
+  assert.deepEqual(toasts, [["Could not stop command · command still running", "bad"]]);
+  assert.equal(cards.right.classList.contains("open"), false);
+  let confirm;
+  context.modalConfirm = () => new Promise(resolve => { confirm = resolve; });
+  control().click();
+  transcript.renderEvent(result("right", 62), true);
+  confirm(true);
+  await flush();
+  assert.equal(requests.length, 1, "finishing while confirmation is open cancels the stop");
+  newer.handle(snapshot(foreground));
+  assert.equal(control(), null, "an old snapshot cannot put Stop on a finished call");
+  const stoppedCall = notice("stopped", "left", 63);
+  Object.assign(stoppedCall.data, {by_user: true, text: "Stopped by user: node tests/example.js"});
+  transcript.renderEvent(stoppedCall, true);
+  transcript.renderEvent(result("left", 64), true);
+  assert.equal(cards.left.querySelector(".task-update-label").textContent, "Stopped by user");
+  assert.equal(cards.left.querySelector(".t-state").textContent, "stopped");
+  console.log("PASS: stopping a foreground command targets one running card, handles refusal and retires on a late result");
   console.log("PASS: a row's stop asks in the row (Keep focused, the text column untouched, one row at a time, Escape first), Stop sends one request past a double click's second press, Stopping… until the task leaves, a refusal restored with one notice unless the task is gone, and no stop where the turn or node cannot take one");
 })().catch(error => { console.error(error); process.exit(1); });

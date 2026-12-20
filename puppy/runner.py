@@ -1238,6 +1238,9 @@ class SessionHub:
         # - and when the turn first heard of each background task, so a
         # console can name the call that started a task and how long it runs.
         self._turn_calls = {}
+        # Foreground commands the driver can stop individually, by this
+        # session's tool_use event seq. Never count them as background work.
+        self._stoppable_calls = {}
         self._bg_seen = {}
         # The effort each background agent runs at, where the engine records
         # it apart from what it streams (Driver.background_task_effort), and
@@ -2811,6 +2814,7 @@ class SessionHub:
         self._bg_tasks = []
         self._bg_wait_since = None
         self._turn_calls = {}
+        self._stoppable_calls = {}
         self._bg_seen = {}
         self._stop_task_effort_looks()
         self._bg_check_id = ""
@@ -3318,9 +3322,13 @@ class SessionHub:
             tasks.append(task)
         tasks = self._scrub_value(tasks)
         waiting = self._bg_wait_since is not None and self.status == "running"
-        return {"tasks": tasks, "waiting": waiting,
-                "stoppable": bool(tasks) and self._task_stop_ready(),
-                "text": _background_wait_status(tasks, self._bg_note) if waiting else ""}
+        ready = bool(tasks or self._stoppable_calls) and self._task_stop_ready()
+        payload = {"tasks": tasks, "waiting": waiting,
+                   "stoppable": bool(tasks) and ready,
+                   "text": _background_wait_status(tasks, self._bg_note) if waiting else ""}
+        if ready and self._stoppable_calls and not self._turn_result_seen:
+            payload["stoppable_calls"] = list(self._stoppable_calls)
+        return payload
 
     def _publish_background(self) -> None:
         self._look_for_task_efforts()
@@ -3382,9 +3390,9 @@ class SessionHub:
         self._publish_background()
 
     def _task_stop_ready(self, session=None) -> bool:
-        """Whether the running turn can stop one of its background tasks."""
+        """Whether the running turn can stop an individual task."""
         proc = self.proc
-        if self.status != "running" or not self._bg_tasks or self.interrupted or \
+        if self.status != "running" or self.interrupted or \
                 self._turn_stopping or self._driver_ctx is None or \
                 not self._proc_ready or proc is None or proc.returncode is not None or \
                 proc.stdin is None or proc.stdin.is_closing():
@@ -3395,6 +3403,13 @@ class SessionHub:
         except KeyError:
             return False
         return bool(driver.stop_task_ready(session, self._driver_ctx))
+
+    async def stop_tool_call(self, seq: int) -> dict:
+        """The console names only the card. Resolve its handle in this turn."""
+        task_id = self._stoppable_calls.get(seq)
+        if not task_id or self._turn_result_seen:
+            return {"error": "that command is no longer available to stop"}
+        return await self._stop_task(task_id, seq)
 
     async def stop_background_task(self, task_id: str) -> dict:
         """Stop one engine background task of this hub's running turn.
@@ -3408,29 +3423,35 @@ class SessionHub:
         """
         if not isinstance(task_id, str) or not _TASK_ID_RE.fullmatch(task_id):
             return {"error": "invalid background task id"}
+        return await self._stop_task(task_id)
+
+    async def _stop_task(self, task_id, call_seq=None) -> dict:
+        subject = "command" if call_seq is not None else "background task"
         record = self._task_stops_by_task.get(task_id)
+        if record is not None and record["call_seq"] != call_seq:
+            return {"error": "that task is already being stopped"}
         if record is None:
-            if all(str(row.get("id") or "") != task_id for row in self._bg_tasks):
+            if call_seq is None and all(row.get("id") != task_id for row in self._bg_tasks):
                 return {"error": "that background task is no longer running"}
             session = db.get_session(self.id)
             if session is None:
                 return {"error": "session gone"}
             if not self._task_stop_ready(session):
-                return {"error": "the active turn cannot stop a background task"}
+                return {"error": "the active turn cannot stop a " + subject}
             driver = get_driver(session["engine"])
             request_id = uuid.uuid4().hex
             payload = driver.stop_task_payload(
                 session, self._driver_ctx, task_id, request_id)
             if not isinstance(payload, dict):
-                return {"error": "the active turn cannot stop a background task"}
-            record = {"request_id": request_id, "task_id": task_id,
+                return {"error": "the active turn cannot stop a " + subject}
+            record = {"request_id": request_id, "task_id": task_id, "call_seq": call_seq,
                       "future": asyncio.get_running_loop().create_future()}
             self._task_stops[request_id] = record
             self._task_stops_by_task[task_id] = record
             try:
                 await self._write_stdin(payload)
             except (BrokenPipeError, ConnectionError, OSError, RuntimeError) as exc:
-                log.info("background task stop write failed for session %s: %s",
+                log.info("task stop write failed for session %s: %s",
                          self.id, exc)
                 self._settle_task_stop(
                     record, False, "the turn ended before the request was sent")
@@ -3444,6 +3465,12 @@ class SessionHub:
             ok, error = record["future"].result()
         if not ok:
             return {"error": error}
+        if call_seq is not None:
+            # Acknowledgement alone also arrives for an unknown task, or
+            # for a command that finished before the request reached it.
+            if not record.get("stopped"):
+                return {"error": "the engine did not confirm stopping that command"}
+            return {"ok": True, "call_seq": call_seq}
         if any(str(row.get("id") or "") == task_id for row in self._bg_tasks):
             return {"error": "the engine kept the task running"}
         return {"ok": True, "task_id": task_id}
@@ -3551,6 +3578,12 @@ class SessionHub:
         self.broadcast({"type": "event", "event": ev})
         if kind == "tool_use" and data.get("tool_use_id"):
             self._turn_calls[str(data["tool_use_id"])] = (ev["seq"], ev["ts"])
+        elif kind == "info" and data.get("subtype") == "task" and data.get("by_user") and \
+                data.get("status") == "stopped":
+            record = self._task_stops_by_task.get(data.get("task_id"))
+            call = self._turn_calls.get(data.get("tool_use_id"))
+            if record and call and record["call_seq"] == call[0]:
+                record["stopped"] = True
         return ev
 
     def _note_turn_config(self, session) -> None:
@@ -4533,6 +4566,13 @@ class SessionHub:
                             self._bg_note = ""
                             self._publish_background()
                         self.broadcast(self._scrub_value(msg))
+                    elif a == "stoppable_calls":
+                        self._stoppable_calls = {
+                            self._turn_calls[key][0]: task_id
+                            for key, task_id in act["calls"].items()
+                            if key in pending_tools.calls and key in self._turn_calls and
+                            isinstance(task_id, str) and _TASK_ID_RE.fullmatch(task_id)}
+                        self._publish_background()
                     elif a == "background_tasks":
                         self._set_background_tasks(act.get("tasks") or [])
                         if self._bg_wait_since is not None:
@@ -4842,6 +4882,7 @@ class SessionHub:
             self._fail_task_stops("the turn ended before the engine answered")
             self._bg_wait_since = None
             self._bg_tasks = []
+            self._stoppable_calls = {}
             self._bg_check_id = ""
             self._bg_note = ""
             # The engine no longer owns tasks. Clear the live indicator now:

@@ -415,7 +415,14 @@ status is `interrupted`.
 Session sockets receive an additive `background_tasks` message
 (`{tasks, waiting, text}`) whenever the live set changes or a wait starts or
 ends, and snapshots carry the same object as `background_tasks`; while
-`waiting` is true, `text` is the status line to show.
+`waiting` is true, `text` is the status line to show. The optional
+`stoppable_calls` array alongside these fields lists the event numbers
+of independently stoppable foreground shell calls. It clears on omission.
+With the `session-tool-call-stop` capability a console can send
+`POST /api/sessions/{sid}/tool-calls/{seq}/stop` for one listed event.
+The node checks the live turn and requires the engine to confirm the stop.
+Claude Code notifies the model and continues that turn. See
+[foreground commands](../docs/background-work.md#stopping-one-foreground-command).
 
 The shared runner closes tool calls that have no result when their turn ends,
 including engine failure, cancellation and timeout. Startup reconciles missing
