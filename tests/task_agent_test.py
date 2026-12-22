@@ -823,7 +823,7 @@ async def descriptors():
         session = {"cwd": str(ROOT)}
         claude = ClaudeDriver().build_cmd(session, True, "p", "t", task_mcp=descriptor)
         servers = json.loads(claude[claude.index("--mcp-config") + 1])["mcpServers"]
-        assert servers["puppy_tasks"]["args"] == ["-m", "puppy.task_agent"]
+        assert servers["puppy_tasks"]["args"] == ["-S", "-m", "puppy.task_agent"]
         assert config.DEFAULT_TASKS_SYSTEM_PROMPT in claude[claude.index("--append-system-prompt") + 1]
         codex = CodexDriver()
         argv = codex.build_cmd(session, True, "p", "t", task_mcp=descriptor)

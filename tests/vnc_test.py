@@ -1823,7 +1823,7 @@ async def check_agent_bridge(session_id: int) -> None:
         finally:
             vnc_agent._server = None
         assert descriptor["name"] == "puppy_vnc"
-        assert descriptor["args"] == ["-m", "puppy.vnc_agent"]
+        assert descriptor["args"] == ["-S", "-m", "puppy.vnc_agent"]
         assert descriptor["env"]["PUPPY_VNC_SESSION_ID"] == str(session_id)
         assert descriptor["engine_guidance"] == system_prompts.vnc_prompt()
 

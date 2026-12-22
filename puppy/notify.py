@@ -532,7 +532,7 @@ async def poll_remote_completions(app) -> None:
     if _snapshot_paused or app.get("puppy_snapshot_busy"):
         return
     from puppy import backends
-    rows = [item for item in backends.list_backends()
+    rows = [item for item in backends.list_nodes()
             if protocol.COMPLETION_EVENTS_CAPABILITY in
             (item.get("capabilities") or []) and
             backends.backend_is_online(int(item["id"]))]

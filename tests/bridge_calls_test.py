@@ -149,6 +149,37 @@ def pictures():
     print("PASS: a picture asks for the detail the engine named, and the limits are read exactly")
 
 
+def light_children():
+    """Every turn starts one child per bridge, so none loads what only the
+    node's side of its module runs, nor the host's site packages; the node,
+    which has those modules, gets them and not a stand-in."""
+    bridges = sorted(path.stem for path in (BASE / "puppy").glob("*_agent.py"))
+    assert "session_agent" in bridges and len(bridges) >= 8, bridges
+    code = ("import sys, importlib\n"
+            "importlib.import_module('puppy.' + sys.argv[1])\n"
+            "heavy = {'asyncio', 'aiohttp', 'site', 'sqlite3', 'puppy.workers', 'puppy.db'}\n"
+            "print(','.join(sorted(heavy & set(sys.modules))))\n")
+    running = {name: subprocess.Popen(
+        [sys.executable, bridge_calls.LAUNCH[0], "-c", code, name], cwd=str(BASE),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE) for name in bridges}
+    for name, child in running.items():
+        out, err = child.communicate(timeout=30)
+        assert child.returncode == 0, (name, err.decode())
+        assert out.decode().strip() == "", (name, out.decode())
+
+    assert bridge_calls.later("asyncio") is asyncio
+    sys.modules.pop("colorsys", None)
+    stand_in = bridge_calls.later("colorsys")
+    assert "colorsys" not in sys.modules
+    assert stand_in.rgb_to_hsv(0, 0, 0) == (0.0, 0.0, 0) and "colorsys" in sys.modules
+    try:
+        stand_in.nothing_of_the_kind
+    except AttributeError:
+        pass
+    else:
+        raise AssertionError("a name the module lacks was answered")
+
+
 async def real_child():
     """A real bridge child against a node socket that takes half a second
     to answer each call: three look-only calls in one message come back in
@@ -170,7 +201,7 @@ async def real_child():
     env = dict(os.environ, PYTHONPATH=str(BASE), PUPPY_SESSION_SOCKET=path,
                PUPPY_SESSION_SESSION_ID="1", PUPPY_SESSION_TURN_ID="t")
     child = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "puppy.session_agent", env=env,
+        sys.executable, *bridge_calls.LAUNCH, "puppy.session_agent", env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         started = time.monotonic()
@@ -209,6 +240,7 @@ def main():
     bounded()
     answers()
     pictures()
+    light_children()
     asyncio.run(real_child())
     print("bridge call tests passed")
 

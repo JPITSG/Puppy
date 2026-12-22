@@ -770,7 +770,7 @@ async def bridge_contract():
         socket_path = Path(descriptor["env"]["PUPPY_FILES_SOCKET"])
         assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
         assert stat.S_IMODE(socket_path.parent.stat().st_mode) == 0o700
-        assert descriptor["args"] == ["-m", "puppy.files_agent"]
+        assert descriptor["args"] == ["-S", "-m", "puppy.files_agent"]
         assert descriptor["env"]["PUPPY_FILES_SESSION_ID"] == str(sid)
         assert descriptor["env"]["PUPPY_FILES_TURN_ID"] == "turn-a"
         call = lambda params, **extra: files_agent._dispatch(dict(
@@ -895,7 +895,7 @@ def descriptors():
         session = {"cwd": str(ROOT)}
         claude = ClaudeDriver().build_cmd(session, True, "p", "t", files_mcp=descriptor)
         servers = json.loads(claude[claude.index("--mcp-config") + 1])["mcpServers"]
-        assert servers["puppy_files"]["args"] == ["-m", "puppy.files_agent"]
+        assert servers["puppy_files"]["args"] == ["-S", "-m", "puppy.files_agent"]
         policy = config.DEFAULT_FILES_SYSTEM_PROMPT
         assert claude[claude.index("--append-system-prompt") + 1] == policy
         assert "--allowedTools" not in claude, "sharing a file is never allowed up front"

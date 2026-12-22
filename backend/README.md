@@ -1470,7 +1470,7 @@ record is created.
 
 The additive `session-shared-files` capability covers files an agent shares
 for the user to download. Every prompt turn carries the `puppy_files` stdio MCP
-bridge (`python -m puppy.files_agent`, turn-bound through a mode-0600 same-uid
+bridge (`python -S -m puppy.files_agent`, turn-bound through a mode-0600 same-uid
 socket under `data/files/`, like the other bridges) whose one tool,
 `share_file`, copies one regular file from the session's execution folder or
 the system temporary folder into the session's upload storage under an
@@ -1497,7 +1497,7 @@ which were `removed`, `missing` or `failed` beside the fresh list, and `GET
 The additive `session-previews` capability covers previews: a folder an agent
 built (a page, a model viewer, a diagram) shown to the user in a tab beside the
 chat instead of a web server of the agent's own. Every prompt turn carries the
-`puppy_preview` stdio MCP bridge (`python -m puppy.preview_agent`, turn-bound
+`puppy_preview` stdio MCP bridge (`python -S -m puppy.preview_agent`, turn-bound
 through a mode-0600 same-uid socket under `data/previews/`) with
 `show_preview(path, name?, root?)`, `previews` and `close_preview(preview_id)`;
 its editable policy is the optional exact `preview_guidance` meta record

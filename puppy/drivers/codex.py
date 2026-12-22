@@ -81,6 +81,15 @@ START_GRACE_SECONDS = 10.0
 # another (app.js: setStatus("Starting…")).
 _STARTING_STATUS = "Starting…"
 
+# What an item says while it is still being written, and the console's live
+# block it belongs to (probed on 0.179.0 through a loopback stand-in API: in
+# order, between the item's item/started and its item/completed).
+_LIVE_TEXT = {
+    "item/agentMessage/delta": "text",
+    "item/reasoning/summaryTextDelta": "thinking",
+    "item/reasoning/summaryPartAdded": "thinking",
+}
+
 
 # What app-server answers thread/resume for a thread it has no rollout for
 # (probed on codex-cli 0.170.0: code -32600, "no rollout found for thread id
@@ -930,16 +939,20 @@ class CodexDriver(Driver):
     async def _probe_context_window(self, binary, model, tokens):
         # 0.177.4 drops unknown keys from config/read. Require an exact
         # round trip through the same app-server flag used for a real turn.
-        slug, _ = await _window_model(binary, model, tokens or 500000)
-        if not slug:
-            return None
+        # The answers do not depend on each other: ask side by side.
         native = None
         if tokens:
-            catalog = await _window_catalog(binary)
+            checked, catalog = await asyncio.gather(
+                _window_model(binary, model, tokens), _window_catalog(binary),
+                return_exceptions=True)
         else:
+            checked = await _window_model(binary, model, 500000)
+            if not checked[0]:
+                return None
             catalog, native = await asyncio.gather(
                 _window_catalog(binary), _window_model(binary, model, 0), return_exceptions=True)
-        if not isinstance(catalog, list):
+        slug = checked[0] if isinstance(checked, tuple) else None
+        if not slug or not isinstance(catalog, list):
             return None
         entries = [item for item in catalog if isinstance(item, dict) and
                    item.get("slug") == slug and item.get("visibility") == "list"]
@@ -1016,6 +1029,10 @@ class CodexDriver(Driver):
         state = self._model_catalog_state()
         return state.source == "engine" and \
             any(option.get("service_tiers") for option in state.options)
+
+    def window_proof_paths(self) -> list:
+        # the account decides the catalog, config.toml the default model
+        return [os.path.join(_codex_home(), name) for name in ("config.toml", "auth.json")]
 
     def _extra_status(self):
         return {"quota": _weekly_quota(),
@@ -1649,6 +1666,9 @@ class CodexDriver(Driver):
             return (self._item_started(item, ctx) if method == "item/started"
                     else self._item_completed(item, ctx))
 
+        if method in _LIVE_TEXT:
+            return self._live_text(method, params, ctx)
+
         if method == "thread/tokenUsage/updated":
             if params.get("threadId") != ctx.get("thread_id") or ctx.get("completed"):
                 return []
@@ -1747,9 +1767,30 @@ class CodexDriver(Driver):
             return [{"a": "event", "kind": "error", "data": {"text": error}},
                     result]
 
-        # Delta/progress/config notifications are intentionally not persisted;
-        # their completed item or final turn notification is authoritative.
+        # Progress/config notifications are intentionally not persisted; their
+        # completed item or final turn notification is authoritative.
         return []
+
+    def _live_text(self, method, params, ctx) -> list:
+        """The answer and the reasoning summary while they are written, for
+        the console's live line alone. Nothing here is stored: the completed
+        item carries the whole text and takes the live line's place. A tool
+        turn has no answer of its own, and another thread's (a subagent's)
+        words are not this conversation's."""
+        if ctx.get("tool") or ctx.get("completed") or \
+                not self._active_params(params, ctx, require_turn=True):
+            return []
+        block = _LIVE_TEXT[method]
+        if method == "item/reasoning/summaryPartAdded":
+            # the completed item joins its parts the same way
+            index = params.get("summaryIndex")
+            text = "\n" if type(index) is int and index > 0 else ""
+        else:
+            text = params.get("delta")
+        if not isinstance(text, str) or not text:
+            return []
+        return [{"a": "transient", "msg": {
+            "type": "delta", "block": block, "text": text}}]
 
     @staticmethod
     def _approval_decision(request: dict, behavior: str,

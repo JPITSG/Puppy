@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 BASE = Path(__file__).resolve().parents[1]
@@ -16,7 +18,7 @@ os.environ["PUPPY_DATA"] = str(ROOT / "data")
 from aiohttp.test_utils import TestClient, TestServer
 from puppy import auth, cli_upgrade, config, db, protocol, runner
 from puppy.web import build_app
-from puppy.drivers import get_driver
+from puppy.drivers import base as driver_base, get_driver
 from backend.puppy_backend.app import build_app as backend_app
 
 
@@ -146,6 +148,81 @@ async def probes(driver):
     assert flag not in driver.build_cmd(row, False, "", "pin", tool={"tool": "compact"})
 
 
+async def proofs(driver):
+    """A launch reuses a recent proof of its size, for the CLI and settings it
+    was made with alone; picker and save always ask the CLI."""
+    settings = ROOT / (driver.key + "-settings")
+    settings.write_text("one")
+    mode = ROOT / "mode"
+    mode.write_text("ok")
+    clock = [0.0]
+    shifted = SimpleNamespace(time=time.time,
+                              monotonic=lambda: time.monotonic() + clock[0])
+    asked = []
+    real = driver._probe_context_window
+
+    async def probe(*args):
+        asked.append(args[1:])
+        return await real(*args)
+
+    async def renewed():
+        while driver_base._window_renewals:
+            await asyncio.gather(*driver_base._window_renewals)
+
+    async def ask(count, expected=True):
+        before = len(asked)
+        assert await driver.launch_context_window("basic", 500000) is expected
+        await renewed()
+        assert len(asked) - before == count, (driver.key, asked[before:])
+
+    driver_base.invalidate_status(driver.key)
+    with patch.object(driver, "_probe_context_window", probe), \
+            patch.object(driver, "window_proof_paths", lambda: [str(settings)]), \
+            patch.object(driver_base, "time", shifted):
+        await ask(1)
+        await ask(0)
+        # the picker and a save never answer from it
+        assert await driver.context_window_options("basic", 500000) and len(asked) == 2
+        # another size is another proof
+        assert await driver.launch_context_window("basic", 600000) and len(asked) == 3
+        # renewed beside the turn once it is a while old, which counts anew
+        clock[0] += driver_base.WINDOW_PROOF_RENEW_SECONDS
+        await ask(1)
+        await ask(0)
+        clock[0] += driver_base.WINDOW_PROOF_SECONDS
+        await ask(1)
+        # changed settings, a failed turn or refreshed status, and a new executable
+        settings.write_text("another")
+        await ask(1)
+        driver_base.invalidate_status(driver.key)
+        await ask(1)
+        path = Path(driver.binary)
+        copy = path.with_name(path.name + ".new")
+        shutil.copy2(path, copy)
+        os.replace(copy, path)
+        await ask(1)
+        # a renewal that fails ends the proof: the next launch waits and refuses
+        mode.write_text("ignored")
+        await ask(0)
+        clock[0] += driver_base.WINDOW_PROOF_RENEW_SECONDS
+        await ask(1)
+        await ask(1, expected=False)
+        await ask(1, expected=False)      # a refusal is never remembered
+        mode.write_text("ok")
+        with patch.object(cli_upgrade, "is_running", return_value=True):
+            await ask(0, expected=False)
+        # settings changed while the check ran prove nothing for later
+        async def changing(*args):
+            settings.write_text("changed meanwhile")
+            return await probe(*args)
+        with patch.object(driver, "_probe_context_window", changing):
+            await ask(1)
+        await ask(1)
+        await ask(0)
+        assert len(driver_base._window_proofs[driver.key]) <= driver_base.WINDOW_PROOFS_KEPT
+    driver_base.invalidate_status(driver.key)
+
+
 async def launch(hub, driver, supported):
     # Capture the actual command, then answer the turn with a stream fixture.
     original = driver.build_cmd
@@ -156,6 +233,7 @@ async def launch(hub, driver, supported):
         return [sys.executable, str(BASE / "tests/tool_loading_test.py"), "--fixture"]
 
     (ROOT / "mode").write_text("ok" if supported else "ignored")
+    driver_base.invalidate_status(driver.key)
     with patch.object(driver, "build_cmd", side_effect=build):
         assert hub.send_message("test") == {"queued": False}
         await asyncio.wait_for(hub.turn_task, timeout=12)
@@ -256,6 +334,7 @@ async def main():
         driver = get_driver(name)
         with patch.object(driver, "binary", executable(name, source)):
             await probes(driver)
+            await proofs(driver)
             if name == "claude":
                 await routes(build_app, driver)
                 await routes(backend_app, driver)

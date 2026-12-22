@@ -13,7 +13,6 @@ opens a tab.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -23,6 +22,9 @@ import struct
 import sys
 
 from puppy import bridge_calls, config, system_prompts
+
+# the node side's alone: this module is also the stdio child each turn starts
+asyncio = bridge_calls.later("asyncio")
 
 log = logging.getLogger("puppy.browser.agent")
 
@@ -336,7 +338,7 @@ def turn_mcp(session_id: int, turn_id: str):
     return {
         "name": SERVER_NAME,
         "command": sys.executable,
-        "args": ["-m", "puppy.browser_agent"],
+        "args": [*bridge_calls.LAUNCH, "puppy.browser_agent"],
         # MCP server instructions are handled inconsistently by engine clients.
         # Drivers use this same policy through their strongest additive channel
         # so tool selection does not depend on MCP initialization presentation.

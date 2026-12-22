@@ -597,6 +597,38 @@ def exercise_driver_normalization() -> None:
         "error": "turn already completed",
     }]
 
+    # the answer and the reasoning summary reach the console as they are
+    # written, broadcast only: the completed item is what the log keeps
+    def live(method, ctx=context, **params):
+        return driver.parse_line(json.dumps({"method": method, "params": dict(
+            {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1"},
+            **params)}), ctx)
+
+    def delta(block, text):
+        return [{"a": "transient", "msg": {"type": "delta", "block": block, "text": text}}]
+
+    assert live("item/agentMessage/delta", delta="Hel") == delta("text", "Hel")
+    assert live("item/reasoning/summaryTextDelta", delta="Looking", summaryIndex=0) == \
+        delta("thinking", "Looking")
+    # parts are joined as the completed item joins them: before the second on
+    assert live("item/reasoning/summaryPartAdded", summaryIndex=0) == []
+    assert live("item/reasoning/summaryPartAdded", summaryIndex=1) == delta("thinking", "\n")
+    joined = driver.parse_line(json.dumps({"method": "item/completed", "params": {
+        "threadId": "thread-1", "turnId": "turn-1", "completedAtMs": 1, "item": {
+            "type": "reasoning", "id": "reason-1", "summary": ["One", "Two"]}}}), context)
+    assert joined == [{"a": "event", "kind": "thinking", "data": {"text": "One\nTwo"}}]
+    # another thread's or turn's words, raw reasoning, an unfamiliar shape, a
+    # turn that has ended and a tool's turn leave the live line alone
+    assert live("item/agentMessage/delta", threadId="thread-2", delta="x") == []
+    assert live("item/agentMessage/delta", turnId="turn-2", delta="x") == []
+    assert live("item/reasoning/textDelta", delta="x") == []
+    for odd in ({}, {"delta": ""}, {"delta": None}, {"delta": {"text": "x"}}):
+        assert live("item/agentMessage/delta", **odd) == [], odd
+    for odd in (None, True, "1"):
+        assert live("item/reasoning/summaryPartAdded", summaryIndex=odd) == [], odd
+    assert live("item/agentMessage/delta", dict(context, completed=True), delta="x") == []
+    assert live("item/agentMessage/delta", dict(context, tool="compact"), delta="x") == []
+
     search = driver.parse_line(json.dumps({
         "method": "item/completed", "params": {
             "threadId": "thread-1", "turnId": "turn-1", "completedAtMs": 1,
@@ -3259,6 +3291,44 @@ async def exercise_update_stream_ordering(runner_module) -> None:
         runner_module.updates_detach(capture)
 
 
+async def exercise_published_state_copies(runner_module) -> None:
+    """Viewers share one snapshot; what callers hold is never that one."""
+    class Capture:
+        def __init__(self):
+            self.messages = []
+
+        async def send_json(self, payload):
+            self.messages.append(json.loads(json.dumps(payload)))
+
+    runner_module.configure_updates("snapshot-copy-test")
+    captures = [Capture(), Capture()]
+    for capture in captures:
+        runner_module.updates_attach(capture)
+    try:
+        payload = {"type": "copies", "rows": [{"id": 1}]}
+        answer = runner_module.publish_state(payload)
+        edge = {"type": "edge", "rows": [{"id": 1}]}
+        runner_module.broadcast_update(edge)
+        # everybody edits theirs before a viewer has been written to
+        payload["rows"][0]["id"] = "the publisher's"
+        answer["rows"][0]["id"] = "the caller's"
+        edge["rows"][0]["id"] = "the event's"
+        again = runner_module.publish_state({"type": "copies", "rows": [{"id": 1}]})
+        assert again["state_revision"] == answer["state_revision"], (answer, again)
+        again["rows"].clear()
+        deadline = asyncio.get_event_loop().time() + 1
+        while any(len(capture.messages) < 4 for capture in captures) and \
+                asyncio.get_event_loop().time() < deadline:
+            await asyncio.sleep(0)
+        for capture in captures:
+            seen = {item["type"]: item for item in capture.messages}
+            assert seen["copies"]["rows"] == seen["edge"]["rows"] == [{"id": 1}], capture.messages
+        assert runner_module._update_state["copies"]["rows"] == [{"id": 1}]
+    finally:
+        for capture in captures:
+            runner_module.updates_detach(capture)
+
+
 async def exercise_activity_snapshot_delivery(runner_module) -> None:
     """Reloads and relays count time spent in the backend's snapshot cache."""
     from types import SimpleNamespace
@@ -4991,6 +5061,11 @@ async def exercise_controller(url: str, token: str, backend_url: str,
             "Controller-configured guidance."
         assert any(session["id"] == proxied_scratch["id"]
                    for session in last_known["sessions"])
+        # routing and background loops read the same nodes without what a
+        # console alone needs
+        full = controller_backends.list_backends()
+        assert full and all(node.pop("last_known") for node in full), full
+        assert controller_backends.list_nodes() == full
         proxied_file = b"MZ" + (b"x" * (8 * 1024 * 1024)) + b"streamed-through-controller"
         controller_backends._active_urls.pop(stored["id"], None)
         async with http.post(
@@ -7207,6 +7282,7 @@ async def main() -> None:
         exercise_restore_stream_clear(controller_backends, runner)
         exercise_update_revision_epoch(runner)
         await exercise_update_stream_ordering(runner)
+        await exercise_published_state_copies(runner)
         await exercise_activity_snapshot_delivery(runner)
         await exercise_state_topic_isolation(state_stream, runner)
         await exercise_shutdown_broadcast(runner)

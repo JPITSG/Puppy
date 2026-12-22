@@ -17,16 +17,21 @@ slowest of them rather than the three in a row. Every other call waits for
 those to end and runs alone, in the order it came, as every call once did.
 
 This module runs in the stdio bridge children, so it uses the standard
-library alone.
+library alone. Every turn starts one child per bridge, beside the engine that
+is coming up itself, so a child loads only what it needs to serve: ``LAUNCH``
+skips the site packages it never uses, and a bridge names what only its node
+side runs through ``later``.
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import socket
 import sys
 import threading
 import time
+import types
 
 # A call ends this long before the engine's own limit would end it.
 CALL_MARGIN = 10.0
@@ -39,6 +44,26 @@ PROGRESS_EVERY = 15.0
 CONCURRENT_CALLS = 8
 # The protocol version answered to a client that names none.
 PROTOCOL_VERSION = "2024-11-05"
+
+# How a turn starts a bridge's stdio child, before the module's name. The child
+# is standard library alone: ``-S`` spares it the host's site packages, whose
+# start-up hooks can take longer than everything else it does.
+LAUNCH = ("-S", "-m")
+
+
+class _Later(types.ModuleType):
+    """A module imported when something first asks for one of its names."""
+
+    def __getattr__(self, name):
+        return getattr(importlib.import_module(self.__name__), name)
+
+
+def later(name: str):
+    """A module only the node's side of a bridge uses. The node has it loaded
+    already and gets the module itself; a stdio child, which never touches it,
+    is spared the import (asyncio is over half of a child's start)."""
+    return sys.modules.get(name) or _Later(name)
+
 
 # One message on stdout at a time: answers and progress come from several
 # threads.

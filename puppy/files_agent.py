@@ -9,7 +9,6 @@ which the console turns into a download for the signed-in user.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -18,8 +17,12 @@ import stat
 import struct
 import sys
 
-from puppy import bridge_calls, config, system_prompts, workers
+from puppy import bridge_calls, config, system_prompts
 from puppy.spawn_agent import _tool
+
+# the node side's alone: this module is also the stdio child each turn starts
+asyncio = bridge_calls.later("asyncio")
+workers = bridge_calls.later("puppy.workers")
 
 log = logging.getLogger("puppy.files.agent")
 
@@ -99,7 +102,7 @@ def turn_mcp(session_id: int, turn_id: str):
     return {
         "name": SERVER_NAME,
         "command": sys.executable,
-        "args": ["-m", "puppy.files_agent"],
+        "args": [*bridge_calls.LAUNCH, "puppy.files_agent"],
         "engine_guidance": system_prompts.bridge_prompt("files"),
         # Claude Code's allow list: these only look, so its auto mode runs
         # them without first asking its safety check (drivers/claude.py)

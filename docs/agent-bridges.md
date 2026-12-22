@@ -1,6 +1,6 @@
 # Puppy's MCP bridges
 
-Every turn gets its tools from small turn-bound stdio servers (`python -m
+Every turn gets its tools from small turn-bound stdio servers (`python -S -m
 puppy.<bridge>`). These rules hold for all of them; what each offers is
 described in [engine checks](shared-usage.md#engine-checks-by-agents),
 [managed browsers](managed-browser.md), [VNC](vnc.md), [shared
@@ -35,6 +35,21 @@ selects the shipped default. Resetting and saving deletes the record.
 Both runtimes and backup validation check these records. A save validates
 all fields before writing, applies meta changes together and rolls them
 back if the config write fails.
+
+## Starting a bridge
+
+A turn starts one child per bridge at the same moment as the engine itself, so
+a child loads only what it serves with:
+
+- A descriptor's `args` are `[*bridge_calls.LAUNCH, "puppy.<bridge>"]`. `-S`
+  leaves out the host's site packages, which the child never uses: it is
+  standard library alone.
+- What only the node's side of a bridge module runs (`asyncio`,
+  `puppy.workers`) is named with `bridge_calls.later(...)`: the node has it
+  loaded and gets the module itself, the child never imports it.
+  `tests/bridge_calls_test.py` fails for a bridge that loads one of them.
+- `-m puppy.<bridge>` stays in the command line: the host panel recognises a
+  bridge by it.
 
 ## Shared rules
 

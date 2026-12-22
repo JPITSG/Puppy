@@ -13,7 +13,7 @@ it is stopped or its session is deleted.
 ## The tools
 
 Every prompt turn carries the `puppy_preview` stdio MCP bridge
-(`python -m puppy.preview_agent`), turn-bound like the other bridges: a
+(`python -S -m puppy.preview_agent`), turn-bound like the other bridges: a
 mode-0600, same-uid Unix socket under `data/previews/`, refused once the turn
 has ended.
 

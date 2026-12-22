@@ -44,7 +44,7 @@ an earlier share is read once, the first time it is compared, and remembered
 from then on (`KNOWN_SHARES` entries at most).
 
 The bridge is the same shape as the browser, terminal, remote screen and
-session bridges: a stdio MCP child (`python -m puppy.files_agent`) started by
+session bridges: a stdio MCP child (`python -S -m puppy.files_agent`) started by
 the engine with the turn's identity, talking to the node over a mode-0600
 same-uid Unix socket in a mode-0700 `data/files/`. The node refuses a call
 from a turn that is no longer running, an unknown tool or field, and any call

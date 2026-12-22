@@ -1384,7 +1384,7 @@ def resolve_target(node_name):
     wanted = str(node_name or "").strip()
     local = {"bid": 0, "name": _local_node_name()}
     known = [{"bid": int(item["id"]), "name": str(item.get("name") or "")}
-             for item in backends.list_backends()]
+             for item in backends.list_nodes()]
     listing = ", ".join(_node_ref(node) for node in [local] + known)
     if not wanted:
         return local
@@ -2579,7 +2579,7 @@ async def targets_for_turn(session: dict, params: dict) -> dict:
         return {"text": "\n".join(lines)}
     lines = ["Nodes reachable for spawned agents:",
              "- {} (#0, this session's node)".format(_local_node_name())]
-    for item in backends.list_backends():
+    for item in backends.list_nodes():
         name = str(item.get("name") or "?")
         online = backends.backend_is_online(int(item["id"]))
         capable = protocol.SPAWN_EXEC_CAPABILITY in \

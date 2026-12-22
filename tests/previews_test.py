@@ -486,7 +486,7 @@ async def bridge_contract():
         socket_path = Path(descriptor["env"]["PUPPY_PREVIEW_SOCKET"])
         assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
         assert stat.S_IMODE(socket_path.parent.stat().st_mode) == 0o700
-        assert descriptor["args"] == ["-m", "puppy.preview_agent"]
+        assert descriptor["args"] == ["-S", "-m", "puppy.preview_agent"]
         assert descriptor["read_only_tools"] == ["previews"]
         assert descriptor["engine_guidance"] == config.DEFAULT_PREVIEW_SYSTEM_PROMPT
         assert "guidance_in_instructions" not in descriptor
@@ -610,7 +610,7 @@ def descriptors():
         session = {"cwd": str(ROOT)}
         claude = ClaudeDriver().build_cmd(session, True, "p", "t", preview_mcp=descriptor)
         servers = json.loads(claude[claude.index("--mcp-config") + 1])["mcpServers"]
-        assert servers["puppy_preview"]["args"] == ["-m", "puppy.preview_agent"]
+        assert servers["puppy_preview"]["args"] == ["-S", "-m", "puppy.preview_agent"]
         assert claude[claude.index("--append-system-prompt") + 1] == policy
         assert claude[claude.index("--allowedTools") + 1] == "mcp__puppy_preview__previews"
         codex = CodexDriver()

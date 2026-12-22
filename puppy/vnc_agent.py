@@ -13,7 +13,6 @@ press keys, and wait for the picture to settle.
 """
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import json
@@ -25,7 +24,11 @@ import struct
 import sys
 import time
 
-from puppy import bridge_calls, config, system_prompts, workers
+from puppy import bridge_calls, config, system_prompts
+
+# the node side's alone: this module is also the stdio child each turn starts
+asyncio = bridge_calls.later("asyncio")
+workers = bridge_calls.later("puppy.workers")
 
 log = logging.getLogger("puppy.vnc.agent")
 
@@ -481,7 +484,7 @@ def turn_mcp(session_id: int, turn_id: str):
     return {
         "name": SERVER_NAME,
         "command": sys.executable,
-        "args": ["-m", "puppy.vnc_agent"],
+        "args": [*bridge_calls.LAUNCH, "puppy.vnc_agent"],
         "engine_guidance": policy,
         # Claude Code's allow list: these only look, so its auto mode runs
         # them without first asking its safety check (drivers/claude.py)

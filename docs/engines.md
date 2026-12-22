@@ -32,6 +32,14 @@ low|medium|high|xhigh|max`, codex `-c model_reasoning_effort=<same levels>`.
 OpenCode uses ACP v1 over JSON-RPC stdio (`initialize`, new/resume-or-load,
 config options, prompt, permission requests, updates, cancel).
 
+Every engine's answer reaches the console while it is written, as `delta`
+messages that are broadcast and never stored: the completed item or message
+replaces them. Codex app-server sends `item/agentMessage/delta`,
+`item/reasoning/summaryTextDelta` and `item/reasoning/summaryPartAdded` in
+order between an item's `item/started` and `item/completed` (probed on 0.179.0
+against a loopback stand-in API). Only the running turn of the conversation's
+own thread is shown.
+
 Model catalogs are engine-owned and pinned separately against claude 2.1.259,
 codex 0.153.0, and opencode 1.18.27: claude's no-turn stream-json `initialize`
 reply, codex app-server `model/list` pagination, and `opencode models --verbose`
@@ -56,11 +64,23 @@ because authentication is provider-specific.
 The chat wrench checks the selected engine and model on demand. A driver
 opts in with `supports_context_window`. The console needs a successful
 `context_window_options` reply before offering a size. Simultaneous checks
-for one executable, model and size share a bounded probe. The backend
-discards the result after the check. The [wrench](composer.md#tools-and-task-attachments)
-can show a cached label while waiting, but it always fetches fresh options.
-Saving a size and starting each prompt with one both verify the
-requested value again. A timeout, an upgrade, an unfamiliar response or an
+for one executable, model and size share a bounded probe. Readings that do
+not need each other's answer are taken side by side. The
+[wrench](composer.md#tools-and-task-attachments)
+can show a cached label while waiting, but it always fetches fresh options,
+and saving a size verifies the requested value again.
+
+Starting a prompt with a size goes through `Driver.launch_context_window`,
+because a check starts the CLI two or three times and every prompt would wait
+for it. A size proven by an earlier launch serves for `WINDOW_PROOF_SECONDS`
+(an hour) while the executable and the files the driver names in
+`window_proof_paths` (the CLI's settings and sign-in) keep the same identity.
+From `WINDOW_PROOF_RENEW_SECONDS` (ten minutes) on, a launch that uses the
+proof also checks again beside the turn, and a check that fails drops it. A
+failed turn, an engine refresh, an upgrade and a restart drop it too, so the
+next launch waits for a new check. Proofs live in memory only.
+
+A timeout, an upgrade, an unfamiliar response or an
 ignored flag leaves the turn on engine defaults with a transcript note.
 The saved choice stays available if support returns. Reset removes the
 override. No global CLI settings change and no prompt is sent by a check.

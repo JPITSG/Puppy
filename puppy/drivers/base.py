@@ -635,12 +635,23 @@ def apply_auth_evidence(driver, st: dict) -> dict:
     return st
 
 
+# Context window sizes a launch proved with the installed CLI, in memory only:
+# engine key -> {what it was proven for: when} (Driver.launch_context_window).
+WINDOW_PROOF_SECONDS = 3600.0
+WINDOW_PROOF_RENEW_SECONDS = 600.0
+WINDOW_PROOFS_KEPT = 32
+_window_proofs = {}
+_window_renewals = set()
+
+
 def invalidate_status(key=None) -> None:
     """Drop cached CLI probes so the next status() re-reads the installed truth."""
     if key is None:
         _status_cache.clear()
+        _window_proofs.clear()
     else:
         _status_cache.pop(str(key), None)
+        _window_proofs.pop(str(key), None)
     _wake_engine_state()
 
 
@@ -1031,6 +1042,63 @@ class Driver:
 
     async def _probe_context_window(self, binary, model, tokens):
         return None
+
+    def window_proof_paths(self) -> list:
+        """The CLI's own files a window check's answer depends on."""
+        return []
+
+    def _window_proof_key(self, model, tokens):
+        """What a size was proven for: the executable and the files above as
+        they are now. An upgrade or a sign-in replaces them, so neither can
+        ever be answered from a proof made before it."""
+        binary = self.resolved_binary()
+        if not binary:
+            return None
+        def identity(path):
+            try:
+                info = os.stat(path)
+            except OSError:
+                return None
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+        return (model, tokens, binary, identity(binary),
+                *(identity(path) for path in self.window_proof_paths()))
+
+    async def launch_context_window(self, model: str, tokens: int) -> bool:
+        """Whether a turn may start with this size.
+
+        The check starts the CLI two or three times, which every prompt used
+        to wait for. A size proven here within WINDOW_PROOF_SECONDS, with the
+        CLI and its configuration unchanged since, needs no second wait; past
+        WINDOW_PROOF_RENEW_SECONDS it is checked again beside the turn, and a
+        check that fails drops the proof, so the next launch waits for a new
+        one and falls back as ever. A failed turn drops it too
+        (invalidate_status), and a restart keeps none."""
+        if cli_upgrade.is_running(self.key):
+            return False
+        key = self._window_proof_key(model, tokens)
+        proofs = _window_proofs.setdefault(self.key, {})
+        proven = proofs.get(key)
+        age = time.monotonic() - proven if proven is not None else None
+
+        async def check():
+            verified = bool(await self.context_window_options(model, tokens))
+            proofs.pop(key, None)
+            # only for the CLI and settings that were in place throughout
+            if verified and key is not None and \
+                    self._window_proof_key(model, tokens) == key and \
+                    _window_proofs.get(self.key) is proofs:
+                while len(proofs) >= WINDOW_PROOFS_KEPT:
+                    proofs.pop(next(iter(proofs)))
+                proofs[key] = time.monotonic()
+            return verified
+
+        if age is None or age >= WINDOW_PROOF_SECONDS:
+            return await check()
+        if age >= WINDOW_PROOF_RENEW_SECONDS:
+            renewal = asyncio.ensure_future(check())
+            _window_renewals.add(renewal)
+            renewal.add_done_callback(_window_renewals.discard)
+        return True
 
     def build_cmd(self, session: dict, first_turn: bool, prompt: str, pinned_id: str,
                   browser_mcp=None, system_prompt: str = "",

@@ -60,7 +60,7 @@ async def contract(factory, fallback=False):
         stack.enter_context(patch.object(directories, "inspect", inspect))
         stack.enter_context(patch.object(directories, "CHECK_SECONDS", .1 if fallback else 3600))
         stack.enter_context(patch.object(directories, "DEBOUNCE_SECONDS", .01))
-        stack.enter_context(patch.object(runner, "publish_state", side_effect=sent.append))
+        stack.enter_context(patch.object(runner, "_publish_state", side_effect=sent.append))
         if fallback:
             stack.enter_context(patch.object(directories._Inotify, "__init__", no_watches))
         worker = directories._lifecycle(app)
@@ -184,7 +184,7 @@ async def seen_there(factory):
         stack.enter_context(patch.object(directories, "DEBOUNCE_SECONDS", .01))
         stack.enter_context(patch.object(directories, "PROMPT_SECONDS", .1))
         stack.enter_context(patch.object(directories, "inspect", inspect))
-        stack.enter_context(patch.object(runner, "publish_state", side_effect=sent.append))
+        stack.enter_context(patch.object(runner, "_publish_state", side_effect=sent.append))
         worker = directories._lifecycle(app)
         await worker.__anext__()
         monitor = directories._monitor
@@ -303,7 +303,7 @@ async def paused_sessions(factory):
     with ExitStack() as stack:
         stack.enter_context(patch.object(directories, "CHECK_SECONDS", 3600))
         stack.enter_context(patch.object(directories, "DEBOUNCE_SECONDS", .01))
-        stack.enter_context(patch.object(runner, "publish_state"))
+        stack.enter_context(patch.object(runner, "_publish_state"))
         stack.enter_context(patch.object(session_tasks, "record",
                                          lambda key: {"parent": sid} if key == tid else real_record(key)))
         looked = []

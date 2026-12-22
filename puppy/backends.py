@@ -511,7 +511,12 @@ def engine_nodes():
             for row in db.query("SELECT id,name,capabilities FROM backends ORDER BY id")]
 
 
-def list_backends() -> list:
+def list_nodes() -> list:
+    """Every paired node as its row says and this controller sees it now:
+    what routing, polling and naming need. The snapshots kept of a node
+    (``last_known``) are left to ``list_backends``: decoding them takes
+    longer than everything else here, and background loops ask every few
+    seconds."""
     rows = db.query(
         "SELECT id,name,url,urls,protocol,capabilities,remote_version,role,tls_fingerprint,"
         "auto_upgrade,created_at "
@@ -531,6 +536,14 @@ def list_backends() -> list:
         item["auto_upgrade"] = bool(item.get("auto_upgrade"))
         item["upgrade_in_progress"] = item["id"] in _upgrades_in_progress
         item["availability"] = _availability(int(item["id"]))
+        out.append(item)
+    return out
+
+
+def list_backends() -> list:
+    """The nodes for a console, each with what was last known of it."""
+    out = list_nodes()
+    for item in out:
         bid = int(item["id"])
         last_known = _load_last_known(bid)
         last_sessions = _load_last_sessions(bid)
@@ -538,7 +551,6 @@ def list_backends() -> list:
             last_known = dict(last_known or {"version": LAST_KNOWN_VERSION})
             last_known["sessions"] = last_sessions
         item["last_known"] = last_known
-        out.append(item)
     return out
 
 
@@ -784,7 +796,7 @@ async def _backend_state_stream(bid: int) -> None:
 
 def _sync_state_streams() -> None:
     desired = {
-        int(item["id"]) for item in list_backends()
+        int(item["id"]) for item in list_nodes()
         if item.get("availability", {}).get("state") == "online" and
         protocol.NODE_STATE_STREAM_CAPABILITY in (item.get("capabilities") or [])
     }
@@ -1532,7 +1544,7 @@ def node_name_conflict(name: str, exclude_bid=None) -> str:
         return "'{}' is reserved for this controller's own node".format(name)
     if key == node_key(config.get("instance_name")):
         return "'{}' is this controller's own instance name".format(name)
-    for item in list_backends():
+    for item in list_nodes():
         if exclude_bid is not None and int(item["id"]) == int(exclude_bid):
             continue
         if node_key(item.get("name")) == key:
@@ -1547,7 +1559,7 @@ def instance_name_conflict(name: str) -> str:
     name = str(name or "").strip()
     if name.startswith("#") or node_key(name) in RESERVED_NODE_NAMES:
         return "'{}' is reserved and cannot be the instance name".format(name)
-    for item in list_backends():
+    for item in list_nodes():
         if node_key(item.get("name")) == node_key(name):
             return "'{}' is already the name of backend #{}".format(
                 name, item["id"])

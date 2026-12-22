@@ -6,7 +6,6 @@ high-level terminal actions after verifying the same-uid peer and active turn.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -16,6 +15,9 @@ import struct
 import sys
 
 from puppy import bridge_calls, config, system_prompts
+
+# the node side's alone: this module is also the stdio child each turn starts
+asyncio = bridge_calls.later("asyncio")
 
 log = logging.getLogger("puppy.terminal.agent")
 
@@ -194,7 +196,7 @@ def turn_mcp(session_id: int, turn_id: str):
     return {
         "name": SERVER_NAME,
         "command": sys.executable,
-        "args": ["-m", "puppy.terminal_agent"],
+        "args": [*bridge_calls.LAUNCH, "puppy.terminal_agent"],
         "engine_guidance": policy,
         # Claude Code's allow list: these only look, so its auto mode runs
         # them without first asking its safety check (drivers/claude.py)

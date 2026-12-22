@@ -89,7 +89,7 @@ def get_link_by_session(exec_bid: int, session_id: int):
 
 def _node_names() -> dict:
     names = {0: str(config.get("instance_name") or "this backend")}
-    for backend in backends.list_backends():
+    for backend in backends.list_nodes():
         names[int(backend["id"])] = str(backend.get("name") or backend["id"])
     return names
 

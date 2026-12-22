@@ -15,7 +15,6 @@ turn runs, because its engine is blocked on that very call.
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -28,6 +27,9 @@ import sys
 import time
 
 from puppy import bridge_calls, config, system_prompts
+
+# the node side's alone: this module is also the stdio child each turn starts
+asyncio = bridge_calls.later("asyncio")
 
 log = logging.getLogger("puppy.tasks.agent")
 
@@ -324,7 +326,7 @@ def turn_mcp(session_id: int, turn_id: str, role: str = "main"):
     return {
         "name": SERVER_NAME,
         "command": sys.executable,
-        "args": ["-m", "puppy.task_agent"],
+        "args": [*bridge_calls.LAUNCH, "puppy.task_agent"],
         "engine_guidance": system_prompts.tasks_prompt(),
         # waits block for minutes: the engine's own tool-call limit for it
         "call_seconds": CALL_SECONDS,

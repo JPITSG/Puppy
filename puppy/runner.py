@@ -530,13 +530,16 @@ class _UpdateWatcher:
         key = (topic, self.barrier) if topic and future is None else None
         previous = self.pending.get(key) if key is not None else None
         if previous is not None:
-            previous["payload"] = copy.deepcopy(payload)
+            previous["payload"] = payload
             previous["sampled_at"] = sampled_at
             return future
         if not topic:
             self.barrier += 1
         item = {
-            "payload": copy.deepcopy(payload), "key": key, "future": future,
+            # a published snapshot is never edited (publish_state), so every
+            # viewer's queue holds the one; an edge event is its caller's own
+            "payload": payload if topic else copy.deepcopy(payload),
+            "key": key, "future": future,
             "sampled_at": sampled_at,
         }
         if key is not None:
@@ -608,7 +611,7 @@ def configure_updates(runtime_id: str) -> None:
     _update_runtime_id = str(runtime_id or "")
     clear_published_state("")
     _update_revisions.clear()
-    publish_state(sessions_payload(), broadcast=False)
+    _publish_state(sessions_payload(), broadcast=False)
 
 
 def _state_topic(payload: dict, topic: str = "") -> str:
@@ -617,7 +620,15 @@ def _state_topic(payload: dict, topic: str = "") -> str:
 
 def publish_state(payload: dict, topic: str = "", force: bool = False,
                   broadcast: bool = True) -> dict:
-    """Remember and optionally broadcast one replaceable state snapshot."""
+    """Remember and optionally broadcast one replaceable state snapshot. The
+    answer is the caller's own copy."""
+    return copy.deepcopy(_publish_state(payload, topic, force, broadcast))
+
+
+def _publish_state(payload: dict, topic: str = "", force: bool = False,
+                   broadcast: bool = True) -> dict:
+    """``publish_state``, answering the stored snapshot itself: one copy is
+    taken from the caller, and it is never edited afterwards."""
     if not isinstance(payload, dict):
         raise TypeError("state payload must be an object")
     key = _state_topic(payload, topic)
@@ -634,7 +645,7 @@ def publish_state(payload: dict, topic: str = "", force: bool = False,
         old.pop("state_topic", None)
         old.pop("runtime_id", None)
         if old == canonical:
-            return copy.deepcopy(previous)
+            return previous
     revision = int(_update_revisions.get(key, 0)) + 1
     _update_revisions[key] = revision
     canonical["state_revision"] = revision
@@ -645,7 +656,7 @@ def publish_state(payload: dict, topic: str = "", force: bool = False,
     if broadcast:
         for watcher in list(_updates_watchers.values()):
             watcher.send(canonical, state_topic=key, sampled_at=sampled_at)
-    return copy.deepcopy(canonical)
+    return canonical
 
 
 def published_state(topic: str, bid: int = 0):
@@ -704,7 +715,7 @@ def sessions_payload() -> dict:
     for s in db.list_sessions(include_archived=True):
         h = _hubs.get(s["id"])
         descriptor = workspace_sync.session_workspace(s)
-        completion = notify.completion_record(s["id"])
+        completion = notify.completion_record(s["id"]) if h is None else None
         sessions.append({
             "id": s["id"], "name": s["name"], "engine": s["engine"],
             "session_ref": session_links.reference(s["id"]),
@@ -872,7 +883,7 @@ def sessions_changed():
 
 def broadcast_sessions() -> dict:
     payload = sessions_payload()
-    publish_state(payload)
+    _publish_state(payload)
     waiting, _session_changes[:] = list(_session_changes), []
     for future in waiting:
         if not future.done():
@@ -4001,7 +4012,7 @@ class SessionHub:
                 # Only this ephemeral copy can supply a launch argument.
                 # A failed check leaves the preference dormant for this turn.
                 tokens = session["context_window"]
-                verified = await driver.context_window_options(session.get("model") or "", tokens)
+                verified = await driver.launch_context_window(session.get("model") or "", tokens)
                 if self.interrupted:
                     self._emit("info", {"subtype": "interrupted", "text": "Turn interrupted by user"})
                     return

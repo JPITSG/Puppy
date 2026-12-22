@@ -656,7 +656,7 @@ async def start_worker(app) -> None:
     _consumer = True
     backends.add_sessions_observer(observe_sessions)
     sweep_local()
-    for bid in [int(item["id"]) for item in backends.list_backends()]:
+    for bid in [int(item["id"]) for item in backends.list_nodes()]:
         observe_sessions(bid, backends.cached_remote_sessions(bid))
     if _sweeper is None or _sweeper.done():
         _sweeper = asyncio.create_task(_sweep_loop())

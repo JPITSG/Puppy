@@ -572,7 +572,7 @@ async def durable_call(awaitable):
 async def _load_catalog():
     nodes = [(0, config.get("instance_name") or "Puppy")]
     if _app is not None and _app.get("puppy_role") == "full":
-        nodes.extend((b["id"], b["name"]) for b in backends.list_backends())
+        nodes.extend((b["id"], b["name"]) for b in backends.list_nodes())
     values = await asyncio.gather(*(remote_call(bid, "sessions", {}) for bid, _ in nodes),
                                   return_exceptions=True)
     sessions, unavailable, seen = [], [], set()
@@ -1076,7 +1076,7 @@ async def _serve_relay(bid, channel):
 async def _relay_worker():
     while True:
         wanted = {}
-        for backend in backends.list_backends():
+        for backend in backends.list_nodes():
             channel = backends.node_channel(backend["id"])
             if channel and CAPABILITY in channel["capabilities"]:
                 wanted[backend["id"]] = channel

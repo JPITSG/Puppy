@@ -746,7 +746,9 @@ archive rejection without invoking an engine or spending subscription quota.
 `python3 tests/context_window_test.py` checks both CLI protocols with
 executable fixtures, both runtimes' authenticated routes, model changes
 during a check, queue order and actual launch arguments through a stub
-turn. It includes ignored flags, changed response shapes, lost support,
+turn. It covers when a launch may use an earlier proof: reuse, renewal beside
+the turn, expiry, a failed renewal, and changed settings, executable or
+status. It includes ignored flags, changed response shapes, lost support,
 configured defaults and missing or mismatched default readings.
 `tests/snapshot_test.py` covers the optional record and rejects malformed
 or orphaned values. `node tests/live_controls_ui_test.js` covers older
@@ -1008,9 +1010,10 @@ the MCP server instructions.
 `python3 tests/bridge_calls_test.py` holds the bridges' one stdio server:
 look-only calls side by side with a ping answered meanwhile, actions alone after
 them and in order, the concurrency bound, refusals, failures and fallbacks as
-before, the picture's detail and limits from the environment, and a real session
-bridge child answering three look-only calls in about the time of one. No
-engine, network or quota.
+before, the picture's detail and limits from the environment, every bridge's
+child importing without asyncio, site packages or the node's own modules, and a
+real session bridge child answering three look-only calls in about the time of
+one. No engine, network or quota.
 
 ## Worker threads
 

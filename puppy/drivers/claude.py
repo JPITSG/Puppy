@@ -772,7 +772,19 @@ class ClaudeDriver(Driver):
     async def _probe_context_window(self, binary, model, tokens):
         # 2.1.346: --model also creates synthetic picker rows for arbitrary
         # names. Only accept a resolution already in the engine's picker.
-        rows = await _read_model_catalog(binary)
+        # get_context_usage reports the clamped auto-compact window, not
+        # native capacity. Check two distinct sizes so an ignored flag or an
+        # existing user setting can never pass as working support. None of the
+        # readings needs another's answer, and each takes a second or more: a
+        # prompt waiting for its size has all three taken side by side.
+        readings = [_read_model_catalog(binary), _model_probe(binary, model, 1000000)]
+        if tokens and tokens != 1000000:
+            readings.append(_model_probe(binary, model, tokens))
+        answers = await asyncio.gather(*readings, return_exceptions=True)
+        for answer in answers:
+            if isinstance(answer, BaseException):
+                raise answer
+        rows, upper = answers[:2]
         # With no --model the configured model can differ from the
         # picker's default. Both readings must name the same listed model.
         known = {row["resolved_model"] for row in rows if row.get("resolved_model")}
@@ -782,10 +794,6 @@ class ClaudeDriver(Driver):
             resolved = (row or {}).get("resolved_model")
         if model and resolved not in known:
             return None
-        # get_context_usage reports the clamped auto-compact window, not
-        # native capacity. Check two distinct sizes so an ignored flag or an
-        # existing user setting can never pass as working support.
-        upper = await _model_probe(binary, model, 1000000)
         if not upper or upper.get("model") not in known:
             return None
         resolved = resolved or upper["model"]
@@ -796,7 +804,9 @@ class ClaudeDriver(Driver):
         if size >= maximum:
             return None
         native = None
-        if tokens:
+        if len(answers) > 2 and size == tokens:
+            lower = answers[2]
+        elif tokens:
             lower = await _model_probe(binary, model, size)
         else:
             # Only the picker needs a reading without --autocompact. Run it
@@ -812,6 +822,12 @@ class ClaudeDriver(Driver):
         if default is not None:
             offer.update(default_tokens=default, default_compact_at=native["autoCompactThreshold"])
         return offer
+
+    def window_proof_paths(self) -> list:
+        # the account decides the models, the user's settings the window. The
+        # CLI's own state file is left out: it is rewritten by every turn.
+        return [os.path.join(_cli_config_dir(), name) for name in
+                ("settings.json", "settings.local.json", ".credentials.json")]
 
     async def cover_model_spellings(self, spellings) -> None:
         """Ask the CLI which listed model each unlisted spelling names.

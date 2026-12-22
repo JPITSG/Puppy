@@ -1,7 +1,6 @@
 """Turn-bound stdio MCP bridge to Puppy session references and actions."""
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -12,6 +11,9 @@ import sys
 
 from puppy import bridge_calls, config, system_prompts
 from puppy.spawn_agent import _tool
+
+# the node side's alone: this module is also the stdio child each turn starts
+asyncio = bridge_calls.later("asyncio")
 
 log = logging.getLogger("puppy.session.agent")
 SERVER_NAME = "puppy_session"
@@ -183,7 +185,7 @@ def turn_bridge(session_id, turn_id, name, module, field, instructions, tools):
     return {
         "name": name,
         "command": sys.executable,
-        "args": ["-m", module],
+        "args": [*bridge_calls.LAUNCH, module],
         "engine_guidance": system_prompts.bridge_prompt(field),
         "tool_instructions": instructions,
         # Claude Code's allow list: these only look, so its auto mode runs

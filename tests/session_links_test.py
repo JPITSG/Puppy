@@ -339,7 +339,7 @@ async def fleet_and_drivers():
             return {"events": [{"text": "remote answer", "source": links.source_link(peer + "/9", 2)}]}
         raise AssertionError(method)
     with patch.object(links, "_app", {"puppy_role": "full"}), \
-            patch.object(links.backends, "list_backends", lambda: [{"id": 1, "name": "Peer"}, {"id": 2, "name": "Offline"}]), \
+            patch.object(links.backends, "list_nodes", lambda: [{"id": 1, "name": "Peer"}, {"id": 2, "name": "Offline"}]), \
             patch.object(links, "remote_call", fake_remote):
         data = await links.catalog()
         assert any(row["ref"] == peer + "/9" and row["archived"] for row in data["sessions"])
