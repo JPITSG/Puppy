@@ -379,18 +379,23 @@ reading anywhere further up is never pulled away from it.
   its **Load more** is pressed, the caption counting them all. It reads the
   repository afresh when opened and on
   Refresh, and the mark follows what it finds. The sheet also acts on the
-  two counts: **Push** appears while there are commits to push and somewhere
-  to push them - the branch's upstream, or the only remote, which the push
-  then makes its upstream - and sends them there (no force; a rejected push
-  reports `git`'s reason inline, and a push still running after five seconds
-  can be cancelled); **Revert** appears while there are uncommitted changes
+  two counts. **Push** sends unpushed commits to the branch's upstream or,
+  if it has none, to `remote.pushDefault` or the only remote. It appears
+  when there are commits and a destination. Puppy never forces a push,
+  shows Git's reason for a rejection inline and offers Cancel after five
+  seconds. On nodes with checked pushes, a running turn or an unpaused
+  prompt or tool queued anywhere in the project still allows Push if Git
+  reports a clean work tree. Puppy checks the branch, commit and destination
+  against the open sheet and asks you to refresh if any changed. It sends
+  the reviewed commit even if the turn commits again during the push.
+  An idle project can still push commits with uncommitted changes present.
+  **Revert** appears while there are uncommitted changes
   and, after a confirmation that spells out what goes, discards every one
   of them - tracked paths return to the last commit, untracked paths are
   deleted, ignored files and nested repositories are left alone, and a merge
-  stopped on a conflict is abandoned. Both are refused while any session on
-  that project is running or has an unpaused prompt or tool queued, or while
-  a task is being prepared or applied to it. Prompts sent or resumed during
-  either action wait for it to finish.
+  stopped on a conflict is abandoned. Revert requires an idle project.
+  Neither action runs alongside task preparation or apply. Prompts sent
+  or resumed during either action wait for it to finish.
   A mark that says "no repository", "not checked yet" or "could not be
   checked" opens nothing.
 - **Agent notes.** A mark on every session row shows whether its directory has

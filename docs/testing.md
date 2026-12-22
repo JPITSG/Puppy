@@ -604,6 +604,10 @@ modified, untracked and conflicted paths back while ignored files and a nested
 repository stay and the session's own untracked directory is put back, the merge
 abandoned, `Nothing to push`/`revert`, a rejected push's reason, the detached
 refusal, running, queued and paused work in a peer session in the same tree,
+a clean push during a turn, the check under lock catching an untracked
+file created after the first read, staged and unstaged edits blocking a busy
+push, stale branch, destination and tip checks, a commit made just before
+Git runs staying local while the reviewed tip reaches the bare remote,
 a task's copy, the route's guards, a push cancelled through its operation with
 the project released, and on the full runtime the mutation count and the
 snapshot refusal.
@@ -617,10 +621,11 @@ the read, the first hundred rows - the unpushed list's own cells: hash, subject,
 author · stamp - and the caption's total, the next page by a scroll to the foot
 or a press on Load more and never twice while one is on its way, the last page's
 foot, a page dropped after a fresh read, a failed page kept with Try again, an
-empty log), then the buttons in the row exactly while they apply, Push's request
-and answer, Revert's confirm wording and its request, refusals inline, a
-cancelled push followed by a read and a node without the actions - against the
-fake DOM; the console browser suite adds the real-browser lane with the orange
+empty log), then the buttons in the row exactly while they apply, Push's
+checks and the empty request to older nodes, Revert's confirm wording and
+its request, refusals inline, a cancelled push followed by a read and
+a node without the actions - against the
+fake DOM. `python3 tests/console_browser_test.py --git-only` checks the orange
 row, its tooltip raised by a real hover on three lines under the mark, a
 re-check on focus reaching a second console, a changed count reaching both, the
 mark's vertical centring, and the sheet opened by a real click: its type against
@@ -630,8 +635,10 @@ commits on the unpushed list's own grid - the same cells in the same columns,
 the hash in the Upstream fact's rendered colour, the subject at full strength
 and wrapping when long, the author and the console's one stamp in the help
 colour - with the next hundred read by a real scroll to its foot, and Push and
-Revert by real clicks over the node's routes against stubbed git. No engine,
-network or quota; `git` runs only on scratch repositories.
+Revert by real clicks over the node's routes against stubbed git. It also
+checks that a stale click shows the refresh message and the next push
+after Refresh succeeds while a turn is still running. These tests use no
+engine, external network or quota. Git runs only on scratch repositories.
 
 ## Scheduled prompts
 

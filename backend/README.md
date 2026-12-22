@@ -1123,7 +1123,7 @@ sheet's, never counted as a mutation.
 
 Nodes advertising `session-git-actions` also serve the sheet's two writes,
 `POST /api/sessions/{sid}/git/push` and `POST /api/sessions/{sid}/git/revert`
-(an empty JSON body). Push sends the checked-out branch's commits where a
+(both accept `{}`). Push sends the checked-out branch's commits where a
 push would go - its upstream, or the one remote (`remote.pushDefault` or the
 only one) with the upstream set by the push, never forced, with whatever
 credentials `git` finds non-interactively; the listing's additive
@@ -1139,10 +1139,18 @@ the read plus `"pushed": {"to": "origin/main", "commits": 1}` or
 copy, a mirrored workspace, Puppy draining, no repository or one `git` would
 not read, `Nothing to push`, `Nothing to revert`, a detached `HEAD` or no push
 target, a rejected push (`git`'s own reason, such as `[rejected] main -> main
-(fetch first)`), or a busy project. Both actions take the same project lock as
-a task apply. A running turn, an unpaused prompt or tool in any session's
-queue in the project, or a task being prepared or applied there blocks them.
-Prompts sent or resumed during either action wait for it to finish. The node
+(fetch first)`), or a busy project as described below.
+
+With `session-git-checked-push`, Push accepts the sheet's
+`{branch, head, push_to}`. The node checks the branch, full commit id and
+destination label and refuses stale checks with `409` or malformed ones with
+`400`. An empty request checks against the node's own fresh read. During a
+running turn or an unpaused prompt or tool queued anywhere in the project,
+Push requires a clean work tree and sends the checked commit by id. Revert
+requires an idle project. Older nodes receive `{}` and require both actions
+to wait for idle. Both actions take the same project lock as a task apply
+and cannot overlap task preparation or apply. Prompts sent or resumed
+during either action wait for it to finish. The node
 is busy for backups and upgrades while they run. A push honours the
 `X-Puppy-Operation` cancel header; each `git` command is bounded to 300
 seconds. See [Git repositories](../docs/session-git.md).

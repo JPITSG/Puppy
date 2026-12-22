@@ -14,9 +14,9 @@ The sheet also acts on the two counts, and these are the only writes this
 module makes: ``POST /api/sessions/{sid}/git/push`` sends the checked-out
 branch's commits where a push would go, and ``POST .../git/revert`` discards
 every uncommitted change in the work tree. Both run under the same project
-lock a task apply takes, so they refuse while a turn is running or queued
-anywhere in the project and a turn sent meanwhile waits for them, and both
-answer with the same fresh look the sheet's read gives.
+lock a task apply takes. Revert requires an idle project. Push can share a
+clean tree with a turn by sending a fixed commit. A turn sent meanwhile
+waits for them and both answer with the same fresh look the sheet's read gives.
 
 Unlike the notes, the answer is cached rather than read on every payload: one
 record per working directory, kept in memory only, refreshed by a worker on
@@ -72,6 +72,7 @@ CHECK_TIMER = "git_check_minutes"
 REFRESH_SUFFIX = "/git/refresh"
 # The sheet's actions, one route suffix each under /api/sessions/{sid}/git.
 ACTIONS = ("push", "revert")
+PUSH_CHANGED = "The branch, commit or push target changed. Refresh and review the commits before pushing"
 # A gitfile is one short line; anything longer is not one.
 GITFILE_BYTES = 4096
 # Reading the work state runs git; every command is bounded by this, so a
@@ -309,7 +310,7 @@ def _parse_status(text: str) -> dict:
 
 
 def _commits(cwd: str, *revs: str, skip: int = 0, limit=None) -> list:
-    """The commits git lists for ``revs`` - ``HEAD --not --remotes`` for
+    """The commits git lists for ``revs`` - ``<head-oid> --not --remotes`` for
     the unpushed ones, ``HEAD`` alone for the history - newest first, at
     most ``limit`` of them (DETAIL_COMMITS unless given) from ``skip`` on:
     the abbreviated hash git chooses for this repository, the subject, the
@@ -370,17 +371,18 @@ def work_state(cwd: str, listing: bool = False) -> dict:
     commits = []
     if not remotes:
         unpushed = None
-    # an unborn branch has nothing to push yet, and no HEAD to count from
-    elif _run_git(cwd, "rev-parse", "--verify", "-q", "HEAD^{commit}").returncode:
+    # Keep the count and listing on the commit the status header named,
+    # even if a turn commits while the sheet is opening.
+    elif not head["oid"]:
         unpushed = 0
     else:
-        count = _git(cwd, "rev-list", "--count", "HEAD", "--not", "--remotes").strip()
+        count = _git(cwd, "rev-list", "--count", head["oid"], "--not", "--remotes").strip()
         try:
             unpushed = int(count)
         except ValueError:
             raise GitRefused("git rev-list answered {!r}".format(count[:40]))
         if listing and unpushed:
-            commits = _commits(cwd, "HEAD", "--not", "--remotes")
+            commits = _commits(cwd, head["oid"], "--not", "--remotes")
     state["unpushed"] = unpushed
     if listing:
         paths = []
@@ -717,27 +719,51 @@ def _push_reason(stderr: bytes, returncode: int) -> str:
     return "git exited with status {}".format(returncode)
 
 
-def _push(root: str) -> dict:
+def _push(root: str, expected: dict, busy: bool) -> dict:
     """Push the checked-out branch where a push would go (_push_target),
     from the work tree's root: to its upstream, or to the one remote there
     is with the upstream set by the push. Hooks run as they would from a
     terminal; there is no force. Returns the target as the sheet names it."""
     status = _parse_status(_git(root, "status", "--porcelain=v2", "--branch", "-z",
-                                "--untracked-files=no"))
+                                "--untracked-files=normal" if busy else "--untracked-files=no"))
+    if busy and status["rows"]:
+        raise ActionRefused("This project is in use and has uncommitted changes. "
+                            "Push when the working tree is clean or the project is idle")
     branch = status["head"]["branch"]
+    oid = status["head"]["oid"]
+    if branch != expected["branch"] or not oid or oid != expected["head"]:
+        raise ActionRefused(PUSH_CHANGED)
     if branch is None:
         raise ActionRefused("HEAD is detached; check out a branch to push it")
     remotes = [line for line in _git(root, "remote").split("\n") if line.strip()]
     target = _push_target(root, branch, remotes)
+    if _push_label(target) != expected["push_to"]:
+        raise ActionRefused(PUSH_CHANGED)
     if target is None:
         raise ActionRefused("No remote to push to" if not remotes else
                             "The branch has no upstream and there is more than one remote; "
                             "push it once with -u to choose")
-    args = ["push"] + ([] if target["upstream"] else ["--set-upstream"]) + \
-        [target["remote"], "{}:{}".format(branch, target["ref"])]
+    # The lock holds new turns only. A running one can advance the branch
+    # between this check and Git reading its refspec. Send exactly the oid.
+    args = ["push"]
+    if not busy and not target["upstream"]:
+        args.append("--set-upstream")
+    args += ["--", target["remote"], "{}:{}".format(oid if busy else branch, target["ref"])]
     result = _action_git(root, *args)
     if result.returncode:
         raise GitRefused(_push_reason(result.stderr, result.returncode))
+    if busy and not target["upstream"]:
+        # Git cannot infer a local branch for -u from an object id. The
+        # push has succeeded, so tracking setup cannot make it a failed push.
+        operations.commit()
+        try:
+            if not _config_value(root, "branch.{}.merge".format(branch)):
+                tracking = _action_git(root, "branch", "--set-upstream-to=refs/remotes/" +
+                                       _push_label(target), "--", branch)
+                if tracking.returncode:
+                    raise GitRefused(_reason(tracking.stderr, tracking.returncode))
+        except GitRefused:
+            log.warning("Push succeeded but Git could not set the upstream")
     return {"to": _push_label(target)}
 
 
@@ -762,15 +788,14 @@ def _revert(root: str, cwd: str) -> None:
     os.makedirs(cwd, exist_ok=True)
 
 
-async def act(session: dict, action: str) -> dict:
+async def act(session: dict, action: str, expected=None) -> dict:
     """One of the sheet's actions on the session's repository, then the
     same fresh look the sheet's read gives, stored and published like it.
     Refused for a task's copy (reviewed and applied from Main) and a mirror
     of another node's project (acted on there), while Puppy drains, outside
     a repository or where git would not read one; under the project lock a
-    task apply takes, so never beside a running or queued turn anywhere in
-    the project, nor beside a task being prepared or applied - and a turn
-    sent meanwhile waits until this is over. Answers ``git``/``root``/
+    task apply takes. A running or queued turn permits only a clean push.
+    A turn sent meanwhile waits until this is over. Answers ``git``/``root``/
     ``detail`` like the read, plus ``pushed`` (``to``, ``commits``) or
     ``reverted`` (``changes``) counting what the action took off the
     record - a nested repository, which a revert leaves alone, stays
@@ -792,11 +817,16 @@ async def act(session: dict, action: str) -> dict:
     if before.get("error"):
         raise ActionRefused("Could not be read · {}".format(before["error"]))
     root = before.get("root") or cwd
-    async with session_tasks.workspace_operation(root):
+    async with session_tasks.workspace_operation(root, for_push=action == "push") as busy:
         if action == "push":
+            detail = before.get("detail") or {}
+            checked = {"branch": before.get("branch"), "head": detail.get("head"),
+                       "push_to": detail.get("push_to")}
+            if expected and expected != checked:
+                raise ActionRefused(PUSH_CHANGED)
             if not before.get("unpushed"):
                 raise ActionRefused("Nothing to push")
-            pushed = await operations.to_thread(_push, root)
+            pushed = await operations.to_thread(_push, root, checked, busy)
         else:
             if not before.get("changes"):
                 raise ActionRefused("Nothing to revert")
@@ -809,8 +839,11 @@ async def act(session: dict, action: str) -> dict:
         _broadcast()
     answer = {"git": _public(after), "root": after.get("root"), "detail": after.get("detail")}
     if action == "push":
+        # New commits made during the push belong to the next push.
+        same_head = (after.get("detail") or {}).get("head") == checked["head"]
+        remaining = after.get("unpushed") if same_head else 0
         answer["pushed"] = {"to": pushed["to"], "commits": max(
-            0, (before.get("unpushed") or 0) - (after.get("unpushed") or 0))}
+            0, before["unpushed"] - (remaining or 0))}
     else:
         answer["reverted"] = {"changes": max(
             0, (before.get("changes") or 0) - (after.get("changes") or 0))}
@@ -1022,9 +1055,20 @@ async def h_action(request: web.Request):
     if request.app.get("puppy_snapshot_busy"):
         return web.json_response({"error": "Git actions are paused for a snapshot"}, status=409)
     from puppy import session_tasks
+    action = request.match_info["action"]
+    expected = None
+    if action == "push" and request.can_read_body:
+        try:
+            expected = await request.json()
+        except ValueError:
+            expected = None
+        if not isinstance(expected, dict) or (expected and (
+                set(expected) != {"branch", "head", "push_to"} or
+                not all(isinstance(value, str) and value for value in expected.values()))):
+            return web.json_response({"error": "Invalid push request"}, status=400)
     try:
         answer = await session_tasks.durable_workspace_operation(
-            act(session, request.match_info["action"]), session["id"])
+            act(session, action, expected), session["id"])
     except (ActionRefused, GitRefused, session_tasks.TaskError) as exc:
         return web.json_response({"error": str(exc)}, status=409)
     return web.json_response(dict({"ok": True}, **answer))

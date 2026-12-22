@@ -6971,6 +6971,11 @@ function backendSupportsSessionGitActions(bid) {
     backend.capabilities.includes("session-git-actions");
 }
 
+function backendSupportsCheckedPush(bid) {
+  return !bid || backendHasCapability(state.backends.find(b => b.id === Number(bid)),
+    "session-git-checked-push");
+}
+
 /* The sheet's History pages the short log through a route of its own, so
    the list is drawn only where the node serves it. */
 /* A running turn's background task can be stopped from the chat head's
@@ -8159,12 +8164,17 @@ function modalSessionGit(bid, s) {
     }
     if (cancelled) load();
   };
-  const push = () => act("push", { method: "POST", body: {}, timeoutMs: 330000, operation: "Pushing" },
-    data => {
+  const push = () => {
+    /* A turn can commit while this sheet is open. Ask the node to check
+       exactly the branch, tip and destination behind this listing. */
+    const body = backendSupportsCheckedPush(bid) ?
+      { branch: record.branch, head: detail.head, push_to: detail.push_to } : {};
+    return act("push", { method: "POST", body, timeoutMs: 330000, operation: "Pushing" }, data => {
       const pushed = data && data.pushed && typeof data.pushed === "object" ? data.pushed : {};
       toast(`Pushed ${plural(count(pushed.commits), "commit")}` +
         (typeof pushed.to === "string" && pushed.to ? ` to ${pushed.to}` : ""), "ok");
     });
+  };
   const revert = async () => {
     if (busy) return;
     const changes = count(record && record.changes), kinds = sessionGitKindsText(record);

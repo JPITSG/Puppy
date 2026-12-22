@@ -9361,6 +9361,14 @@ async def git_mark_checks(a, b):
     the rest as before, with no tooltip. Focusing another session asks the
     node to look again, and a changed answer - a mark or a count - reaches
     every console through the list."""
+    # The demo normally keeps the notes folder unavailable. Make it
+    # available to test a change from "No Git repository" on focus.
+    notes = next(s for s in db.list_sessions() if s["cwd"].endswith("/notes"))
+    available = session_directories.record(notes["cwd"])
+    session_directories._records[notes["cwd"]] = True
+    runner.broadcast_sessions()
+    for instance in (a, b):
+        await until(instance, "state.sessions.find(s => s.id === %d).cwd_available" % notes["id"])
     marks = await evaluate(a, """(() => {
         const probe = document.createElement('span');
         probe.style.color = 'var(--warn)'; document.body.appendChild(probe);
@@ -9385,7 +9393,7 @@ async def git_mark_checks(a, b):
         assert mark["role"] == ("button" if mark["has"] else "img"), mark
         assert mark["focusable"] == mark["has"], mark
     assert [mark["has"] for mark in marks] == [True, True, True, True, False], marks
-    assert marks[-1]["label"] == "No Git repository"
+    assert marks[-1]["label"] == "No Git repository", marks[-1]
     assert marks[0]["label"] == "Git repository · nothing to commit or push · open details"
     by_name = {mark["name"]: mark for mark in marks}
     assert [name for name, mark in by_name.items() if mark["warn"]] == ["Garden planner"], marks
@@ -9427,7 +9435,6 @@ async def git_mark_checks(a, b):
     await until(a, "document.getElementById('tip').hidden")
     # a fresh answer for the focused session: the node re-checks on focus
     # and publishes the changed mark to the other console as well
-    notes = next(s for s in db.list_sessions() if s["cwd"].endswith("/notes"))
     DEMO_GIT[notes["cwd"]] = {"repo": True, "changes": 1, "unpushed": None}
     try:
         await evaluate(a, "openSessionTab(0,%d,state.sessions.find(s=>s.id===%d)); true" % (notes["id"], notes["id"]))
@@ -9445,6 +9452,7 @@ async def git_mark_checks(a, b):
                         % notes["id"])
     finally:
         DEMO_GIT[notes["cwd"]] = {"repo": False}
+        session_directories._records[notes["cwd"]] = available
         session_git._store(notes["cwd"], demo_git(notes["cwd"]))
         runner.broadcast_sessions()
         for instance in (a, b):
@@ -9716,11 +9724,15 @@ async def git_sheet_checks(a):
     # row, and says so in a toast.
     record, listing = DEMO_GIT[garden["cwd"]], DEMO_GIT_DETAIL[garden["cwd"]]
     kept, kept_listing = dict(record), dict(listing)
+    hub = runner.hub(garden["id"])
+    old_status = hub.status
     clicks = "performance.getEntriesByType('resource').filter(e => /\\/api\\/sessions\\/%d\\/git\\/(push|revert)$/.test(e.name)).length" % garden["id"]
     mark = "Array.from(document.querySelectorAll('.sess-item')).find(row => row.querySelector('.si-name').textContent === 'Garden planner').querySelector('.si-git').getAttribute('aria-label')"
 
-    def fake_push(root):
+    def fake_push(root, expected, busy):
         assert root == garden["cwd"], root
+        assert expected == {"branch": record["branch"], "head": listing["head"], "push_to": "origin/main"}
+        assert busy == (hub.status == "running")
         record["unpushed"] = 0
         listing.update({"commits": [], "ahead": 0})
         return {"to": "origin/main"}
@@ -9787,10 +9799,28 @@ async def git_sheet_checks(a):
             assert after["empty"] == ["Nothing to commit", "Nothing to push"], after
             assert after["toast"] == "Reverted 3 changes", after
             assert await evaluate(a, mark) == "Git repository · nothing to commit or push · open details"
+
+            # A turn advances a clean branch after the sheet opens. The
+            # stale click must not reach Git. After Refresh it can push.
+            hub.status = "running"
+            record["unpushed"] = 1
+            listing.update(ahead=1, commits=kept_listing["commits"])
+            await press("#session-git-refresh")
+            await until(a, "!!document.querySelector('#session-git-push:enabled')")
+            listing.update(head="5a1d" * 10, commits=[dict(listing["commits"][0], hash="5a1d5a1")])
+            await press("#session-git-push")
+            await until(a, "document.querySelector('.session-git-modal .form-error').textContent.includes('Refresh')")
+            assert record["unpushed"] == 1
+            await press("#session-git-refresh")
+            await until(a, "document.querySelector('.session-git-modal .sgl-hash').textContent === '5a1d5a1'")
+            await press("#session-git-push")
+            await until(a, "!document.querySelector('#session-git-push')")
+            assert record["unpushed"] == 0 and hub.status == "running"
         await press("#session-git-close")
         await until(a, "!document.querySelector('.session-git-modal')")
     finally:
         # the invented heads-up is put back for the lanes after this one
+        hub.status = old_status
         record.clear()
         record.update(kept)
         listing.clear()
@@ -13942,6 +13972,10 @@ async def main(args):
             if args.folder_pause_only:
                 await folder_pause_checks(instances[0], sid)
                 return
+            if args.git_only:
+                await git_mark_checks(*instances)
+                await git_sheet_checks(instances[0])
+                return
             if args.avif_only:
                 await avif_attachment_checks(instances[0])
                 return
@@ -14090,6 +14124,7 @@ if __name__ == "__main__":
     parser.add_argument("--search-sessions-only", action="store_true")
     parser.add_argument("--rdp-only", action="store_true")
     parser.add_argument("--folder-pause-only", action="store_true")
+    parser.add_argument("--git-only", action="store_true")
     parser.add_argument("--avif-only", action="store_true")
     parser.add_argument("--composer-resize-only", action="store_true")
     parser.add_argument("--upload-progress-only", action="store_true")

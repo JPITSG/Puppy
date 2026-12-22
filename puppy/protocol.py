@@ -246,12 +246,14 @@ SESSION_GIT_DETAIL_CAPABILITY = "session-git-detail"
 # ``push_to`` names that target, null when there is none) and
 # POST /api/sessions/{sid}/git/revert discards every uncommitted change in
 # the work tree (tracked paths back to HEAD, untracked ones removed, ignored
-# ones kept). Both refuse while a turn runs or waits anywhere in the project
-# and answer the read's fresh ``git``/``root``/``detail`` plus ``pushed``
+# ones kept). Both answer the read's fresh ``git``/``root``/``detail`` plus ``pushed``
 # (``to``, ``commits``) or ``reverted`` (``changes``); a push honours the
 # operation-cancel header. A console offers Push and Revert only for nodes
 # that advertise this.
 SESSION_GIT_ACTIONS_CAPABILITY = "session-git-actions"
+# Push accepts the sheet's {branch, head, push_to} as preconditions. On a
+# busy project only a clean tree can be pushed, by its checked commit id.
+SESSION_GIT_CHECKED_PUSH_CAPABILITY = "session-git-checked-push"
 # The sheet's history: GET /api/sessions/{sid}/git/log?skip=&limit= answers
 # one page of the short log of everything on HEAD (``total``, ``skip``,
 # ``commits`` of hash/subject/author/at newest first, ``more``), at most 100
@@ -463,6 +465,7 @@ BASE_CAPABILITIES = (
     SESSION_GIT_CAPABILITY,
     SESSION_GIT_DETAIL_CAPABILITY,
     SESSION_GIT_ACTIONS_CAPABILITY,
+    SESSION_GIT_CHECKED_PUSH_CAPABILITY,
     SESSION_GIT_LOG_CAPABILITY,
     TOKEN_USAGE_CAPABILITY,
     SESSION_PINNING_CAPABILITY,

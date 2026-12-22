@@ -763,18 +763,24 @@ def overlaps_busy(root):
 
 
 @asynccontextmanager
-async def workspace_operation(root, park=False, exclude=0):
+async def workspace_operation(root, park=False, exclude=0, *, for_push=False):
     """Own project files during task applies and project or scratch moves.
 
     With ``park``, a turn parked in a task tool's wait does not hold the
     project; its wait cannot return until this operation is over.
-    ``exclude`` is a turn blocked on the call that only reads the project."""
+    ``exclude`` is a turn blocked on the call that only reads the project.
+    Only Push can share a project with an active turn. Tell it when it
+    must check the work tree and send a fixed commit under this lock."""
     # Different Main sessions can name the same repository. Serialize by its
     # real root as well as parent id, and check idleness AFTER waiting. Each
     # apply (or conflict snapshot) then sees all previously applied tasks.
     async with operations.lock(_project_locks.setdefault(root, asyncio.Lock())):
         relied = set() if park else None
-        _idle_project(root, exclude, relied)
+        if for_push:
+            busy = _project_busy(root)
+        else:
+            _idle_project(root, exclude, relied)
+            busy = False
         if overlaps_busy(root):
             raise ProjectBusy("The project is preparing or applying another task")
         # no await between the check above and these holds: a parked wait
@@ -782,7 +788,7 @@ async def workspace_operation(root, park=False, exclude=0):
         holds = _hold(relied or ())
         _busy_roots.add(root)
         try:
-            yield
+            yield busy
         finally:
             _busy_roots.discard(root)
             _release(holds)

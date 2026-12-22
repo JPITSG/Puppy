@@ -545,6 +545,8 @@ assert.equal(bare.document.querySelectorAll(".si-git").length, 0);
     fmtStamp: at => `at ${at}`, navigationSessionDialog: (bid, sid, open) => open(bid, { id: sid, cwd: "/p", git: null }),
   });
   vm.runInContext([
+    between("function backendHasCapability(", "function backendSupportsShutdownNotice("),
+    between("function backendSupportsCheckedPush(", "/* The sheet's History pages"),
     between("function sessionGitWork(", "/* The row itself is a button"),
     between("const SESSION_GIT_VERBS =", "function sessDot("),
   ].join("\n"), context);
@@ -773,7 +775,8 @@ assert.equal(bare.document.querySelectorAll(".si-git").length, 0);
     dialog.m.querySelector("#session-git-push").focus();
     dialog.m.querySelector("#session-git-push").click();
     dialog.m.querySelector("#session-git-push").click();
-    assert.deepEqual(requests.slice(1), [[0, "sessions/3/git/push", { method: "POST", body: {}, timeoutMs: 330000, operation: "Pushing" }]]);
+    assert.deepEqual(requests.slice(1), [[0, "sessions/3/git/push", { method: "POST",
+      body: { branch: "main", head: listing.head, push_to: "origin/main" }, timeoutMs: 330000, operation: "Pushing" }]]);
     assert.deepEqual(buttons().map(b => b[2]), [true, false, true, true], "the row is held while the push runs");
     assert.equal(dialog.m.getAttribute("aria-busy"), "true");
     await settle();
@@ -841,7 +844,8 @@ assert.equal(bare.document.querySelectorAll(".si-git").length, 0);
     replies = [{ ok: true, git: { ...work.git, changes: 0, staged: 0, unstaged: 0, untracked: 0, unpushed: 2 },
       root: "/home/mira/garden", detail: listing }];
     sessions.length = 0; sessions.push({ ...work, git: { ...work.git, changes: 0, unpushed: 2 } });
-    context.modalSessionGit(0, sessions[0]);
+    context.state.backends.push({ id: 7, capabilities: ["session-git-actions"] });
+    context.modalSessionGit(7, sessions[0]);
     await settle();
     assert.deepEqual(buttons().map(b => b[0]), ["Close", "Refresh", "Push"], "no Revert without changes");
     const cancelled = Object.assign(new Error("Operation cancelled"), { cancelled: true });
@@ -850,6 +854,9 @@ assert.equal(bare.document.querySelectorAll(".si-git").length, 0);
     dialog.m.querySelector("#session-git-push").click();
     await settle(); await settle();
     assert.deepEqual(requests.map(r => r[1]), ["sessions/3/git/push", "sessions/3/git"]);
+    assert.deepEqual(requests[0][2].body, {}, "older nodes receive the original push request");
+    context.state.backends[0].capabilities.push("session-git-checked-push");
+    assert.equal(context.backendSupportsCheckedPush(7), true);
     assert.ok(dialog.m.querySelector(".form-error").classList.contains("hidden"), "a cancel is not a failure");
     assert.deepEqual(captions()[1], "Unpushed commits · 1 · not on origin");
     dialog.close();

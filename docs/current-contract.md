@@ -576,12 +576,19 @@ or several remotes and nothing choosing) so a console knows whether to offer
 Push. Both answer the read's fresh `git`/`root`/`detail` plus `pushed`
 (`to`, `commits`) or `reverted` (`changes`), refuse with `409` for a task's
 copy, a mirrored workspace, a repository `git` would not read, nothing to
-do, no push target, and a turn running or queued anywhere in the project or
-a task being prepared or applied to it (the same project lock as an apply,
-which a prompt sent meanwhile waits for), and honour the
-`operation-cancel-v1` header on a push. A console offers Push and Revert
-only for nodes that advertise this. Nothing is persisted and no backup shape
-changes; while either runs the node is busy like a task apply.
+do or no push target. Both take the project lock that serializes task
+preparation and apply. A prompt sent meanwhile waits for it. Push honours
+the `operation-cancel-v1` header. The console offers these actions only on
+nodes advertising them. Neither changes the backup shape.
+
+With the additive `session-git-checked-push` capability the console sends
+`{branch, head, push_to}` from the sheet on Push. The node refuses a stale
+branch, full commit id or target label with `409` and malformed checks with
+`400`. An empty body or `{}` keeps the original request format and uses the
+node's fresh read for the checks. During a running turn or an unpaused
+queued prompt or tool in the project the node accepts a push only from a
+clean work tree and sends the checked commit by id. Revert still requires
+an idle project. Older nodes receive `{}` and retain their idle requirement.
 
 Host activity is additive `host-metrics-v1`: both execution runtimes serve
 `GET /api/host/metrics`, returning that node's in-memory CPU history, its

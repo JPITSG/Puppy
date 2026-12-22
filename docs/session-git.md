@@ -33,7 +33,7 @@ the same check:
   whole work tree, whatever subdirectory the session sits in. Ignored files
   are not changes.
 - `unpushed` is the number of commits on `HEAD` that no remote-tracking branch
-  holds (`git rev-list --count HEAD --not --remotes`): a branch without an
+  holds (`git rev-list --count <head-oid> --not --remotes`): a branch without an
   upstream is unpushed work like any other until some remote has its commits,
   and a commit pushed to any remote is pushed. It is `null` when the
   repository has no remote configured - there is nowhere to push to, so its
@@ -213,8 +213,8 @@ the two writes behind the sheet's buttons, under `/api/sessions/{sid}/git/`:
 - `POST …/push` sends the checked-out branch's commits where a push would
   go. That target is the branch's upstream (`branch.<name>.remote` and
   `.merge`) when it has one; otherwise `remote.pushDefault` if set, or the
-  only remote there is, and the push sets the upstream as it goes
-  (`--set-upstream`). With `HEAD` detached, without a remote, or with several
+  only remote there is. Puppy sets up tracking on a first push. With
+  `HEAD` detached, without a remote, or with several
   remotes and nothing saying which, there is no target. The listing names it
   as the additive `detail.push_to` (`origin/main`, `null` when there is
   none), which is how the sheet knows whether to offer Push. The push is an
@@ -234,20 +234,34 @@ the two writes behind the sheet's buttons, under `/api/sessions/{sid}/git/`:
   untracked directory the session was created in): empty, it is no change
   to `git`, and the session keeps a place to work.
 
+With `session-git-checked-push` the console sends the sheet's `git.branch`,
+`detail.head` (full commit id) and `detail.push_to` as `{branch, head, push_to}`.
+These are checks only. The node derives the push arguments from Git. If the
+branch, commit or destination label changed, it refuses with `409` and asks
+for a refresh. Older consoles can still send `{}` or no body, in which case
+the node checks against its own fresh read at the start of the request.
+Malformed checks get `400`. The console sends `{}` to older nodes, which
+still require an idle project for both actions.
+
 Both answer exactly what the read answers - the fresh `git` record (the
 cache and every console's mark move with it), `root` and `detail` - plus
 `pushed` (`{"to": "origin/main", "commits": 2}`) or `reverted`
 (`{"changes": 3}`) counting what the action took off the record (a nested
-repository a revert leaves alone stays counted). Every refusal is a `409`
+repository a revert leaves alone stays counted). An action refusal is a `409`
 with its reason: a task's copy (reviewed and applied from Main, never pushed
 or reverted), a session mirroring another node's project (acted on there),
 Puppy draining, no repository or one `git` would not read, `Nothing to push`
-/ `Nothing to revert`, a detached `HEAD` or no target for a push, and -
-because both run under the project lock a task apply takes, keyed by the
-work tree's real root - a running turn, an unpaused prompt or tool queued
-anywhere in that project (`Main or another session is using this project; try
-again when it is idle`) or a task being prepared or applied to it. Prompts
-sent or resumed during either action wait for it to finish.
+/ `Nothing to revert`, a detached `HEAD` or no target for a push.
+
+Both actions take the same lock as a task apply, keyed by the work tree's
+real root. Neither runs alongside task preparation or apply. Prompts sent
+or resumed during either action wait for it to finish. A running turn or
+an unpaused prompt or tool queued anywhere in the project blocks Revert.
+It permits Push only when a fresh status under the lock finds no staged,
+unstaged, untracked or conflicted paths anywhere in the work tree. Ignored
+files do not count. In an idle project, including one with only paused
+prompts, Push can still send commits while the user has local edits.
+
 A push honours the `operation-cancel-v1` header: cancelling ends
 `git`'s process group while it still runs, and once it has succeeded the
 operation commits so a late cancel cannot misreport it. Ownership outlives a
@@ -341,7 +355,7 @@ work state is the one thing `git` itself is asked, in the same inspection
 (`work_state`): `changes` is the number of paths `status --porcelain` lists
 (staged, unstaged, untracked; an untracked directory as one; the whole work tree
 whatever subdirectory the session sits in) and `unpushed` the commits on HEAD no
-remote-tracking branch holds (`rev-list --count HEAD --not --remotes`; `null`
+remote-tracking branch holds (`rev-list --count <head-oid> --not --remotes`; `null`
 with no remote configured, 0 on an unborn branch); the same `status` call
 (`--porcelain=v2 --branch`) gives the rundown beside them, `branch` (the
 checked-out branch, `null` with HEAD detached) and the `DETAIL_KEYS` kinds
@@ -405,13 +419,15 @@ registered beside the refresh) is one more inspection with `listing`:
 `inspect(cwd, listing=True)` adds the work tree's `root` and the `detail`
 `work_state` reads from the same `status --porcelain=v2 --branch -z` call
 (`_parse_status`: the header's oid/branch/upstream/ahead/behind and one `(kind,
-code, path, origin)` row per listed path, exact under `-z`) plus `git log HEAD
+code, path, origin)` row per listed path, exact under `-z`) plus `git log <head-oid>
 --not --remotes` (`_commits`: hash, subject, author, time, NUL-framed), bounded
 by `DETAIL_PATHS`/`DETAIL_COMMITS` with `more_paths`/`more_commits`; the cache
 keeps the record alone (`_store` strips `_LISTING_KEYS`), the fresh record is
 stored and published like a refresh, and `_check`'s `listing` flag (the
 `_listing` set) lets a listing inspection serve a plain check while a plain one
-is waited out and repeated for a listing.
+is waited out and repeated for a listing. The count and list both use
+the commit id from the status header so a commit made during the read
+cannot move either past the tip the sheet names.
 
 `modalSessionGit` is the sheet: the facts directly under the title at the shared
 modal header's 12px step, with no session name or location intro.
@@ -476,19 +492,23 @@ The sheet's Push and Revert are the module's only writes, behind the additive
 push) → `act()`, which refuses a task's copy, a mirrored workspace and a
 draining Puppy, takes one fresh listing look for the root and the refusals (no
 repository, git's refusal, nothing to push/revert), then runs the action inside
-`session_tasks.workspace_operation(root)` - the same project lock an apply
-takes, so paused prompts and pending settings leave the project available.
-A running turn, unpaused queued turn or task being prepared or applied
-blocks the action. On success it calls
+`session_tasks.workspace_operation`. Only Push passes `for_push=True`,
+so it learns whether the project is busy after acquiring the lock while
+Revert keeps the ordinary idle check. On success it calls
 `operations.commit()` and answers one more fresh look stored and published like
 a refresh plus `pushed` (`to`, `commits`) or `reverted` (`changes`).
 
-`_push` sends an explicit refspec to `_push_target` - the upstream's
-remote/merge ref, else `remote.pushDefault` or the only remote with
-`--set-upstream` - never forced, git's credentials as it finds them
-non-interactively, the rejected ref's line as the reason (`_push_reason`); the
-listing's additive `detail.push_to` (`_push_label`) is how the console knows
-there is somewhere to push. `_revert(root, cwd)` is `reset --hard HEAD` (or
+`_push` checks the tip, branch and `_push_label(_push_target(...))` again
+under the lock. On an idle project it pushes the branch by name and uses
+`--set-upstream` for the first push. A running turn can still commit after
+the check, so a busy push uses `<head-oid>:refs/heads/<destination>`.
+A later commit stays local and does not reduce the reported push count.
+Git cannot infer the local branch for `-u` from an object id. After a
+successful first push Puppy uses `git branch --set-upstream-to` on the
+original branch if it still lacks a merge ref. A failure to configure
+tracking is logged and the push remains successful.
+
+`_revert(root, cwd)` is `reset --hard HEAD` (or
 `read-tree --empty` on an unborn branch) then `clean -fd` from the root - never
 `-x`, so ignored files (Puppy's own `data/`) survive, never `-ff`, so a nested
 repository does - and puts the session's own directory back if the clean took

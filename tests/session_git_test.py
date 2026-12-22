@@ -84,10 +84,10 @@ def git(cwd, *args) -> str:
     """The real git on a scratch repository, with a fixed identity so no
     global configuration (signing, hooks, a default branch) can differ."""
     return subprocess.run(
-        ["git", "-c", "user.name=Puppy tests", "-c", "user.email=tests@localhost",
+        ["git", "-C", str(cwd), "-c", "user.name=Puppy tests", "-c", "user.email=tests@localhost",
          "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main",
          "-c", "core.hooksPath=/dev/null", *args],
-        cwd=str(cwd), check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True,
         env=dict(os.environ, GIT_TERMINAL_PROMPT="0")).stdout
 
 
@@ -830,10 +830,103 @@ async def api_contract(factory) -> None:
         "full" if full else "headless"))
 
 
+async def busy_pushes(client, headers, work, remote, sid):
+    """A running turn can write at any point, including inside the lock."""
+    sheet = "/api/sessions/{}/git".format(sid)
+    push = sheet + "/push"
+    hub = runner.hub(sid)
+    git(work, "checkout", "-q", "-b", "topic")
+    git(work, "commit", "-q", "--allow-empty", "-m", "reviewed")
+    hub.status = "running"
+    try:
+        data = await (await client.get(sheet, headers=headers)).json()
+        reviewed = {"branch": data["git"]["branch"], "head": data["detail"]["head"],
+                    "push_to": data["detail"]["push_to"]}
+        assert reviewed == {"branch": "topic", "head": git(work, "rev-parse", "HEAD").strip(),
+                            "push_to": "origin/topic"}
+        response = await client.post(push, headers=headers, json={"head": reviewed["head"]})
+        assert response.status == 400
+        for change in ({"branch": "other"}, {"push_to": "origin/other"}):
+            response = await client.post(push, headers=headers, json=dict(reviewed, **change))
+            assert response.status == 409 and "Refresh" in (await response.json())["error"]
+
+        # A file appears after the route's initial check, outside the
+        # session's subdirectory. The check under the lock must catch it.
+        original_push = session_git._push
+
+        def dirty(root, expected, busy):
+            assert busy and session_tasks.overlaps_busy(root)
+            (work / "draft.txt").write_text("draft\n")
+            return original_push(root, expected, busy)
+
+        with patch.object(session_git, "_push", dirty):
+            response = await client.post(push, headers=headers, json=reviewed)
+        assert response.status == 409 and "uncommitted" in (await response.json())["error"]
+        (work / "draft.txt").unlink()
+        (work / "kept.txt").write_text("changed\n")
+        for staged in (False, True):
+            if staged:
+                git(work, "add", "kept.txt")
+            response = await client.post(push, headers=headers, json=reviewed)
+            assert response.status == 409 and "uncommitted" in (await response.json())["error"]
+            assert (work / "kept.txt").read_text() == "changed\n"
+        git(work, "checkout", "HEAD", "--", "kept.txt")
+        git(work, "commit", "-q", "--allow-empty", "-m", "new tip")
+        response = await client.post(push, headers=headers, json=reviewed)
+        assert response.status == 409 and "Refresh" in (await response.json())["error"]
+        assert not git(remote, "branch", "--list", "topic")
+
+        # After Refresh the turn commits once more, between the last
+        # status check and Git reading the source of the push.
+        data = await (await client.get(sheet, headers=headers)).json()
+        reviewed["head"] = data["detail"]["head"]
+        action_git = session_git._action_git
+
+        def advance(root, *args):
+            if args[0] == "push":
+                git(work, "commit", "-q", "--allow-empty", "-m", "later")
+            return action_git(root, *args)
+
+        with patch.object(session_git, "_action_git", advance):
+            response = await client.post(push, headers=headers, json=reviewed)
+        data = await response.json()
+        assert response.status == 200 and data["pushed"] == {"to": "origin/topic", "commits": 2}, data
+        assert git(remote, "rev-parse", "topic").strip() == reviewed["head"]
+        assert data["detail"]["upstream"] == "origin/topic" and data["git"]["unpushed"] == 1, data
+        assert data["detail"]["commits"][0]["subject"] == "later", data
+        assert hub.status == "running"
+
+        # A queued turn uses the same clean-tree rule. A console that
+        # predates checked pushes still sends an empty object.
+        hub.status, hub.queue = "idle", ["Next"]
+        response = await client.post(push, headers=headers, json={})
+        assert response.status == 200 and (await response.json())["git"]["unpushed"] == 0
+        assert git(remote, "rev-parse", "topic") == git(work, "rev-parse", "HEAD")
+        assert hub.queue == ["Next"]
+
+        # A queued turn protects edits until paused. An idle push leaves
+        # those edits on disk, even with no upstream tracking work left.
+        git(work, "commit", "-q", "--allow-empty", "-m", "ready")
+        (work / "draft.txt").write_text("unfinished\n")
+        response = await client.post(push, headers=headers, json={})
+        assert response.status == 409 and "uncommitted" in (await response.json())["error"]
+        hub.set_queue_paused(0, "Next", True)
+        response = await client.post(push, headers=headers, json={})
+        assert response.status == 200 and (await response.json())["git"]["changes"] == 1
+        assert git(remote, "rev-parse", "topic") == git(work, "rev-parse", "HEAD")
+        assert (work / "draft.txt").read_text() == "unfinished\n"
+        (work / "draft.txt").unlink()
+    finally:
+        hub.status, hub.queue = "idle", []
+        runner._hubs.pop(sid, None)
+        git(work, "checkout", "-q", "main")
+
+
 async def actions(client, headers, app) -> None:
     """The sheet's Push and Revert over the route, on a real repository with
     a real bare remote, from a session that sits in a subdirectory of it."""
     assert protocol.SESSION_GIT_ACTIONS_CAPABILITY in app["puppy_capabilities"]
+    assert protocol.SESSION_GIT_CHECKED_PUSH_CAPABILITY in app["puppy_capabilities"]
     full = app["puppy_role"] == "full"
     stamp = str(int(time.time() * 1000))
     work = TREE / "acted" / stamp
@@ -871,6 +964,7 @@ async def actions(client, headers, app) -> None:
         assert (await listed(client, headers))[sid] == data["git"]
         response = await client.post(push, headers=headers, json={})
         assert response.status == 409 and (await response.json())["error"] == "Nothing to push"
+        await busy_pushes(client, headers, work, remote, sid)
 
         # Revert, from the subdirectory the session sits in: the whole work
         # tree - a staged file, a modified one, an untracked one, a merge
@@ -950,7 +1044,7 @@ async def actions(client, headers, app) -> None:
         git(work, "remote", "remove", "backup")
         git(work, "branch", "-u", "origin/main")
 
-        # refused while a turn runs or waits anywhere in the project - a
+        # Revert and a dirty push refused while a turn runs or waits - a
         # second session in the same work tree counts - and for a task's
         # copy, whatever its state
         (work / "again.txt").write_text("a\n")
@@ -964,7 +1058,7 @@ async def actions(client, headers, app) -> None:
                 "Main or another session is using this project; try again when it is idle"
             assert (work / "again.txt").exists()
             response = await client.post(push, headers=headers, json={})
-            assert response.status == 409
+            assert response.status == 409 and "uncommitted" in (await response.json())["error"]
             # A paused peer need not clear its queue. A later unpaused
             # prompt still reserves the same work tree.
             hub.queue = ["Later", "Another"]
@@ -1009,7 +1103,7 @@ async def actions(client, headers, app) -> None:
         # started as: git's process group ended, the project released
         started = []
 
-        def slow_push(root):
+        def slow_push(root, expected, busy):
             started.append(time.monotonic())
             operations.run_process(["sleep", "30"], timeout=60)
             raise AssertionError("the push was not cancelled")
