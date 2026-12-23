@@ -120,12 +120,26 @@ AGENT_MIN_DIMENSION = 160
 AGENT_MAX_DIMENSION = 2000
 AGENT_IMAGE_PIXELS = 3750000
 AGENT_IMAGE_BYTES = 6 << 20       # beyond this the picture is halved again
-# What changed where, for waits that watch one region: the rectangles of the
-# last updates (their bounding box past AGENT_DAMAGE_BOXES of them), and how
-# near the pointer a small change may be the server drawing the pointer.
-AGENT_DAMAGE_LOG = 64
+# What changed where, for waits that watch one region: the boxes of the last
+# updates (their bounding box past AGENT_DAMAGE_BOXES of them), and how near
+# the pointer a small change may be the server drawing the pointer.
+AGENT_DAMAGE_LOG = 256
 AGENT_DAMAGE_BOXES = 16
 AGENT_POINTER_REACH = 64
+# Changes are found in cells of this many pixels a side.
+CHANGE_CELL = 16
+# What was already moving before an action: changes seen both within the last
+# MOVING_RECENT seconds and in the MOVING_BEFORE seconds before those, leaving
+# out the MOVING_REACTION seconds after each input, which are its own doing.
+MOVING_SLOT = 0.5
+MOVING_RECENT = 2.0
+MOVING_BEFORE = 2.5
+MOVING_REACTION = 1.0
+# A blinking text cursor: a spot no larger than this that turns back into
+# exactly what it was, after a pause of this many seconds.
+BLINK_SPOT = 64
+BLINK_SPOTS = 32
+BLINK_PAUSE = (0.2, 1.5)
 AGENT_WAIT_MODES = ("stable", "change")
 AGENT_MAX_CLICKS = 5
 AGENT_MAX_STEPS = 64
@@ -482,6 +496,64 @@ def _union_box(first, second: tuple) -> tuple:
     right = max(first[0] + first[2], second[0] + second[2])
     bottom = max(first[1] + first[3], second[1] + second[3])
     return left, top, right - left, bottom - top
+
+
+def _runs(bits: int) -> list:
+    """The runs of set bits as (first, past the last); one clear bit between
+    two of them does not part them."""
+    out = []
+    index = 0
+    while bits:
+        skip = (bits & -bits).bit_length() - 1
+        index += skip
+        bits >>= skip
+        length = (~bits & (bits + 1)).bit_length() - 1
+        if out and index - out[-1][1] <= 1:
+            out[-1] = (out[-1][0], index + length)
+        else:
+            out.append((index, index + length))
+        index += length
+        bits >>= length
+    return out
+
+
+def _spot_change(old: list, new: list):
+    """Exactly where two small pictures differ, as (left, top, width, height)
+    of their bytes and rows."""
+    left = top = bottom = None
+    right = 0
+    for index, (before, after) in enumerate(zip(old, new)):
+        apart = int.from_bytes(before, "little") ^ int.from_bytes(after, "little")
+        if not apart:
+            continue
+        if top is None:
+            top = index
+        bottom = index
+        first = ((apart & -apart).bit_length() - 1) // 32
+        left = first if left is None else min(left, first)
+        right = max(right, (apart.bit_length() - 1) // 32)
+    if top is None:
+        return None
+    return left, top, right - left + 1, bottom - top + 1
+
+
+def _cell_span(x: int, width: int, begin: int, end: int) -> tuple:
+    """Where a rectangle's cells from ``begin`` to before ``end`` lie in it,
+    as pixels from its left edge."""
+    shift = x % CHANGE_CELL
+    return max(0, begin * CHANGE_CELL - shift), min(width, end * CHANGE_CELL - shift)
+
+
+def _cell_groups(x: int, width: int) -> list:
+    """A rectangle's cells for comparing one row of it, eight to a group:
+    (mask, first byte, past the last, its cells as (bit, first, past))."""
+    cells = []
+    for index in range((x + width - 1) // CHANGE_CELL - x // CHANGE_CELL + 1):
+        left, right = _cell_span(x, width, index, index + 1)
+        cells.append((1 << index, left * 4, right * 4))
+    return [(sum(cell[0] for cell in cells[start:start + 8]), cells[start][1],
+             cells[min(start + 7, len(cells) - 1)][2], cells[start:start + 8])
+            for start in range(0, len(cells), 8)]
 
 
 def _near_pointer(box: tuple, points) -> bool:
@@ -901,9 +973,12 @@ class VncInstance:
         # has caught up with the screen since updates last stopped coming.
         self.attention_until = 0.0
         self.caught_up = False
-        # The rectangles each of the last updates painted, so a wait can watch
-        # one region and ignore a clock on another monitor.
-        self.damage_log = collections.deque(maxlen=AGENT_DAMAGE_LOG)
+        # What each of the last updates painted and really changed, so a wait
+        # can watch one region and ignore a clock on another monitor.
+        self.damage_log = collections.deque()
+        self._forget_changes()
+        # When an agent last sent input: what follows is its doing.
+        self.acted_at = 0.0
         # Per session: the picture its agent last received of this screen.
         self.agent_views = {}
 
@@ -1137,6 +1212,7 @@ class VncInstance:
         self.width = width
         self.height = height
         self.frame = bytearray(b"\xff" * (width * height * 4))
+        self._forget_changes()
         for viewer in self.viewers.values():
             viewer.invalidate()
 
@@ -1368,6 +1444,7 @@ class VncInstance:
                                       "height": height})
                 rects = []
                 boxes = [(0, 0, width, height)]
+                self._changed_all()
                 pixels = 0
                 resized = True
                 continue
@@ -1380,21 +1457,25 @@ class VncInstance:
                 source_x, source_y = stream.u16(), stream.u16()
                 if source_x + width > self.width or source_y + height > self.height:
                     raise VncError("the VNC server sent a copy from off screen")
-                self._copy_rect(x, y, width, height, source_x, source_y)
                 boxes.append((x, y, width, height))
-                rects.append(_FRAME_HEAD.pack(FRAME_COPY, 0, x, y, width, height) +
-                             _FRAME_COPY_TAIL.pack(source_x, source_y))
+                if self._copy_rect(x, y, width, height, source_x, source_y) \
+                        and self._streaming():
+                    rects.append(
+                        _FRAME_HEAD.pack(FRAME_COPY, 0, x, y, width, height) +
+                        _FRAME_COPY_TAIL.pack(source_x, source_y))
                 continue
             buf = await self._decode(encoding, width, height)
-            self._blit(buf, x, y, width, height)
             boxes.append((x, y, width, height))
-            pixels += width * height
-            rects.append(_FRAME_HEAD.pack(
-                FRAME_PIXELS, 0, x, y, width, height) + bytes(buf))
+            changed = self._apply(buf, x, y, width, height)
+            if changed is None or not self._streaming():
+                continue
+            pixels += changed[2] * changed[3]
+            rects.append(self._pixel_frame(buf, (x, y, width, height), changed))
         self.update_pending = False
         if boxes:
             self._note_update(boxes)
-        if rects:
+            # Even with nothing to send: a viewer that fell behind is settled
+            # with a full picture here, and one not looking is marked for it.
             # Many small rectangles cost more in headers and per-frame work
             # than one clean cut out of the freshly updated framebuffer.
             if len(rects) > MAX_UPDATE_RECTS and pixels:
@@ -1402,6 +1483,11 @@ class VncInstance:
             self._publish(rects)
         self._request_update(resized)
         await self._drain()
+
+    def _pixel_frame(self, buf, box: tuple, changed: tuple) -> bytes:
+        """A viewer's frame for one painted rectangle: only its changed part."""
+        pixels = bytes(buf) if changed == box else self._extract(*changed)
+        return _FRAME_HEAD.pack(FRAME_PIXELS, 0, *changed) + pixels
 
     def _bounding_frame(self, rects: list) -> bytes:
         left = top = 1 << 20
@@ -1416,36 +1502,209 @@ class VncInstance:
         return _FRAME_HEAD.pack(FRAME_PIXELS, 0, left, top, width, height) + \
             bytes(self._extract(left, top, width, height))
 
+    # ---- what really changed ----
+    # A server sends the areas it believes changed, and some send whole
+    # windows again and again as they were. So every painted rectangle is
+    # compared with the framebuffer first: a wait counts changed pixels, not
+    # traffic, and viewers are sent only what differs.
+
+    def _forget_changes(self) -> None:
+        """Start afresh: another screen size means another grid of cells."""
+        self.changes = []           # (box, a blinking cursor) of this update
+        self.changed_cells = 0      # its cells, blinking cursors left out
+        # One spare column keeps a neighbouring cell from wrapping to the
+        # next row; whole bytes a row let a box's mask be built by repetition.
+        self.cell_columns = (self.width // CHANGE_CELL + 9) // 8 * 8
+        self.motion = collections.deque()       # [slot of time, cells]
+        self.spots = collections.OrderedDict()  # box: (when, what it was)
+        self.damage_log.clear()
+        self.damage_lost = self.frame_seq       # the log is complete after it
+
+    def _changed_all(self) -> None:
+        whole = (0, 0, self.width, self.height)
+        self.changes = [(whole, False)]
+        self.changed_cells = self._cells(whole)
+
+    def _cells(self, box: tuple) -> int:
+        """The cells a box touches, as a mask with one bit a cell."""
+        x, y, width, height = box
+        first = x // CHANGE_CELL
+        row = ((1 << ((x + width - 1) // CHANGE_CELL - first + 1)) - 1) << first
+        top = y // CHANGE_CELL
+        count = (y + height - 1) // CHANGE_CELL - top + 1
+        return int.from_bytes(row.to_bytes(self.cell_columns // 8, "little") * count,
+                              "little") << (top * self.cell_columns)
+
     def _note_update(self, boxes: list) -> None:
-        """Count one applied update, remember where it painted, and wake
-        whoever waits for the screen."""
-        if len(boxes) > AGENT_DAMAGE_BOXES:
+        """Count one applied update, remember what it painted and what that
+        changed, and wake whoever waits for the screen."""
+        def few(found):
+            if len(found) <= AGENT_DAMAGE_BOXES:
+                return tuple(found)
             union = None
-            for box in boxes:
+            for box in found:
                 union = _union_box(union, box)
-            boxes = [union]
+            return (union,)
+
+        now = time.monotonic()
+        changes, self.changes = self.changes, []
+        cells, self.changed_cells = self.changed_cells, 0
         self.frame_seq += 1
         self.caught_up = True
-        self.damage_log.append((self.frame_seq, tuple(boxes)))
+        if len(self.damage_log) >= AGENT_DAMAGE_LOG:
+            self.damage_lost = self.damage_log.popleft()[0]
+        self.damage_log.append((
+            self.frame_seq, now, few(boxes),
+            few([box for box, blink in changes if not blink]),
+            few([box for box, blink in changes if blink]), cells))
+        if cells and now - self.acted_at >= MOVING_REACTION:
+            slot = int(now / MOVING_SLOT)
+            if self.motion and self.motion[-1][0] == slot:
+                self.motion[-1][1] |= cells
+            else:
+                self.motion.append([slot, cells])
+                oldest = slot - int((MOVING_RECENT + MOVING_BEFORE) / MOVING_SLOT)
+                while self.motion[0][0] < oldest:
+                    self.motion.popleft()
         self.frame_wake.set()
         self.frame_wake.clear()
 
-    # ---- framebuffer ----
+    def moving(self) -> tuple:
+        """What moves on this screen by itself, as (cell columns, mask): the
+        cells, and those beside them, that changed both lately and before."""
+        turn = int(time.monotonic() / MOVING_SLOT) - int(MOVING_RECENT / MOVING_SLOT)
+        oldest = turn - int(MOVING_BEFORE / MOVING_SLOT)
+        recent = before = 0
+        for slot, cells in self.motion:
+            if slot > turn:
+                recent |= cells
+            elif slot >= oldest:
+                before |= cells
+        both = recent & before
+        columns = self.cell_columns
+        both |= both << 1 | both >> 1
+        return columns, both | both << columns | both >> columns
 
-    def _blit(self, buf, x: int, y: int, width: int, height: int) -> None:
+    def _apply(self, buf, x: int, y: int, width: int, height: int):
+        """Paint one rectangle, note what it changed, and answer the box
+        around that, or None when every pixel was already there."""
         stride = self.width * 4
         row = width * 4
-        if row == stride:
-            start = y * stride
-            self.frame[start:start + row * height] = buf
-            return
         frame = self.frame
-        destination = y * stride + x * 4
-        source = 0
-        for _ in range(height):
-            frame[destination:destination + row] = buf[source:source + row]
-            destination += stride
-            source += row
+        base = y * stride + x * 4
+        first = x // CHANGE_CELL
+        groups = None
+        full = (1 << ((x + width - 1) // CHANGE_CELL - first + 1)) - 1
+        bands = []
+        top = 0
+        while top < height:
+            bottom = min(height, top + CHANGE_CELL - (y + top) % CHANGE_CELL)
+            bits = 0
+            low = high = 0
+            for index in range(top, bottom):
+                start = base + index * stride
+                old = frame[start:start + row]
+                new = buf[index * row:index * row + row]
+                if old == new:
+                    continue
+                if not bits:
+                    low = index
+                high = index
+                if bits == full:
+                    continue
+                if groups is None:
+                    groups = _cell_groups(x, width)
+                for mask, left, right, cells in groups:
+                    if mask & ~bits and old[left:right] != new[left:right]:
+                        for bit, left, right in cells:
+                            if not bits & bit and old[left:right] != new[left:right]:
+                                bits |= bit
+            if bits:
+                bands.append((top, bottom, bits, low, high))
+            top = bottom
+        if not bands:
+            return None
+        self._note_changes(buf, x, y, width, bands)
+        columns = 0
+        for top, bottom, bits, _low, _high in bands:
+            columns |= bits
+            for index in range(top, bottom):
+                start = base + index * stride
+                frame[start:start + row] = buf[index * row:index * row + row]
+        left, right = _cell_span(x, width, (columns & -columns).bit_length() - 1,
+                                 columns.bit_length())
+        return (x + left, y + bands[0][3], right - left,
+                bands[-1][4] - bands[0][3] + 1)
+
+    def _note_changes(self, buf, x: int, y: int, width: int, bands: list) -> None:
+        """Turn a rectangle's changed cells into boxes, before it is painted."""
+        first = x // CHANGE_CELL
+        columns = self.cell_columns
+        cells = 0
+        for top, _bottom, bits, _low, _high in bands:
+            cells |= bits << (first + (y + top) // CHANGE_CELL * columns)
+        found = []
+        start = 0
+        for index in range(1, len(bands) + 1):
+            if index < len(bands) and bands[index][0] == bands[index - 1][1]:
+                continue
+            # bands that touch, parted where columns stayed as they were
+            group, start = bands[start:index], index
+            across = 0
+            for band in group:
+                across |= band[2]
+            for begin, end in _runs(across):
+                mask = ((1 << (end - begin)) - 1) << begin
+                mine = [band for band in group if band[2] & mask]
+                left, right = _cell_span(x, width, begin, end)
+                found.append((left, mine[0][3], right - left,
+                              mine[-1][4] - mine[0][3] + 1))
+        if len(found) > AGENT_DAMAGE_BOXES:
+            union = None
+            for box in found:
+                union = _union_box(union, box)
+            found = [union]
+        for left, top, across, down in found:
+            blink = False
+            if across <= BLINK_SPOT and down <= BLINK_SPOT:
+                (left, top, across, down), blink = self._note_spot(
+                    buf, x, y, width, (left, top, across, down))
+            box = (x + left, y + top, across, down)
+            if blink:
+                cells &= ~self._cells(box)
+            self.changes.append((box, blink))
+        self.changed_cells |= cells
+
+    def _note_spot(self, buf, x: int, y: int, width: int, spot: tuple) -> tuple:
+        """The exact box of a small change, and whether it is a text cursor
+        blinking: the spot turning back into just what it was a moment ago."""
+        left, top, across, down = spot
+        stride = self.width * 4
+        old = []
+        new = []
+        for index in range(top, top + down):
+            start = (y + index) * stride + (x + left) * 4
+            old.append(bytes(self.frame[start:start + across * 4]))
+            start = (index * width + left) * 4
+            new.append(bytes(buf[start:start + across * 4]))
+        exact = _spot_change(old, new)
+        if exact is None:
+            return spot, False
+        inner, skip, across, down = exact
+        cut = slice(inner * 4, (inner + across) * 4)
+        was = b"".join(line[cut] for line in old[skip:skip + down])
+        now_is = b"".join(line[cut] for line in new[skip:skip + down])
+        spot = (left + inner, top + skip, across, down)
+        key = (x + spot[0], y + spot[1], across, down)
+        now = time.monotonic()
+        before = self.spots.pop(key, None)
+        self.spots[key] = (now, was)
+        if len(self.spots) > BLINK_SPOTS:
+            self.spots.popitem(last=False)
+        return spot, before is not None and before[1] == now_is and \
+            BLINK_PAUSE[0] <= now - before[0] <= BLINK_PAUSE[1]
+
+    # ---- framebuffer ----
 
     def _extract(self, x: int, y: int, width: int, height: int) -> bytes:
         stride = self.width * 4
@@ -1463,11 +1722,11 @@ class VncInstance:
         return bytes(out)
 
     def _copy_rect(self, x: int, y: int, width: int, height: int,
-                   source_x: int, source_y: int) -> None:
+                   source_x: int, source_y: int):
         # Reading the whole source first keeps overlapping copies correct
         # without caring which way the rectangle moved.
-        self._blit(self._extract(source_x, source_y, width, height),
-                   x, y, width, height)
+        return self._apply(self._extract(source_x, source_y, width, height),
+                           x, y, width, height)
 
     # ---- decoders ----
 
@@ -1615,31 +1874,32 @@ class VncInstance:
                 mode = take(1)[0]
                 if mode == 0:
                     tile = _expand_cpixels(take(pixels * 3), pixels)
+                    wide = line
                 elif mode == 1:
-                    tile = (take(3) + b"\xff") * pixels
+                    tile = (take(3) + b"\xff") * tile_width
+                    wide = 0                 # every row is the first one
                 elif mode < 17:
                     palette = self._zrle_palette(take(mode * 3), mode)
                     bits = 1 if mode == 2 else (2 if mode <= 4 else 4)
                     per_row = (tile_width * bits + 7) // 8
                     table = _packed_palette_table(palette, bits)
-                    get = table.__getitem__
-                    tile = bytearray()
-                    for _ in range(tile_height):
-                        tile += b"".join(map(get, take(per_row)))[:line]
-                elif mode == 128:
-                    tile = self._zrle_runs(take, pixels, None)
-                elif mode > 129:
-                    tile = self._zrle_runs(
-                        take, pixels,
-                        self._zrle_palette(take((mode - 128) * 3), mode - 128))
+                    # The whole tile in one pass; a row padded to a whole
+                    # byte unpacks wider than the tile and is cut below.
+                    tile = b"".join(map(table.__getitem__,
+                                        take(per_row * tile_height)))
+                    wide = per_row * (8 // bits) * 4
+                elif mode == 128 or mode > 129:
+                    palette = None if mode == 128 else self._zrle_palette(
+                        take((mode - 128) * 3), mode - 128)
+                    tile, position = self._zrle_runs(data, position, pixels, palette)
+                    wide = line
                 else:
                     raise VncError(
                         "the VNC server sent an invalid ZRLE tile ({})".format(mode))
                 source = 0
-                for offset in range(tile_height):
-                    start = base + offset * row
+                for start in range(base, base + tile_height * row, row):
                     out[start:start + line] = tile[source:source + line]
-                    source += line
+                    source += wide
         return out
 
     @staticmethod
@@ -1647,40 +1907,45 @@ class VncInstance:
         return [raw[index * 3:index * 3 + 3] + b"\xff" for index in range(count)]
 
     @staticmethod
-    def _zrle_runs(take, pixels: int, palette) -> bytearray:
-        """Plain or palette RLE: one C-level fill per run, never per pixel."""
-        out = bytearray()
+    def _zrle_runs(data: bytes, position: int, pixels: int, palette) -> tuple:
+        """Plain or palette RLE: one C-level fill per run, never per pixel.
+        Answers the pixels and where the next tile begins."""
+        out = []
         remaining = pixels
-        while remaining > 0:
-            if palette is None:
-                colour = take(3) + b"\xff"
+        count = 0 if palette is None else len(palette)
+        try:
+            while remaining > 0:
+                if palette is None:
+                    colour = data[position:position + 3] + b"\xff"
+                    position += 3
+                    long = True
+                else:
+                    index = data[position]
+                    position += 1
+                    long = index >= 0x80
+                    index &= 0x7F
+                    if index >= count:
+                        raise VncError("the VNC server sent a ZRLE palette index "
+                                       "out of range")
+                    colour = palette[index]
+                if not long:
+                    out.append(colour)
+                    remaining -= 1
+                    continue
                 length = 1
                 while True:
-                    step = take(1)[0]
+                    step = data[position]
+                    position += 1
                     length += step
                     if step != 255:
                         break
-            else:
-                index = take(1)[0]
-                if index & 0x80:
-                    index &= 0x7F
-                    length = 1
-                    while True:
-                        step = take(1)[0]
-                        length += step
-                        if step != 255:
-                            break
-                else:
-                    length = 1
-                if index >= len(palette):
-                    raise VncError("the VNC server sent a ZRLE palette index "
-                                   "out of range")
-                colour = palette[index]
-            if length > remaining:
-                raise VncError("the VNC server sent an overlong ZRLE run")
-            out += colour * length
-            remaining -= length
-        return out
+                if length > remaining:
+                    raise VncError("the VNC server sent an overlong ZRLE run")
+                out.append(colour * length)
+                remaining -= length
+        except IndexError:
+            raise VncError("the VNC server sent a short ZRLE rectangle")
+        return b"".join(out), position
 
     # ---- input ----
 
@@ -1828,11 +2093,18 @@ class VncInstance:
         does not answer means the framebuffer already holds the current
         screen, so a timeout here is success, not a failure.
         """
+        return await self._await_update(timeout, full)
+
+    async def _await_update(self, timeout: float, full: bool = False,
+                            ask: bool = True) -> bool:
+        """Wait for the next update, asking for it unless a request that is
+        already out will bring it."""
         if not self.connected or self.writer is None:
             raise VncError("{} {} is not connected".format(self.kind, self.vnc_id))
         seq = self.frame_seq
-        self._request_update(full=full or not seq, force=True)
-        await self._drain()
+        if ask or not self.update_pending:
+            self._request_update(full=full or not seq, force=True)
+            await self._drain()
         loop = asyncio.get_event_loop()
         deadline = loop.time() + max(0.0, float(timeout))
         try:
@@ -1854,88 +2126,150 @@ class VncInstance:
         framebuffer already is the screen as it is now."""
         return self.caught_up and self._wanted()
 
-    def damage_since(self, seq: int, region=None, ignore=()):
-        """The bounding box of what changed after update ``seq`` - inside
-        ``region`` when one is given - or None when nothing did. A small
-        change close to a point in ``ignore`` is passed over: it may be the
-        pointer being drawn there. More updates than the log keeps count as
-        the whole region changing."""
-        if self.frame_seq <= seq:
-            return None
+    def _look(self, seq: int, region=None, ignore=(), moving=None) -> dict:
+        """What the updates after ``seq`` did inside ``region``.
+
+        ``changed`` is the bounding box of the pixels that changed, ``own``
+        that of what was not ``moving`` before and is no blinking text
+        cursor, and ``painted`` whether anything was painted at all, changed
+        or not. A small one close to a point in ``ignore`` is passed over: it
+        may be the pointer being drawn there. ``painted_at`` and ``own_at``
+        are when the last of each came, the pointer's included. More updates
+        than the log keeps count as the whole region changing now.
+        """
         whole = region or (0, 0, self.width, self.height)
-        log = self.damage_log
-        if not log or log[0][0] > seq + 1:
-            return whole
-        found = None
-        for entry, boxes in log:
+        out = {"changed": None, "own": None, "painted": False,
+               "painted_at": 0.0, "own_at": 0.0}
+        if self.frame_seq <= seq:
+            return out
+        if seq < self.damage_lost:
+            now = time.monotonic()
+            return {"changed": whole, "own": whole, "painted": True,
+                    "painted_at": now, "own_at": now}
+        still = 0
+        if moving is not None and moving[0] == self.cell_columns:
+            still = moving[1]
+        for entry, when, painted, changes, blinks, cells in self.damage_log:
             if entry <= seq:
                 continue
-            for box in boxes:
-                if ignore and _near_pointer(box, ignore):
-                    continue
+            for box in painted:
+                if _clip_box(box, whole) is not None:
+                    out["painted_at"] = when
+                    if not _near_pointer(box, ignore):
+                        out["painted"] = True
+            for box in blinks:
                 part = _clip_box(box, whole)
-                if part is not None:
-                    found = _union_box(found, part)
+                if part is not None and not _near_pointer(box, ignore):
+                    out["changed"] = _union_box(out["changed"], part)
+            for box in changes:
+                part = _clip_box(box, whole)
+                if part is None:
+                    continue
+                own = not still or bool(self._cells(part) & cells & ~still)
+                if own:
+                    out["own_at"] = when
+                if _near_pointer(box, ignore):
+                    continue
+                out["changed"] = _union_box(out["changed"], part)
+                if own:
+                    out["own"] = _union_box(out["own"], part)
+        return out
+
+    def damage_since(self, seq: int, region=None, ignore=()):
+        """The bounding box of what changed after update ``seq`` - inside
+        ``region`` when one is given - or None when nothing did."""
+        return self._look(seq, region, ignore)["changed"]
+
+    def _changing(self, since: float, region=None):
+        """The bounding box of what changed in ``region`` after a moment,
+        blinking text cursors aside, or None."""
+        found = None
+        for _entry, when, _painted, changes, _blinks, _cells in self.damage_log:
+            if when > since:
+                for box in changes:
+                    part = _clip_box(box, region or (0, 0, self.width, self.height))
+                    if part is not None:
+                        found = _union_box(found, part)
         return found
 
     async def watch(self, region=None, until: str = "stable", quiet_ms: int = 400,
-                    timeout_ms: int = 4000, since=None, ignore=()) -> dict:
+                    timeout_ms: int = 4000, since=None, ignore=(), moving=None,
+                    acted=None) -> dict:
         """Wait on the screen, or on one region of it.
 
         ``stable`` returns once nothing there has changed for ``quiet_ms``.
         ``change`` first waits for something there to change after update
         ``since`` - not merely the pointer drawn where it was or went
-        (``ignore``) - and then for quiet. Silence proves quiet only once a
-        whole window has passed unanswered, so a budget too short for it is
-        not called stable. The answer says what was seen: ``stable``,
-        ``changed`` (the bounding box of the region's changes since ``since``,
-        or None) and ``waited_ms``.
+        (``ignore``) - and then for quiet. What was already ``moving`` before
+        an action does not hold up that quiet, nor does it count as the
+        change; where nothing else changes, any repaint followed by none does.
+        A blinking text cursor holds up neither. Silence proves quiet only
+        once a whole window has passed unanswered, so a budget too short for
+        it is not called stable. Quiet counts from ``acted``, when the input
+        was sent, where that is given and updates kept coming since.
+
+        The answer says what was seen: ``stable``, ``changed`` (the bounding
+        box of the region's changes since ``since``, or None), ``own`` (that
+        box holds something that was not moving before), ``repainted`` (only
+        painted again as it was), ``still`` (where the region changed within
+        the last quiet window, or None) and ``waited_ms``, from ``acted`` on
+        where quiet counts from there.
         """
         if until not in AGENT_WAIT_MODES:
             raise VncError("until must be stable or change")
-        loop = asyncio.get_event_loop()
-        start = loop.time()
+        start = time.monotonic()
         deadline = start + max(0, int(timeout_ms)) / 1000.0
         quiet = max(0, int(quiet_ms)) / 1000.0
         if not self.frame_seq:
             # There is nothing to compare with yet: the first picture.
             await self.sync(AGENT_FIRST_FRAME)
         seen = self.frame_seq if since is None else int(since)
-        changed = None
-        waiting = until == "change"
-        last = loop.time()
         # With no viewer the framebuffer holds what the last answer brought,
         # so at least one request goes out before anything is called quiet.
         synced = self._current()
+        changed = own = None
+        painted = False
+        asked = False
+        begin = time.monotonic()
+        if acted is not None and synced:
+            begin = min(begin, acted)
+        painted_at = own_at = begin
         while True:
-            current = self.frame_seq
-            if current != seen:
-                real = self.damage_since(seen, region, ignore)
-                if real is not None:
-                    changed = _union_box(changed, real)
-                    waiting = False
-                    last = loop.time()
-                elif not waiting and self.damage_since(seen, region) is not None:
-                    last = loop.time()
-                seen = current
-            now = loop.time()
-            if synced and not waiting and now - last >= quiet:
+            if self.frame_seq != seen:
+                look = self._look(seen, region, ignore, moving)
+                seen = self.frame_seq
+                if look["changed"] is not None:
+                    changed = _union_box(changed, look["changed"])
+                if look["own"] is not None:
+                    own = _union_box(own, look["own"])
+                painted = painted or look["painted"]
+                painted_at = max(painted_at, look["painted_at"])
+                own_at = max(own_at, look["own_at"])
+            # when each kind of quiet would be proved
+            ready = []
+            if until == "stable" or own is not None:
+                ready.append(own_at + quiet)
+            if until == "change" and painted:
+                ready.append(painted_at + quiet)
+            now = time.monotonic()
+            if synced and ready and now >= min(ready):
                 stable = True
                 break
             if synced and now >= deadline:
                 stable = False
                 break
-            window = max(0.0, deadline - now)
-            if not waiting:
-                window = min(window, max(0.0, last + quiet - now))
+            window = max(0.0, min(ready + [deadline]) - now)
             if not synced:
                 window = max(window, AGENT_QUICK_SYNC)
-            await self.sync(max(window, 0.01))
-            synced = True
+            await self._await_update(max(window, 0.01), ask=not asked)
+            asked = synced = True
             if not self.connected:
                 raise VncError("{} {} is not connected".format(self.kind, self.vnc_id))
-        return {"stable": stable, "changed": changed,
-                "waited_ms": int((loop.time() - start) * 1000)}
+        lately = now - (quiet if stable else max(quiet, 0.25))
+        return {"stable": stable, "changed": own or changed,
+                "own": own is not None, "repainted": painted and changed is None,
+                "still": self._changing(max(begin, lately), region),
+                "waited_ms": int((now - min(begin, start)) * 1000)}
 
     async def settle(self, quiet_ms: int = 400, timeout_ms: int = 4000) -> bool:
         """Wait until the whole screen stops changing, or the budget runs out."""
@@ -2006,6 +2340,7 @@ class VncInstance:
         if self.view_only:
             raise VncError("{} {} is view only, so it accepts no input".format(
                 self.kind, self.vnc_id))
+        self.acted_at = time.monotonic()
 
     def _agent_point(self, x, y) -> tuple:
         if not self.width or not self.height:

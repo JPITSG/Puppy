@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import itertools
 import json
 from pathlib import Path
 import os
+import random
+import re
 import shutil
 import struct
 import time
@@ -917,7 +920,7 @@ async def check_large_viewer_refresh() -> None:
         # A delta arriving during a blocked refresh must follow the frozen
         # picture, including when it changes a band not sent yet.
         patch = rgba((1, 2, 3))
-        instance._blit(patch, 0, 2399, 1, 1)
+        instance._apply(patch, 0, 2399, 1, 1)
         delta = vnc._FRAME_HEAD.pack(vnc.FRAME_PIXELS, 0, 0, 2399, 1, 1) + patch
         instance._copy_rect(1, 2399, 1, 1, 0, 2399)
         copied = vnc._FRAME_HEAD.pack(vnc.FRAME_COPY, 0, 1, 2399, 1, 1) + \
@@ -1534,27 +1537,41 @@ async def check_agent_watch() -> None:
     await wait_for(lambda: instance.frame_seq >= 1, label="first frame")
     region = (200, 150, 100, 100)
     clock = update(rect(10, 10, 20, 8, vnc.ENC_RAW, raw_payload([(9, 9, 9)] * 160)))
-    inside = update(rect(220, 160, 30, 20, vnc.ENC_RAW,
-                         raw_payload([(1, 2, 3)] * 600)))
+    ticks = itertools.count()
+
+    def tick():
+        # each tick looks different, or it would be the same pixels again
+        value = 20 + next(ticks) % 200
+        server.queue(update(rect(10, 10, 20, 8, vnc.ENC_RAW,
+                                 raw_payload([(value, 9, 9)] * 160))))
+
+    def inside(value):
+        server.queue(update(rect(220, 160, 30, 20, vnc.ENC_RAW,
+                                 raw_payload([(value, 2, 3)] * 600))))
 
     # What changed, where, and only inside the region asked about.
     seq = instance.frame_seq
     server.queue(clock)
     await instance.sync(timeout=2.0)
     assert instance.damage_since(seq) == (10, 10, 20, 8)
+    # The same pixels painted again are an update, and no change.
+    again = instance.frame_seq
+    server.queue(clock)
+    await instance.sync(timeout=2.0)
+    assert instance.frame_seq == again + 1 and instance.damage_since(again) is None
     assert instance.damage_since(seq, region) is None
     assert instance.damage_since(seq, (0, 0, 15, 15)) == (10, 10, 5, 5), "clipped"
     assert instance.damage_since(instance.frame_seq) is None
 
     # A clock elsewhere ticking all through does not keep a region unstable.
     for delay in (0.05, 0.15, 0.25, 0.35):
-        later(delay, server.queue, clock)
+        later(delay, tick)
     outcome = await instance.watch(region, "stable", quiet_ms=300, timeout_ms=2000)
     assert outcome["stable"] and outcome["changed"] is None, outcome
     assert outcome["waited_ms"] < 1000, outcome
     # ... while the whole screen, watched the same way, never settles.
     for delay in (0.05, 0.15, 0.25, 0.35, 0.45, 0.55):
-        later(delay, server.queue, clock)
+        later(delay, tick)
     outcome = await instance.watch(None, "stable", quiet_ms=300, timeout_ms=500)
     assert not outcome["stable"] and outcome["changed"] == (10, 10, 20, 8), outcome
     await asyncio.sleep(0.3)
@@ -1570,15 +1587,15 @@ async def check_agent_watch() -> None:
 
     # Waiting for a change: the region's own, then quiet after it.
     seq = instance.frame_seq
-    later(0.1, server.queue, clock)
-    later(0.3, server.queue, inside)
+    later(0.1, tick)
+    later(0.3, inside, 1)
     outcome = await instance.watch(region, "change", quiet_ms=200,
                                    timeout_ms=2000, since=seq)
     assert outcome["stable"] and outcome["changed"] == (220, 160, 30, 20), outcome
     assert 450 <= outcome["waited_ms"] < 1500, outcome
     # A change that was already applied counts from the moment asked about.
     seq = instance.frame_seq
-    server.queue(inside)
+    inside(2)
     await instance.sync(timeout=2.0)
     outcome = await instance.watch(region, "change", quiet_ms=100,
                                    timeout_ms=1000, since=seq)
@@ -1596,9 +1613,6 @@ async def check_agent_watch() -> None:
     outcome = await instance.watch(region, "change", quiet_ms=100, timeout_ms=400,
                                    since=seq, ignore=[(245, 175)])
     assert outcome["changed"] is None, outcome
-    seq = instance.frame_seq
-    server.queue(cursor)
-    await instance.sync(timeout=2.0)
     assert instance.damage_since(seq, region, ignore=[(10, 10)]) == (240, 170, 16, 16)
 
     # More updates than the log keeps: the whole region counts as changed.
@@ -1616,6 +1630,263 @@ async def check_agent_watch() -> None:
     await instance.close("test")
     await server.stop()
     print("  agent watch ok")
+
+
+async def check_agent_moving_screen() -> None:
+    """What keeps a screen busy without mattering: windows painted again as
+    they were, a video beside the work, a blinking text cursor."""
+    server = await StubVncServer(width=400, height=300).start()
+    instance = await connected_instance(server)
+    grey = (50, 50, 50)
+
+    def paint(x, y, width, height, colour):
+        # never a queue of them: a busy machine must not turn it into a delay
+        if len(server.updates) < 3:
+            server.queue(update(rect(x, y, width, height, vnc.ENC_RAW,
+                                     wire_pixel(*colour) * (width * height))))
+
+    async def every(seconds, action):
+        for turn in itertools.count():
+            action(turn)
+            await asyncio.sleep(seconds)
+
+    async def during(seconds, action, warm=0.0):
+        task = asyncio.ensure_future(every(seconds, action))
+        await asyncio.sleep(warm)
+        return task
+
+    async def end(task):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        server.updates.clear()
+        await instance.sync(timeout=0.1)
+        await instance.watch(None, "stable", 150, 2000)
+
+    def said(outcome, until="change", quiet=200):
+        return vnc_agent._watch_text(outcome, until, quiet, True, None)
+
+    paint(0, 0, 400, 300, grey)
+    await wait_for(lambda: instance.frame_seq >= 1, label="first frame")
+    instance.touch()
+    await instance.sync(timeout=0.2)
+
+    # A server that paints a window again and again as it was.
+    again = await during(0.04, lambda turn: paint(0, 60, 400, 200, grey), 0.2)
+    outcome = await instance.watch(None, "stable", quiet_ms=200, timeout_ms=3000)
+    assert outcome["stable"] and outcome["changed"] is None, outcome
+    seq = instance.frame_seq
+    later(0.1, paint, 100, 20, 60, 30, (250, 250, 250))
+    outcome = await instance.watch(None, "change", quiet_ms=200, timeout_ms=3000,
+                                   since=seq)
+    assert outcome["stable"] and outcome["changed"] == (100, 20, 60, 30), outcome
+    assert outcome["waited_ms"] < 1500 and outcome["still"] is None, outcome
+    # Such paint is no reaction either: the whole budget, then said plainly.
+    outcome = await instance.watch(None, "change", quiet_ms=200, timeout_ms=400,
+                                   since=instance.frame_seq)
+    assert not outcome["stable"] and said(outcome).startswith(
+        "Nothing changed within"), outcome
+    await end(again)
+    # Painted once as it was and then quiet: as quick as a change was.
+    seq = instance.frame_seq
+    later(0.05, paint, 0, 60, 400, 200, grey)
+    outcome = await instance.watch(None, "change", quiet_ms=200, timeout_ms=3000,
+                                   since=seq)
+    assert outcome["stable"] and outcome["repainted"] and \
+        outcome["waited_ms"] < 1500, outcome
+    assert "painted again as it was, then quiet for 200 ms" in said(outcome), outcome
+
+    # A video that was already playing holds up no action's picture...
+    video = await during(0.05, lambda turn: paint(
+        300, 200, 80, 60, (turn % 200, turn * 3 % 200, 9)), 4.6)
+    moving = instance.moving()
+    assert moving[1] & instance._cells((300, 200, 80, 60)) == \
+        instance._cells((300, 200, 80, 60)), "the video is known to move"
+    assert not moving[1] & instance._cells((0, 0, 200, 150)), "nothing else is"
+    seq = instance.frame_seq
+    later(0.1, paint, 100, 100, 100, 50, (1, 2, 3))
+    outcome = await instance.watch(None, "change", quiet_ms=200, timeout_ms=3000,
+                                   since=seq, moving=moving)
+    assert outcome["stable"] and outcome["changed"] == (100, 100, 100, 50) and \
+        outcome["waited_ms"] < 1500, outcome
+    assert said(outcome).endswith(
+        ", but for what was already moving: 80x60 at 300,200."), said(outcome)
+    # ... is not taken for what the action did ...
+    outcome = await instance.watch(None, "change", quiet_ms=200, timeout_ms=400,
+                                   since=instance.frame_seq, moving=moving)
+    assert not outcome["stable"] and said(outcome).endswith(
+        "ms but what was already moving: 80x60 at 300,200."), said(outcome)
+    # ... and still counts for a wait that asks for quiet.
+    seq = instance.frame_seq
+    paint(0, 0, 200, 150, (7, 7, 7))
+    outcome = await instance.watch(None, "stable", quiet_ms=200, timeout_ms=700,
+                                   since=seq)
+    assert not outcome["stable"], outcome
+    assert said(outcome, "stable").endswith(", lately only 80x60 at 300,200."), \
+        said(outcome, "stable")
+    await end(video)
+
+    # Motion the action itself started is waited out: a spinner, then a page.
+    async def loading():
+        for turn in range(12):
+            paint(200, 20, 20, 20, (turn * 20, 9, 9))
+            await asyncio.sleep(0.05)
+        paint(20, 20, 300, 200, (200, 220, 240))
+
+    await asyncio.sleep(0.1)
+    moving = instance.moving()
+    seq = instance.frame_seq
+    task = asyncio.ensure_future(loading())
+    outcome = await instance.watch(None, "change", quiet_ms=250, timeout_ms=4000,
+                                   since=seq, moving=moving)
+    assert outcome["stable"] and outcome["changed"] == (20, 20, 300, 200), outcome
+    await task
+
+    # What follows an agent's own input is never what was already moving.
+    instance.motion.clear()
+    instance.acted_at = time.monotonic()
+    paint(0, 0, 50, 50, (3, 3, 3))
+    await instance.sync(timeout=1.0)
+    assert not instance.motion, "its own doing"
+    instance.acted_at = 0.0
+    paint(0, 0, 50, 50, (4, 4, 4))
+    await instance.sync(timeout=1.0)
+    assert len(instance.motion) == 1
+
+    # A text cursor blinks: from its second turn on it is told by its pixels.
+    blink = await during(0.3, lambda turn: paint(
+        75, 150, 2, 16, (0, 0, 0) if turn % 2 == 0 else grey))
+    outcome = await instance.watch(None, "change", quiet_ms=700, timeout_ms=4000,
+                                   since=instance.frame_seq)
+    assert outcome["stable"] and outcome["changed"] == (75, 150, 2, 16), outcome
+    outcome = await instance.watch(None, "stable", quiet_ms=700, timeout_ms=3000)
+    assert outcome["stable"], outcome
+    await end(blink)
+    # A counter in one small place never turns back: it keeps counting.
+    counter = await during(0.3, lambda turn: paint(
+        75, 150, 8, 16, (turn + 1, turn + 1, 60)))
+    outcome = await instance.watch(None, "stable", quiet_ms=700, timeout_ms=1500)
+    assert not outcome["stable"], outcome
+    await end(counter)
+
+    # Quiet counts from the input when updates kept coming: a pause after it
+    # is not waited out twice.
+    seq = instance.frame_seq
+    acted = time.monotonic()
+    paint(0, 0, 60, 60, (9, 9, 9))
+    await asyncio.sleep(0.8)
+    began = time.monotonic()
+    outcome = await instance.watch(None, "change", quiet_ms=500, timeout_ms=3000,
+                                   since=seq, acted=acted)
+    assert outcome["stable"] and time.monotonic() - began < 0.25, outcome
+    assert outcome["waited_ms"] >= 750, "told from the input on"
+    await instance.close("test")
+    await server.stop()
+    print("  agent waits on a moving screen ok")
+
+
+async def check_changed_pixels() -> None:
+    """Random updates against a plain reference: the framebuffer, a viewer's
+    picture rebuilt from its frames, and the boxes that claim to hold every
+    change."""
+    chance = random.Random(11)
+    width, height = 150, 110
+    server = await StubVncServer(width=width, height=height).start()
+    instance = await connected_instance(server)
+    ws = ViewerSocket()
+    await instance.attach_viewer(ws)
+    truth = [[(255, 255, 255)] * width for _ in range(height)]
+    canvas = bytearray(b"\xff" * (width * height * 4))
+    zrle = ZrleWriter()
+    drawn = 0
+
+    def draw():
+        nonlocal drawn
+        for frame in ws.frames[drawn:]:
+            item = decode_frame(frame)
+            across, down = item["w"], item["h"]
+            if item["kind"] == vnc.FRAME_COPY:
+                left, top = item["sx"], item["sy"]
+                lines = [bytes(canvas[((top + row) * width + left) * 4:]
+                               [:across * 4]) for row in range(down)]
+            else:
+                lines = [item["pixels"][row * across * 4:(row + 1) * across * 4]
+                         for row in range(down)]
+            for row, line in enumerate(lines):
+                start = ((item["y"] + row) * width + item["x"]) * 4
+                canvas[start:start + across * 4] = line
+        drawn = len(ws.frames)
+
+    def flat():
+        return b"".join(bytes(pixel) + b"\xff" for line in truth for pixel in line)
+
+    silent = 0
+    for turn in range(160):
+        before = [list(line) for line in truth]
+        rects = []
+        for _ in range(chance.choice((1, 1, 2, 5))):
+            across = min(width, chance.choice((1, 3, 16, 40, 64, 90, 150)))
+            down = min(height, chance.choice((1, 2, 16, 40, 70)))
+            x = chance.randrange(width - across + 1)
+            y = chance.randrange(height - down + 1)
+            kind = chance.choice(("same", "few", "solid", "copy", "zrle"))
+            if kind == "copy":
+                left = chance.randrange(width - across + 1)
+                top = chance.randrange(height - down + 1)
+                block = [truth[top + row][left:left + across] for row in range(down)]
+                rects.append(rect(x, y, across, down, vnc.ENC_COPYRECT,
+                                  struct.pack(">HH", left, top)))
+            else:
+                block = [truth[y + row][x:x + across] for row in range(down)]
+                if kind == "few":
+                    for _ in range(3):
+                        block[chance.randrange(down)][chance.randrange(across)] = (
+                            chance.randrange(256), 1, 2)
+                elif kind != "same":
+                    colour = (chance.randrange(4) * 60, 5, 6)
+                    block = [[colour] * across for _ in range(down)]
+                if kind == "zrle" and across <= 64 and down <= 64:
+                    rects.append(rect(x, y, across, down, vnc.ENC_ZRLE,
+                                      zrle.rectangle(zrle_solid_tile(colour))))
+                else:
+                    rects.append(rect(x, y, across, down, vnc.ENC_RAW, raw_payload(
+                        [pixel for line in block for pixel in line])))
+            for row, line in enumerate(block):
+                truth[y + row][x:x + across] = line
+        seq = instance.frame_seq
+        server.queue(update(*rects))
+        await wait_for(lambda: instance.frame_seq > seq, label="update {}".format(turn))
+        assert bytes(instance.frame) == flat(), "framebuffer after {}".format(turn)
+        changed = [(column, row) for row in range(height) for column in range(width)
+                   if before[row][column] != truth[row][column]]
+        _seq, _when, _painted, boxes, blinks, cells = instance.damage_log[-1]
+        for column, row in changed:
+            assert any(box[0] <= column < box[0] + box[2] and
+                       box[1] <= row < box[1] + box[3]
+                       for box in boxes + blinks), (turn, column, row)
+            assert blinks or cells >> (row // 16 * instance.cell_columns +
+                                       column // 16) & 1, (turn, column, row)
+        if len(rects) == 1 and not changed:
+            silent += 1
+            assert not boxes and not blinks and not cells, (turn, boxes)
+        viewer = instance.viewers[ws]
+        await wait_for(viewer.idle, label="viewer drained")
+        frames = len(ws.frames) - drawn
+        assert changed or len(rects) > 1 or not frames, "sent though unchanged"
+        draw()
+        assert bytes(canvas) == flat(), "viewer after {}".format(turn)
+    assert silent > 5, "the run held updates that changed nothing"
+    # Only the part that changed goes to a viewer.
+    seq = instance.frame_seq
+    block = [pixel for line in truth[:64] for pixel in line[:64]]
+    block[20 * 64 + 20] = (99, 98, 97)
+    server.queue(update(rect(0, 0, 64, 64, vnc.ENC_RAW, raw_payload(block))))
+    await wait_for(lambda: instance.frame_seq > seq, label="one pixel")
+    await wait_for(lambda: len(ws.frames) > drawn, label="its frame")
+    item = decode_frame(ws.frames[-1])
+    assert item["w"] <= 16 and item["h"] == 1, item
+    await instance.close("test")
+    await server.stop()
+    print("  changed pixels ok")
 
 
 async def check_agent_attention() -> None:
@@ -1920,6 +2191,47 @@ async def check_agent_bridge(session_id: int) -> None:
         assert "pointer" not in nothing["text"], "a wait moved nothing"
         slept = await call("wait", until_stable=False, timeout_ms=60)
         assert "Waited 60 ms." in slept["text"], slept
+
+        # A pause that ends a batch is part of the quiet its picture needs.
+        later(0.1, server.queue, update(rect(300, 200, 4, 4, vnc.ENC_RAW,
+                                             raw_payload([(3, 3, 3)] * 16))))
+        began = time.monotonic()
+        paused = await call("batch", actions=[
+            {"action": "press", "key": "Enter"}, {"action": "pause", "ms": 900}],
+            screenshot={"region": {}, "settle_ms": 700, "timeout_ms": 3000})
+        assert time.monotonic() - began < 1.5, paused["text"]
+        told = re.search(r"Changed: 4x4 at 300,200, then quiet for 700 ms "
+                         r"\((\d+) ms in all\)\.", paused["text"])
+        assert told and int(told[1]) >= 850, paused["text"]
+        # An action is told apart from what was already moving; a wait for
+        # quiet is not.
+        instance = registry.instances[vnc_id]
+        busy = instance._cells((320, 100, 60, 40))
+        slot = int(time.monotonic() / vnc.MOVING_SLOT)
+        instance.motion.extend([slot - back, busy] for back in range(8, 0, -1))
+        ticks = itertools.count()
+
+        async def film():
+            while True:
+                if not server.updates:
+                    server.queue(update(rect(320, 100, 60, 40, vnc.ENC_RAW, wire_pixel(
+                        next(ticks) % 250, 1, 1) * 2400)))
+                await asyncio.sleep(0.05)
+
+        playing = asyncio.ensure_future(film())
+        later(0.2, server.queue, update(rect(20, 200, 40, 30, vnc.ENC_RAW,
+                                             wire_pixel(9, 8, 7) * 1200)))
+        beside = await call("click", x=5, y=5,
+                            screenshot={"region": {}, "timeout_ms": 4000})
+        assert re.search(r"Changed: 40x30 at 20,200, then quiet for 300 ms \(\d+ ms "
+                         r"in all\), but for what was already moving: 60x40 at "
+                         r"320,100\.", beside["text"]), beside["text"]
+        strict = await call("wait", quiet_ms=300, timeout_ms=700)
+        assert "The screen was still changing after" in strict["text"], strict
+        playing.cancel()
+        await asyncio.gather(playing, return_exceptions=True)
+        server.updates.clear()
+        instance.motion.clear()
 
         # An argument a tool does not take is refused by name, never dropped;
         # the names agents really wrote are taken as what they meant.
@@ -2253,6 +2565,8 @@ async def main() -> None:
         check_agent_contract()
         await check_agent_screenshot()
         await check_agent_watch()
+        await check_agent_moving_screen()
+        await check_changed_pixels()
         await check_agent_attention()
         await check_agent_input()
         await check_agent_bridge(db.create_session(

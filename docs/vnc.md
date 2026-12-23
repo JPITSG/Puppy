@@ -34,7 +34,15 @@ canvas wants: little-endian 32-bit true colour shifted 0/8/16 puts R, G, B and
 one pad byte in memory in that order. Only the pad byte is forced opaque, and
 ZRLE's three-byte CPIXELs are widened in four C-level passes rather than per
 pixel. Packed palettes are expanded through a 256-entry table built by
-doubling, so a tile row costs one `join` over its packed bytes.
+doubling, so a whole tile costs one `join` over its packed bytes.
+
+A server sends the areas it believes changed, and some send whole windows again
+and again exactly as they were. So every painted rectangle is first compared
+with the framebuffer (`_apply`): whole rows at a time, then the rows that differ
+in cells of 16 pixels, all C-level. Only what differs is a change: viewers are
+sent that part of the rectangle, or nothing, and a waiting agent counts that
+part. Comparing one 1920x1200 repaint takes about 5 ms when nothing changed and
+up to 30 ms when text changed all over it, beside 50 to 80 ms of decoding.
 
 ## Viewer protocol
 
@@ -158,17 +166,42 @@ An agent has no viewer, so for two minutes after each of its calls the picture
 keeps coming as if one watched, and between its calls the framebuffer stays the
 screen as it is. `sync()` issues one request by hand and waits for the answer;
 a server that sends nothing means the framebuffer is already current. Every
-applied update is logged with the rectangles it painted (the last 64 updates,
-up to 16 rectangles each, else their bounding box), so `watch()` can wait on
-one region of the screen and pass over a clock on another monitor. Its
-`stable` mode returns once the region has been unchanged for the quiet
-interval - silence proves that only once a whole interval has passed with no
-answer, so a budget shorter than the interval is never called stable - and its
-`change` mode first waits for the region to change and then for quiet. A
-change small enough and close enough to where the pointer was or went (64
-pixels) does not count as that change: the server draws the pointer into the
-picture, since Puppy never asks for the cursor as a separate shape. A log that
-has lost track counts as the whole region changing.
+applied update is logged with when it came, the rectangles it painted and the
+boxes and cells that really changed (the last 256 updates, up to 16 boxes each,
+else their bounding box), so `watch()` can wait on one region of the screen and
+pass over a clock on another monitor. Its `stable` mode returns once the region
+has been unchanged for the quiet interval - silence proves that only once a
+whole interval has passed with no answer, so a budget shorter than the interval
+is never called stable - and its `change` mode first waits for the region to
+change and then for quiet. A change small enough and close enough to where the
+pointer was or went (64 pixels) does not count as that change: the server draws
+the pointer into the picture, since Puppy never asks for the cursor as a
+separate shape. A log that has lost track counts as the whole region changing.
+
+A busy screen must not use up every wait's whole budget, so three things do not
+hold up the quiet:
+
+- An area painted again as it was. In `change` mode such paint followed by none
+  at all still ends the wait, as the only reaction there is, and the text says
+  `Nothing changed: it was painted again as it was, then quiet for 300 ms`.
+- A blinking text cursor: a spot of at most 64 pixels a side that turns back
+  into exactly the pixels it had 0.2 to 1.5 seconds before (`_note_spot`). A
+  spinner or a counter never does, and keeps counting as movement.
+- For an action's `change` wait only, what was already moving before the action
+  (`moving()`): the cells, and those beside them, that changed both in the last
+  2 seconds and in the 2.5 before, leaving out the second after each of the
+  agent's inputs. A video or a clock is passed over, and motion the action
+  started - a spinner, a page loading - is waited out. The text names what was
+  passed over: `Changed: 200x100 at 40,60, then quiet for 300 ms (460 ms in
+  all), but for what was already moving: 320x240 at 900,500.` Where nothing else
+  changes the wait runs its whole budget and says so. `stable`, `screenshot`
+  and `wait` stay strict, since the end of such motion may be what they are
+  for.
+
+None of these makes a wait longer than counting every painted rectangle would.
+A wait that runs out says where the region changed and, when only a small part
+of that still moves, `lately only 64x64 at 900,10`, so the next one can watch
+the rest.
 
 Every action - `move`, `click`, `drag`, `scroll`, `type`, `press`, `batch` -
 and `wait` takes a `screenshot` option, `{}` for its defaults, so one call acts and shows
@@ -204,7 +237,8 @@ checked before the first is sent - its arguments, its point on the screen,
 its key, button, direction and counts (`_batch_steps`, `_check_input`) - so a
 refused batch sends nothing; a step that fails once sending began says which
 steps were sent. The text numbers what each step did, and the batch's
-`screenshot` waits for the change the whole run caused.
+`screenshot` waits for the change the whole run caused. Its quiet counts from
+the last input, so a pause that ends the batch is not waited out twice.
 
 The pointer tools and `batch` take `coordinates`: `screen` (the default) for
 remote screen pixels, or `image` for a position measured in the last picture
@@ -310,13 +344,15 @@ the next request).
 
 ### Viewers
 
-Viewers receive damage rectangles, not frames: a 10-byte little-endian header
-plus raw RGBA for `pixels`, plus a source x/y and no payload for `copy`, so the
-console paints with `putImageData` and `drawImage` and never runs a codec or a
-decompressor. Deltas cannot be collapsed like a screencast, so an overloaded
-viewer's backlog is dropped and settled with one full frame once its socket
-drains. With no active viewer and no agent call in the last `AGENT_ATTENTION`
-(120 s, RDP's Suppress Output rule too) the update-request loop stops entirely.
+Viewers receive damage rectangles, not frames - the part of each painted
+rectangle that differs, and nothing for one that does not: a 10-byte
+little-endian header plus raw RGBA for `pixels`, plus a source x/y and no
+payload for `copy`, so the console paints with `putImageData` and `drawImage`
+and never runs a codec or a decompressor. Deltas cannot be collapsed like a
+screencast, so an overloaded viewer's backlog is dropped and settled with one
+full frame once its socket drains. With no active viewer and no agent call in
+the last `AGENT_ATTENTION` (120 s, RDP's Suppress Output rule too) the
+update-request loop stops entirely.
 
 `vnc.idle_timeout` drops an unwatched connection but keeps its identity so
 reattaching redials; closing the tab closes it. A password lives only in the
@@ -347,10 +383,15 @@ owns.
 A turn has no viewer: its calls keep the picture coming for `AGENT_ATTENTION`,
 `caught_up` says whether the framebuffer is the screen as it is (`_current()`),
 and `sync` turns the loop by hand. Every applied update is `_note_update`'s
-`damage_log` entry (its rectangles), so `watch(region, until, quiet, timeout,
-since, ignore)` waits on one region - `stable`, or `change` (a change after
-`since` that is not just the pointer the server draws near where it was or went,
-then quiet) - and never calls a window stable that it could not wait out.
+`damage_log` entry (what it painted, and the boxes and cells that changed), so
+`watch(region, until, quiet, timeout, since, ignore, moving, acted)` waits on
+one region - `stable`, or `change` (a change after `since` that is not just the
+pointer the server draws near where it was or went, then quiet) - and never
+calls a window stable that it could not wait out. Everything that paints goes
+through `_apply`, which compares first; nothing may write the framebuffer past
+it, or waits and viewers miss the change. Only an action's `change` wait passes
+over what was `moving()` before, and no rule may make a wait longer than
+counting every painted rectangle would.
 
 Every action and `wait` take a `screenshot` object (`{}` the defaults, `true`
 still read as that): the region of the chat's last picture

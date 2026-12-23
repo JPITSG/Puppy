@@ -2059,8 +2059,8 @@ class RdpInstance(vnc.VncInstance):
             return
         rgba = decode_bitmap(body, width, height, bpp, compressed,
                              visible_width, visible_height)
-        self._blit(rgba, left, top, visible_width, visible_height)
-        self.damage.append((left, top, visible_width, visible_height, rgba))
+        changed = self._apply(rgba, left, top, visible_width, visible_height)
+        self.damage.append((left, top, visible_width, visible_height, rgba, changed))
 
     def _flush_damage(self) -> None:
         """Count one applied update and hand its rectangles to the viewers."""
@@ -2070,18 +2070,18 @@ class RdpInstance(vnc.VncInstance):
         self._note_update([item[:4] for item in damage])
         if not self.viewers:
             return
-        head = vnc._FRAME_HEAD
-        if len(damage) > vnc.MAX_UPDATE_RECTS:
-            left = min(item[0] for item in damage)
-            top = min(item[1] for item in damage)
-            right = max(item[0] + item[2] for item in damage)
-            bottom = max(item[1] + item[3] for item in damage)
-            frames = [head.pack(vnc.FRAME_PIXELS, 0, left, top, right - left,
-                                bottom - top) +
-                      self._extract(left, top, right - left, bottom - top)]
-        else:
-            frames = [head.pack(vnc.FRAME_PIXELS, 0, x, y, w, h) + bytes(rgba)
-                      for x, y, w, h, rgba in damage]
+        frames = []
+        if self._streaming():
+            changed = [item for item in damage if item[5] is not None]
+            if len(changed) > vnc.MAX_UPDATE_RECTS:
+                around = None
+                for item in changed:
+                    around = vnc._union_box(around, item[5])
+                frames = [vnc._FRAME_HEAD.pack(vnc.FRAME_PIXELS, 0, *around) +
+                          self._extract(*around)]
+            else:
+                frames = [self._pixel_frame(item[4], item[:4], item[5])
+                          for item in changed]
         self._publish(frames)
 
     async def _run(self) -> None:
@@ -2126,6 +2126,7 @@ class RdpInstance(vnc.VncInstance):
         self.height = height
         # Black until painted, as a Remote Desktop window is.
         self.frame = bytearray(b"\x00\x00\x00\xff" * (width * height))
+        self._forget_changes()
         for viewer in self.viewers.values():
             viewer.invalidate()
 

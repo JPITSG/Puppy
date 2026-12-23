@@ -1278,6 +1278,26 @@ async def check_screen(cert, key) -> None:
         frame = vnc_frame(viewer.frames[-1])
         assert (frame["x"], frame["y"], frame["w"], frame["h"]) == (0, 40, 120, 2), frame
 
+        # A bitmap painted again as it was is an update, but no change: no
+        # wait counts it and no viewer is sent it. One that differs in a
+        # corner is sent as that corner.
+        square = [[(5, 6, 7)] * 32] * 32
+        await server.fast_update(bitmap_update(bitmap_data(0, 0, square, 24, True)))
+        await wait_for(lambda: pixel_at(instance, 31, 31) == (5, 6, 7), label="square")
+        await wait_for(instance.viewers[viewer].idle, label="viewer drained")
+        seq, before = instance.frame_seq, len(viewer.frames)
+        await server.fast_update(bitmap_update(bitmap_data(0, 0, square, 24, True)))
+        await wait_for(lambda: instance.frame_seq > seq, label="the same again")
+        assert instance.damage_since(seq) is None
+        corner = [list(row) for row in square]
+        corner[30][31] = (200, 6, 7)
+        await server.fast_update(bitmap_update(bitmap_data(0, 0, corner, 24, True)))
+        await wait_for(lambda: len(viewer.frames) > before, label="the corner")
+        assert instance.damage_since(seq) == (31, 30, 1, 1)
+        assert len(viewer.frames) == before + 1, "nothing was sent for the repaint"
+        frame = vnc_frame(viewer.frames[-1])
+        assert (frame["x"], frame["y"], frame["w"], frame["h"]) == (16, 30, 16, 1), frame
+
         # The server's own resize: deactivate, a new size, a size message.
         await server.reactivate(160, 90)
         await wait_for(lambda: (instance.width, instance.height) == (160, 90), label="resize")

@@ -169,8 +169,9 @@ def _action_picture(waits: bool = True) -> dict:
     if waits:
         properties["until"] = {
             "type": "string", "enum": ["change", "stable"], "default": "change",
-            "description": ("change: wait for a change beyond the pointer, then "
-                            "quiet; stable: for quiet only.")}
+            "description": ("change: wait for a change beyond the pointer and "
+                            "what was already moving, then quiet; stable: for "
+                            "quiet only, of everything.")}
         properties["settle_ms"] = {"type": "integer", "minimum": 0,
                                    "maximum": 5000,
                                    "default": _SETTLE_DEFAULT["action"]}
@@ -656,21 +657,35 @@ def _watch_text(outcome: dict, until: str, quiet_ms: int, action: bool,
                 region) -> str:
     """What a wait saw, in one sentence the agent can act on."""
     place = "the screen" if region is None else "the region"
+    inside = "" if region is None else " in the region"
     waited = outcome["waited_ms"]
     changed = outcome["changed"]
+    still = outcome["still"]
+    if outcome["repainted"] and until == "change" and outcome["stable"]:
+        return ("Nothing changed{}: it was painted again as it was, then quiet "
+                "for {} ms ({} ms in all).").format(inside, quiet_ms, waited)
     if until == "change" and changed is None:
         return "Nothing changed{} within {} ms{}.".format(
-            "" if region is None else " in the region", waited,
-            ", the pointer aside" if action else "")
+            inside, waited, ", the pointer aside" if action else "")
     if outcome["stable"]:
         if changed is not None:
-            return "Changed: {}, then quiet for {} ms ({} ms in all).".format(
-                _box_text(changed), quiet_ms, waited)
+            return "Changed: {}, then quiet for {} ms ({} ms in all){}.".format(
+                _box_text(changed), quiet_ms, waited, "" if still is None else
+                ", but for what was already moving: " + _box_text(still))
         return "{} has been unchanged for {} ms.".format(
             place[0].upper() + place[1:], quiet_ms)
-    return "{} was still changing after {} ms{}.".format(
+    if until == "change" and not outcome["own"]:
+        return ("Nothing changed{} within {} ms but what was already moving: "
+                "{}.").format(inside, waited, _box_text(changed))
+    text = "{} was still changing after {} ms{}".format(
         place[0].upper() + place[1:], waited,
         "" if changed is None else ": " + _box_text(changed))
+    # The box around everything hides what is left: a small part of it that
+    # keeps moving is worth naming, for a wait that watches the rest.
+    if changed is not None and still is not None and \
+            still[2] * still[3] * 2 < changed[2] * changed[3]:
+        text += ", lately only " + _box_text(still)
+    return text + "."
 
 
 def _encode(rows: list, width: int, height: int, previous):
@@ -1065,6 +1080,10 @@ async def _act(instance, session_id: int, turn_id: str, method: str,
         await instance.sync(vnc.AGENT_QUICK_SYNC)
     since = instance.frame_seq
     points = [instance.pointer]
+    # What moves without this action does not hold its picture up. Waiting
+    # for quiet alone stays strict: that may be what it waits for.
+    moving = instance.moving() if action and until == "change" else None
+    acted = None
 
     said = ""
     if method == "connect":
@@ -1081,10 +1100,13 @@ async def _act(instance, session_id: int, turn_id: str, method: str,
                     "Steps 1-{} were sent, nothing after them.".format(index - 1)
                     if index > 2 else "Step 1 was sent, nothing after it."))
             points.append(instance.pointer)
+            if kind != "pause":
+                acted = time.monotonic()
         said = "Ran {} step{}:\n{}".format(len(steps), "" if len(steps) == 1 else "s",
                                            "\n".join(lines))
     elif action:
         said = await _perform(instance, method, arguments, points, seen or "")
+        acted = time.monotonic()
     points.append(instance.pointer)
 
     if method == "wait":
@@ -1104,7 +1126,7 @@ async def _act(instance, session_id: int, turn_id: str, method: str,
             watched, until, quiet, timeout,
             since=since if action else (
                 view.get("seq") if until == "change" else None),
-            ignore=points)
+            ignore=points, moving=moving, acted=acted)
         if action or until == "change" or not outcome["stable"]:
             said = " ".join(part for part in (
                 said, _watch_text(outcome, until, quiet, action, watched)) if part)

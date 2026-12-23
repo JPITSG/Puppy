@@ -1024,8 +1024,9 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   Puppy is the VNC client itself - no viewer, proxy, gateway or extra package
   is installed. It speaks RFB 3.3 through 3.8 with the ZRLE, Hextile, Zlib,
   RRE, CopyRect and Raw encodings plus desktop resize, decodes the screen on
-  the backend, and sends your browser only the rectangles that changed, as raw
-  pixels the canvas can paint without decoding anything. A rectangle the server
+  the backend, and sends your browser only the parts whose pixels changed, as
+  raw pixels the canvas can paint without decoding anything. An area the server
+  sends again as it was is not passed on, and a rectangle the server
   merely moved carries no pixels at all. Full-screen refreshes stream in bands
   so large screens remain complete even when they exceed the viewer's delta
   queue limit. With the tab hidden, in a background
@@ -1052,7 +1053,9 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   Puppy scales and offsets for it. Each action can return its own picture of the result: Puppy
   waits for the part of the screen the agent last looked at to react, says what
   changed and where or that nothing did, and answers a picture identical to the
-  last one with a short note. A shortcut can be written as one key
+  last one with a short note. Areas a server sends again unchanged, a blinking
+  text cursor and a video or clock that was already moving before the action do
+  not hold that picture up. A shortcut can be written as one key
   (`Control+Alt+Delete`), and an argument a tool does not take is refused
   rather than ignored. `@VNC A8AR` in the chat box
   points it at an open connection and `@VNC 192.168.1.10:5900 password` at a
