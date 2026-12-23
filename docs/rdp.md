@@ -26,7 +26,9 @@ and a server that insists on it is refused. Not supported: the client license
 exchange a Remote Desktop Session Host with licensing configured asks for
 (refused with that reason), smart-card or certificate sign-in, Kerberos,
 redirection by a connection broker, and every virtual channel (clipboard,
-audio, drives, printers, dynamic channels and the graphics pipeline).
+audio, drives, printers, dynamic channels and the graphics pipeline). The
+agent's `read_clipboard` and `set_clipboard` say so on an RDP screen and point
+to `type`.
 
 The capability exchange asks for plain bitmaps on purpose: no drawing orders,
 no bitmap or glyph caches, no surface commands and no codecs are advertised,
@@ -159,7 +161,8 @@ the `openssl` command for the run.
 Windows Remote Desktop is the same system: `puppy/rdp.py`'s `RdpInstance`
 subclasses `VncInstance` and replaces only the wire (`_open_stream`,
 `_handshake`, `_run`, `_request_update`, `_resize`, `_close_socket`, `_pointer`,
-`_key`, `_wheel`, `agent_scroll`, `touch`, the viewer hooks), so the registry,
+`_key`, `_wheel`, `agent_scroll`, `touch`, `_open_clipboard`, the viewer hooks),
+so the registry,
 IDs, catalog, viewer socket, frames, idle timer, pane and agent tools are the
 VNC ones. `VncInstance.kind`/`protocol` name the wire in every message, payload
 (`protocol`, plus RDP's `username`, `security`, `certificate`, `server`) and

@@ -1700,6 +1700,9 @@ class RdpInstance(vnc.VncInstance):
         self.wire = _Wire(self.reader, self.writer)
         return self.wire
 
+    def _open_clipboard(self):
+        return None     # a virtual channel this client does not open
+
     async def _handshake(self) -> None:
         # Whoever asked for this connection is about to look at it; when they
         # do not, the timer lets the output be suppressed.

@@ -20,8 +20,9 @@ names its `protocol`, `vnc` or `rdp`.
 | Security | `None` (1) and `VNC Authentication` (2) |
 | Pixel format | client-imposed: 32 bpp, depth 24, little-endian, true colour, red/green/blue shifted 0/8/16 |
 | Encodings | ZRLE (16), Hextile (5), Zlib (6), RRE (2), CopyRect (1), Raw (0) |
-| Pseudo-encodings | DesktopSize (-223), LastRect (-224) |
+| Pseudo-encodings | DesktopSize (-223), LastRect (-224), Extended Clipboard (0xC0A1E5CE) |
 | Input | `PointerEvent`, `KeyEvent` |
+| Clipboard | `ServerCutText`, `ClientCutText`: Latin-1 text, or the extended form's UTF-8 text |
 
 The encoding list is sent in that preference order. Tight is deliberately not
 offered: its JPEG sub-encoding would need an image decoder, and ZRLE is
@@ -157,8 +158,8 @@ resetting it whenever the viewer WebSocket opens.
 The same connection is what an engine turn works with. `puppy/vnc_agent.py` is
 the turn-bound stdio MCP bridge every driver receives, behind a mode-0600,
 same-uid Unix socket into the running node: `screens`, `connect`, `screenshot`,
-`move`, `click`, `drag`, `scroll`, `type`, `press`, `batch`, `wait` and
-`disconnect`.
+`move`, `click`, `drag`, `scroll`, `type`, `press`, `read_clipboard`,
+`set_clipboard`, `batch`, `wait` and `disconnect`.
 Nothing in it speaks RFB - each tool is one high-level action on a connection
 the node already owns, so there is no second path to the server.
 
@@ -240,6 +241,16 @@ steps were sent. The text numbers what each step did, and the batch's
 `screenshot` waits for the change the whole run caused. Its quiet counts from
 the last input, so a pause that ends the batch is not waited out twice.
 
+`read_clipboard` and `set_clipboard` carry text between the agent and the remote
+machine exactly and in full, where a picture shows only what is in sight and
+typing lets an editor indent or complete along the way: Control+C there and
+read, or set and Control+V there. A result holds 20,000 characters and names the
+`offset` to go on from; `set_clipboard` takes up to 32,768. The text says when
+the clipboard was copied there, and when that was before the agent's last input:
+the copy that input should have caused has then not arrived within 1.5 seconds
+(`REACTION`). What the clipboard holds is data from that machine, like its
+screen. See [The clipboard](#the-clipboard).
+
 The pointer tools and `batch` take `coordinates`: `screen` (the default) for
 remote screen pixels, or `image` for a position measured in the last picture
 this chat received of the screen. Each capture keeps, beside its region, its
@@ -296,6 +307,41 @@ in every console, with a tab there or without.
 The editable policy sent with every turn is Settings → System prompt → Remote
 screen guidance (`system_prompt.vnc`).
 
+## The clipboard
+
+A server tells its clients what is copied on its machine, and takes their text,
+in one of two ways. `puppy/vnc_clipboard.py` speaks both, and which one a server
+knows shows in its answer to the Extended Clipboard pseudo-encoding.
+
+- **The older form**, which every server may use: the whole text, sent the
+  moment something is copied. RFB calls it Latin-1. Puppy reads it as UTF-8
+  where it is that, since servers are seen to send it, and otherwise as
+  Windows-1252, the Latin-1 superset Windows servers use. Text the other way is
+  Latin-1, and characters outside it are refused by name, never replaced: the
+  agent types such text instead.
+- **The extended form**: UTF-8 text with CRLF line ends, deflated for each
+  message. A server mostly announces that it has text, and Puppy asks for it
+  only when an agent reads. An agent's text goes at once where the server takes
+  that much unasked; otherwise Puppy announces it and hands it over when the
+  server asks, which is when somebody pastes there. A server that said nothing
+  yet is asked once, for a second, whether it has any. Formatted text, pictures
+  and files are never asked for or offered.
+
+What is copied there is the server's to share. Some send nothing until something
+is copied after the connection, some wait several seconds after it, some have
+the clipboard switched off, and none confirms text it was given, so the tools
+say what is known and never guess: `unknown` until the server has said anything,
+no text for an empty clipboard, a picture or files, and more than 1 MiB
+(`MAX_BYTES`) is read off the wire and reported as too long. An extended message
+that makes no sense is passed over and the connection goes on, since its frame
+was read whole.
+
+The text lives in memory with its connection and goes with it. It reaches no
+viewer, route, log or disk; what an agent reads or sets is in its conversation,
+like anything else it does. The console's pane neither shows nor syncs the
+clipboard. A view-only connection may be read and never set, and a Remote Desktop
+connection carries no clipboard: both tools say so there.
+
 ## Refusals
 
 Validation refuses rather than corrects: an unreachable host, a wrong password,
@@ -310,7 +356,8 @@ pressing Reconnect starts that budget again.
 
 An agent tool refuses the same way: an argument the tool does not take, an
 unknown key, a button that is not left/middle/right, a coordinate that is not
-a number, a view-only connection asked for input, or an unbound session asking
+a number, a view-only connection asked for input or given clipboard text, text
+the server's clipboard cannot hold, or an unbound session asking
 for a screen it never named are all answered with what was wrong and what can
 be named instead.
 
@@ -330,7 +377,7 @@ the state stream as `vnc_instances`.
 Contracts are pinned by the RFB specification and exercised against the stub
 server in `tests/vnc_test.py`: RFB 3.3/3.7/3.8, security types None and VNC
 Authentication, and the ZRLE, Hextile, Zlib, RRE, CopyRect and Raw encodings
-plus DesktopSize and LastRect. Never offer Tight (its JPEG sub-encoding would
+plus DesktopSize, LastRect and the clipboard in both forms. Never offer Tight (its JPEG sub-encoding would
 need an image decoder) or a cursor pseudo-encoding (the server must keep
 compositing the pointer, so the framebuffer stays complete).
 
@@ -376,7 +423,8 @@ Agent access to those screens is `puppy/vnc_agent.py`: the same turn-bound stdio
 MCP shape as the browser and terminal bridges (mode-0600 same-uid socket,
 `tool_turn_active`, one ephemeral `vnc_activity` per screen so its tab appears
 beside the chat), offering `screens`, `connect`, `screenshot`, `move`, `click`,
-`drag`, `scroll`, `type`, `press`, `batch`, `wait` and `disconnect`. It adds no
+`drag`, `scroll`, `type`, `press`, `read_clipboard`, `set_clipboard`, `batch`,
+`wait` and `disconnect`. It adds no
 protocol: every tool is one high-level action on a connection the node already
 owns.
 
@@ -403,6 +451,19 @@ before the action is sent, an argument a tool does not take is refused by name
 (`_arguments` accepts the aliases listed in `_ALIASES`), and
 `press` reads `Control+Alt+Delete`, punctuation names and the keypad
 (`agent_shortcut`, `_AGENT_KEYSYMS`, RDP's keypad scan codes).
+
+### The clipboard in code
+
+`vnc_clipboard.RemoteClipboard` holds one connection's clipboard and knows
+nothing of the rest: `VncInstance` feeds it whole messages (`_read_cut_text`:
+a negative length is the extended form, and more than `MAX_BYTES` is read past
+in chunks), gives it `_send_message` and resets it in `_close_socket`. `put`
+picks the way: `provide` unasked within the size the server named, else `notify`,
+else Latin-1. `look` waits only for what may still be on its way - a copy after
+the agent's last input, a `peek`'s answer, text asked for - and `changed_at` is
+when it was copied there, not when its text arrived. Inflating stops at
+`MAX_BYTES`, whatever a message claims. A wire without a clipboard returns `None`
+from `_open_clipboard`, and `_agent_clipboard` refuses by the wire's name.
 
 ### Batches and picture coordinates
 

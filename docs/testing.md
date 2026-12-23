@@ -933,9 +933,13 @@ updates in several encodings against a plain reference (the framebuffer, a
 viewer's picture rebuilt from its frames, the boxes and cells that claim every
 change), streaming while an agent attends and parking
 after, every pointer and keyboard action as RFB messages (shortcuts in one
-string, punctuation names, the keypad), and the bridge's identity, selection,
+string, punctuation names, the keypad), the remote clipboard in both of RFB's
+forms (the stub's text in every encoding seen, too long or making no sense,
+announced, asked for, promised and handed over, a late copy waited for, what is
+forgotten with the connection), and the bridge's identity, selection,
 tab announcement, action pictures (the last region, what changed, nothing
-changed, the unchanged note and force), aliases, refusals before anything is
+changed, the unchanged note and force), clipboard text read in parts and set,
+aliases, refusals before anything is
 sent, positions measured in a reduced picture or a region, the engine's picture
 limits and their bounds, and batches in order with every refusal sending
 nothing.

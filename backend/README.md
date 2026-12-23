@@ -906,7 +906,8 @@ and a desktop `width` and `height` signs in with Network Level Authentication
 Every engine turn on such a node also receives a private stdio MCP server,
 backed by a mode-0600, same-uid Unix socket, that offers the screens the node
 already holds: list, connect, screenshot, move, click, drag or swipe, scroll,
-type, press and disconnect, plus a wait that returns once the picture settles.
+type, press, read and set the remote clipboard's text, and disconnect, plus a
+wait that returns once the picture settles.
 Screenshots are PNGs the node builds from the decoded framebuffer with `zlib`
 alone - no image library is installed - and every coordinate is a remote screen
 pixel. The bridge never exposes RFB itself, initialization alone connects

@@ -44,7 +44,7 @@ import zlib
 
 from aiohttp import WSMsgType, web
 
-from puppy import config, live_websockets
+from puppy import config, live_websockets, vnc_clipboard
 
 log = logging.getLogger("puppy.vnc")
 
@@ -58,6 +58,7 @@ MAX_LABEL = 120
 # accepted so a pasted password is not silently rejected before truncation.
 MAX_PASSWORD = 256
 MAX_TEXT = 4096
+MAX_CLIPBOARD = 32768             # characters an agent puts there in one call
 CONNECT_TIMEOUT = 15.0
 HANDSHAKE_TIMEOUT = 20.0
 # Cancellation survives a POST/DELETE crossing in flight, including a lost
@@ -100,7 +101,8 @@ ENC_LAST_RECT = -224
 # sized blob and decodes entirely synchronously, Raw last because it is only
 # the mandatory fallback.
 CLIENT_ENCODINGS = (ENC_ZRLE, ENC_HEXTILE, ENC_ZLIB, ENC_RRE, ENC_COPYRECT,
-                    ENC_RAW, ENC_DESKTOP_SIZE, ENC_LAST_RECT)
+                    ENC_RAW, ENC_DESKTOP_SIZE, ENC_LAST_RECT,
+                    vnc_clipboard.ENC_EXTENDED_CLIPBOARD)
 
 # The agent surface. An engine turn drives the same connection the console
 # does, so its bounds live beside the viewer's rather than in the bridge.
@@ -981,6 +983,7 @@ class VncInstance:
         self.acted_at = 0.0
         # Per session: the picture its agent last received of this screen.
         self.agent_views = {}
+        self.clipboard = self._open_clipboard()
 
     # ---- catalog ----
 
@@ -1088,6 +1091,17 @@ class VncInstance:
 
     def _open_stream(self):
         return _Stream(self.reader)
+
+    def _open_clipboard(self):
+        """The remote machine's clipboard, or None where the wire has none."""
+        return vnc_clipboard.RemoteClipboard(self._send_message)
+
+    def _send_message(self, message: bytes) -> None:
+        if self.writer is not None:
+            try:
+                self.writer.write(message)
+            except Exception:
+                pass    # the reader finds a connection that is gone
 
     async def _handshake(self) -> None:
         stream = self.stream
@@ -1223,6 +1237,8 @@ class VncInstance:
         self.inflate_zlib = None
         self.inflate_zrle = None
         self.update_pending = False
+        if self.clipboard is not None:
+            self.clipboard.reset()
         if writer is not None:
             try:
                 writer.close()
@@ -1384,7 +1400,7 @@ class VncInstance:
                 elif kind == 2:
                     pass                          # Bell
                 elif kind == 3:
-                    await self._skip_cut_text()
+                    await self._read_cut_text()
                 else:
                     raise VncError(
                         "the VNC server sent an unknown message ({})".format(kind))
@@ -1412,14 +1428,26 @@ class VncInstance:
         count = self.stream.u16()
         await self.stream.read(count * 6)
 
-    async def _skip_cut_text(self) -> None:
+    async def _read_cut_text(self) -> None:
+        """The server's clipboard; a negative length marks the extended form,
+        which only a client that asked for it receives."""
         await self.stream.need(7)
         self.stream.take(3)
-        length = self.stream.u32()
+        length = self.stream.s32()
+        extended = length < 0
+        length = abs(length)
+        if length <= vnc_clipboard.MAX_BYTES:
+            raw = await self.stream.read(length)
+            if extended:
+                self.clipboard.extended(raw)
+            else:
+                self.clipboard.plain(raw)
+            return
         while length:
             step = min(length, READ_CHUNK)
             await self.stream.read(step)
             length -= step
+        self.clipboard.too_long()
 
     async def _read_framebuffer_update(self) -> None:
         stream = self.stream
@@ -2453,6 +2481,39 @@ class VncInstance:
             self._key(held_sym, False)
         await self._drain()
         return "+".join([_AGENT_MODIFIER_NAMES[sym] for sym in held] + [name])
+
+    def _agent_clipboard(self):
+        if self.clipboard is None:
+            raise VncError("{} connections do not carry the clipboard; use type to "
+                           "send text".format(self.kind))
+        return self.clipboard
+
+    async def agent_read_clipboard(self) -> dict:
+        """What the remote clipboard holds, as far as the server says."""
+        clipboard = self._agent_clipboard()
+        if not self.connected or self.writer is None:
+            raise VncError("{} {} is not connected".format(self.kind, self.vnc_id))
+        state = await clipboard.look(self.acted_at)
+        if not self.connected:
+            raise VncError("{} {} disconnected meanwhile".format(
+                self.kind, self.vnc_id))
+        return {"state": state, "text": clipboard.text,
+                "age": time.monotonic() - clipboard.changed_at,
+                "before_input": self.acted_at > clipboard.changed_at}
+
+    async def agent_set_clipboard(self, text: str) -> int:
+        clipboard = self._agent_clipboard()
+        self._agent_writable()
+        text = _bounded_text(text, MAX_CLIPBOARD, "text")
+        if not text:
+            raise VncError("supply the text to put on the clipboard")
+        try:
+            size = clipboard.put(text)
+        except vnc_clipboard.ClipboardError as exc:
+            raise VncError(str(exc))
+        await self._drain()
+        return size
+
 
 _WHEEL_STEP = 53.0        # one notch of a typical browser wheel event
 _MAX_WHEEL_STEPS = 24

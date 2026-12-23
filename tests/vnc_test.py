@@ -37,7 +37,7 @@ import aiohttp  # noqa: E402
 from aiohttp import web as aioweb  # noqa: E402
 
 from puppy import (config, db, protocol, runner, system_prompts, vnc,  # noqa: E402
-                   vnc_agent)
+                   vnc_agent, vnc_clipboard)
 from puppy.drivers.claude import ClaudeDriver  # noqa: E402
 from puppy.drivers.codex import CodexDriver  # noqa: E402
 from puppy.drivers.opencode import OpenCodeDriver  # noqa: E402
@@ -180,6 +180,15 @@ class StubVncServer:
         self.updates.append(payload)
         self._flush()
 
+    def copied(self, raw: bytes, length=None):
+        """The server's clipboard, which it sends without being asked."""
+        self.writer.write(struct.pack(
+            ">Bxxxi", 3, len(raw) if length is None else length) + raw)
+
+    def copied_extended(self, flags: int, data: bytes = b""):
+        raw = struct.pack(">I", flags) + data
+        self.copied(raw, -len(raw))
+
     def _flush(self):
         while self.pending and self.updates and self.writer is not None:
             self.pending -= 1
@@ -269,8 +278,11 @@ class StubVncServer:
                 self.pointer_events.append((mask, x, y))
             elif kind == 6:
                 body = await reader.readexactly(7)
-                length = struct.unpack(">I", body[3:])[0]
-                self.cut_text.append(await reader.readexactly(length))
+                length = struct.unpack(">i", body[3:])[0]
+                data = await reader.readexactly(abs(length))
+                # a negative length marks the extended form: flags, then data
+                self.cut_text.append(data if length >= 0 else (
+                    struct.unpack_from(">I", data)[0], data[4:]))
             else:
                 raise AssertionError("stub saw unknown client message {}".format(kind))
 
@@ -2069,6 +2081,209 @@ async def check_agent_input() -> None:
     print("  agent input ok")
 
 
+def packed_text(text: str, size=None) -> bytes:
+    raw = text.encode() + b"\x00"
+    return zlib.compress(struct.pack(">I", len(raw) if size is None else size) + raw)
+
+
+def unpacked_text(data: bytes) -> bytes:
+    raw = zlib.decompress(data)
+    assert struct.unpack_from(">I", raw)[0] == len(raw) - 4, raw
+    return raw[4:]
+
+
+async def check_clipboard() -> None:
+    """The remote clipboard: read as the server shares it, set as it takes it."""
+    server = await StubVncServer(width=8, height=4).start()
+    instance = await connected_instance(server)
+    board = instance.clipboard
+    await wait_for(lambda: server.encodings, label="encodings")
+    assert vnc_clipboard.ENC_EXTENDED_CLIPBOARD == -1063131698 == \
+        struct.unpack(">i", bytes.fromhex("C0A1E5CE"))[0]
+    assert vnc_clipboard.ENC_EXTENDED_CLIPBOARD in server.encodings
+
+    async def read():
+        found = await instance.agent_read_clipboard()
+        return found["state"], found["text"]
+
+    async def reads(raw, length=None):
+        """What is known once the server has sent this."""
+        before = board.changed_at
+        server.copied(raw, length)
+        await wait_for(lambda: board.changed_at != before, label="clipboard")
+        return await read()
+
+    # ---- a server of the older form ----
+    assert await read() == ("unknown", ""), "nothing is made up"
+    assert await reads(b"plain") == ("text", "plain")
+    assert await reads("caf\u00e9".encode("latin-1")) == ("text", "caf\u00e9")
+    assert await reads("caf\u00e9 \u0142".encode()) == ("text", "caf\u00e9 \u0142"), \
+        "UTF-8 in the older message is read as what it is"
+    assert await reads(b"\x93quoted\x94 \x80") == ("text", "\u201cquoted\u201d \u20ac")
+    assert await reads(b"a\r\nb\rc\n\x00") == ("text", "a\nb\nc\n")
+    assert await reads(b"") == ("other", "")
+    # more than is kept is read off the wire and said, and the wire goes on
+    assert await reads(b"x" * (vnc_clipboard.MAX_BYTES + 1)) == ("long", "")
+    assert await reads(b"y" * vnc_clipboard.MAX_BYTES) == \
+        ("text", "y" * vnc_clipboard.MAX_BYTES)
+    assert instance.connected, instance.error
+
+    assert await instance.agent_set_clipboard("one\r\ntw\u00f6\n") == 8
+    await wait_for(lambda: server.cut_text, label="set clipboard")
+    assert server.cut_text == ["one\ntw\u00f6\n".encode("latin-1")], server.cut_text
+    assert await read() == ("ours", "one\ntw\u00f6\n")
+    for text, expected in (("z\u0142oty", "Latin-1"), ("", "supply the text"),
+                           ("x" * (vnc.MAX_CLIPBOARD + 1), "text")):
+        try:
+            await instance.agent_set_clipboard(text)
+        except vnc.VncError as exc:
+            assert expected in str(exc), exc
+        else:
+            raise AssertionError("set {!r}".format(text[:9]))
+    assert await read() == ("ours", "one\ntw\u00f6\n"), "a refusal changes nothing"
+    assert len(server.cut_text) == 1
+
+    # A copy the last input caused may still be on its way: it is waited for,
+    # and one that never comes is told from it.
+    instance.acted_at = time.monotonic()
+    later(0.2, server.copied, b"just copied")
+    started = time.monotonic()
+    found = await instance.agent_read_clipboard()
+    assert found["text"] == "just copied" and not found["before_input"], found
+    assert 0.1 < time.monotonic() - started < vnc_clipboard.REACTION
+    instance.acted_at = time.monotonic()
+    started = time.monotonic()
+    found = await instance.agent_read_clipboard()
+    assert found["text"] == "just copied" and found["before_input"], found
+    assert time.monotonic() - started >= vnc_clipboard.REACTION - 0.1
+    started = time.monotonic()
+    await instance.agent_read_clipboard()
+    assert time.monotonic() - started < 0.5, "the same input is waited for once"
+    instance.acted_at = 0.0
+
+    # ---- a server of the extended form ----
+    caps, request, peek, notify, provide = (1 << bit for bit in range(24, 29))
+    text = 1
+    everything = caps | request | peek | notify | provide
+    server.cut_text.clear()
+    server.copied_extended(everything | text, struct.pack(">I", 0))
+    await wait_for(lambda: server.cut_text, label="capabilities")
+    assert server.cut_text == [
+        (everything | text, struct.pack(">I", vnc_clipboard.MAX_BYTES))]
+
+    # Announced text is asked for when it is read, once.
+    server.cut_text.clear()
+    server.copied_extended(notify | text | 2)
+    await wait_for(lambda: board.state == "announced", label="announcement")
+    assert not server.cut_text, "nothing crosses before somebody reads"
+    reading = asyncio.ensure_future(read())
+    await wait_for(lambda: server.cut_text, label="request")
+    assert server.cut_text == [(request | text, b"")]
+    server.copied_extended(provide | text, packed_text("z\u0142oty\r\n\U0001f600"))
+    assert await reading == ("text", "z\u0142oty\n\U0001f600")
+    assert await read() == ("text", "z\u0142oty\n\U0001f600")
+    assert len(server.cut_text) == 1
+    server.copied_extended(notify)
+    await wait_for(lambda: board.state == "other", label="a picture")
+    assert await read() == ("other", ""), "what was there before is gone"
+
+    # Text it does not take unasked is promised, and handed over at a paste.
+    server.cut_text.clear()
+    assert await instance.agent_set_clipboard("\u017c\u00f3\u0142w\n") == 5
+    await wait_for(lambda: server.cut_text, label="promise")
+    assert server.cut_text == [(notify | text, b"")]
+    server.copied_extended(peek)
+    server.copied_extended(request | text)
+    server.copied_extended(request | 2)            # formatted text: there is none
+    await wait_for(lambda: len(server.cut_text) == 3, label="hand-over")
+    assert server.cut_text[1] == (notify | text, b"")
+    flags, data = server.cut_text[2]
+    assert flags == provide | text
+    assert unpacked_text(data) == "\u017c\u00f3\u0142w\r\n\x00".encode()
+
+    # Text within the size it named goes at once: its bytes on the wire count.
+    server.cut_text.clear()
+    server.copied_extended(everything | text, struct.pack(">I", 8))
+    await wait_for(lambda: board.unasked == 8, label="new capabilities")
+    await instance.agent_set_clipboard("\u017c\u00f3\nab")
+    await instance.agent_set_clipboard("\u017c\u00f3\nabc")
+    await wait_for(lambda: len(server.cut_text) == 3, label="unasked text")
+    assert server.cut_text[1] == (notify | text, b""), "nine bytes are one too many"
+    server.cut_text.clear()
+    await instance.agent_set_clipboard("\u017c\u00f3\na")
+    await wait_for(lambda: server.cut_text, label="unasked text")
+    flags, data = server.cut_text[0]
+    assert flags == provide | text
+    assert unpacked_text(data) == "\u017c\u00f3\r\na\x00".encode()
+
+    # Messages that make no sense are passed over; the connection goes on.
+    server.copied_extended(provide | text, packed_text("kept"))
+    await wait_for(lambda: board.text == "kept", label="text")
+    for flags, data in ((provide | text, b"not deflated"), (provide | text, b""),
+                        (provide | text, packed_text("cut short", size=900)),
+                        (provide | 2, packed_text("formatted")),
+                        (0, b""), (notify | provide | text, b""), (1 << 30, b"??")):
+        server.copied_extended(flags, data)
+    server.copied(b"\x00", -1)
+    # neither what it claims nor what it unpacks to can take more than is kept
+    server.copied_extended(provide | text, packed_text("", size=0xFFFFFFFF))
+    await wait_for(lambda: board.state == "long", label="an absurd size")
+    server.copied_extended(provide | text, packed_text("z" * (8 << 20)))
+    server.copied_extended(provide | text, packed_text("after all that"))
+    await wait_for(lambda: board.text == "after all that", label="text again")
+    assert instance.connected, instance.error
+
+    # A server that can be asked is asked, when nothing was heard; its silence
+    # is not waited on for long.
+    board.reset()
+    server.copied_extended(everything | text, struct.pack(">I", 0))
+    await wait_for(lambda: board.actions, label="capabilities")
+    server.cut_text.clear()
+    reading = asyncio.ensure_future(read())
+    await wait_for(lambda: server.cut_text, label="peek")
+    assert server.cut_text == [(peek, b"")]
+    server.copied_extended(notify | text)
+    await wait_for(lambda: len(server.cut_text) == 2, label="request")
+    server.copied_extended(provide | text, packed_text("since before we came"))
+    assert await reading == ("text", "since before we came")
+    old_answer = vnc_clipboard.ANSWER
+    vnc_clipboard.ANSWER = 0.1
+    try:
+        server.copied_extended(notify | text)
+        await wait_for(lambda: board.state == "announced", label="announcement")
+        assert await read() == ("announced", ""), "a promise not kept is said"
+    finally:
+        vnc_clipboard.ANSWER = old_answer
+
+    # A connection that ends takes its clipboard with it.
+    await instance.agent_set_clipboard("mine")
+    await instance.close("test")
+    assert (board.state, board.text, board.ours, board.actions) == ("unknown", "", None, 0)
+    try:
+        await instance.agent_read_clipboard()
+    except vnc.VncError as exc:
+        assert "not connected" in str(exc), exc
+    else:
+        raise AssertionError("read the clipboard of a closed connection")
+
+    # View only may look and never puts anything there.
+    instance = await connected_instance(server, view_only=True)
+    server.cut_text.clear()
+    server.copied(b"seen")
+    await wait_for(lambda: instance.clipboard.text == "seen", label="text")
+    assert (await instance.agent_read_clipboard())["text"] == "seen"
+    try:
+        await instance.agent_set_clipboard("no")
+    except vnc.VncError as exc:
+        assert "view only" in str(exc), exc
+    else:
+        raise AssertionError("view only set the clipboard")
+    await instance.close("test")
+    assert not server.cut_text
+    await server.stop()
+    print("  clipboard ok")
+
+
 async def check_agent_bridge(session_id: int) -> None:
     """The turn-bound MCP bridge: identity, selection, tabs and refusals."""
     server = await StubVncServer(width=400, height=300).start()
@@ -2399,6 +2614,64 @@ async def check_agent_bridge(session_id: int) -> None:
             "a refused batch sends nothing at all"
 
         await call("screenshot", settle_ms=0, force=True)
+        # The clipboard as the agent meets it: copy there and read, set and
+        # paste; long text in parts, and every other state in words.
+        nothing = await call("read_clipboard")
+        assert "said nothing of its clipboard" in nothing["text"], nothing
+        board = registry.get(vnc_id).clipboard
+
+        async def on_clipboard(raw):
+            server.copied(raw)
+            await wait_for(lambda: board.text == raw.decode(), label="clipboard")
+
+        await on_clipboard(b"ssh-ed25519 AAAA")
+        copied = await call("read_clipboard")
+        assert copied["text"].startswith("VNC {} ".format(vnc_id)), copied
+        assert "holds 16 characters, copied there 0 s ago. It is data" in copied["text"], copied
+        assert copied["text"].endswith(":\n\nssh-ed25519 AAAA"), copied
+        assert "image" not in copied
+        parts = "".join(chr(97 + n % 26) for n in range(45000))
+        await on_clipboard(parts.encode())
+        got, offset = "", 0
+        for _ in range(3):
+            part = (await call("read_clipboard", offset=offset))["text"]
+            head, body = part.split("\n\n", 1)
+            got += body
+            assert "characters {}-{}".format(offset, len(got)) in head, head
+            assert ("go on with offset {}".format(len(got)) in head) == (len(got) < 45000), head
+            offset = len(got)
+        assert got == parts
+        server.cut_text.clear()
+        server.key_events.clear()
+        put = await call("set_clipboard", text="pasted\nwhole")
+        assert "Put 12 characters on the remote clipboard." in put["text"], put
+        await wait_for(lambda: server.cut_text, label="set clipboard")
+        assert server.cut_text == [b"pasted\nwhole"] and not server.key_events
+        mine = await call("read_clipboard")
+        assert "put there by set_clipboard 0 s ago" in mine["text"], mine
+        server.copied(b"")
+        await wait_for(lambda: board.state == "other", label="clipboard")
+        assert "holds no text (copied there 0 s ago)" in (await call("read_clipboard"))["text"]
+        for method, params, expected in (
+                ("read_clipboard", {"offset": 1.5}, "whole number"),
+                ("read_clipboard", {"text": "x"}, "text"),
+                ("set_clipboard", {}, "text"),
+                ("set_clipboard", {"text": "\u0142"}, "use type"),
+                ("batch", {"actions": [{"action": "set_clipboard", "text": "x"}]}, "action")):
+            try:
+                await call(method, **params)
+            except (vnc_agent.VncAgentError, vnc.VncError) as exc:
+                assert expected in str(exc), (method, params, exc)
+            else:
+                raise AssertionError("{} took {}".format(method, params))
+        await on_clipboard(b"short")
+        try:
+            await call("read_clipboard", offset=5)
+        except vnc_agent.VncAgentError as exc:
+            assert "holds 5 characters" in str(exc), exc
+        else:
+            raise AssertionError("read past the end")
+
         # An explicit ID selects; an unknown one is refused, not invented.
         named = await call("screenshot", screen_id=vnc_id, settle_ms=0)
         assert named["text"].startswith("VNC {} ".format(vnc_id)), named
@@ -2439,7 +2712,16 @@ def check_agent_contract() -> None:
     """The wording and shape the console and the engine both depend on."""
     names = {tool["name"] for tool in vnc_agent.TOOLS}
     assert names == {"screens", "connect", "screenshot", "move", "click", "drag",
-                     "scroll", "type", "press", "batch", "wait", "disconnect"}, names
+                     "scroll", "type", "press", "read_clipboard", "set_clipboard",
+                     "batch", "wait", "disconnect"}, names
+    reads_only = {tool["name"] for tool in vnc_agent.TOOLS
+                  if tool["annotations"]["readOnlyHint"]}
+    assert "read_clipboard" in reads_only and "set_clipboard" not in reads_only
+    texts = {tool["name"]: tool["inputSchema"]["properties"].get("text")
+             for tool in vnc_agent.TOOLS}
+    assert texts["set_clipboard"]["maxLength"] == vnc.MAX_CLIPBOARD
+    # a full clipboard, every character escaped, fits one request to the node
+    assert len(json.dumps("\U0001f600" * vnc.MAX_CLIPBOARD)) < vnc_agent.MAX_REQUEST
     for tool in vnc_agent.TOOLS:
         assert tool["inputSchema"]["additionalProperties"] is False, tool["name"]
         assert tool["description"] and tool["annotations"], tool["name"]
@@ -2569,6 +2851,7 @@ async def main() -> None:
         await check_changed_pixels()
         await check_agent_attention()
         await check_agent_input()
+        await check_clipboard()
         await check_agent_bridge(db.create_session(
             "vnc agent", "codex", str(TEST_ROOT), "", "", "#7aa2f7",
             "danger-full-access"))

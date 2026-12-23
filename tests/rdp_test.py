@@ -1614,6 +1614,13 @@ async def check_agent_bridge(cert, key, session_id: int) -> None:
         await wait_for(lambda: ("unicode", ord("k"), 1) in server.events, label="typed")
         scrolled = await call("scroll", x=3, y=4, direction="up", clicks=2)
         assert "Scrolled up 2 notch(es) at 3,4." in scrolled["text"], scrolled
+        for method, params in (("read_clipboard", {}), ("set_clipboard", {"text": "x"})):
+            try:
+                await call(method, **params)
+            except (vnc_agent.VncAgentError, vnc.VncError) as exc:
+                assert "RDP connections do not carry the clipboard" in str(exc), exc
+            else:
+                raise AssertionError(method + " answered over RDP")
         closed = await call("disconnect")
         assert "Closed RDP {}".format(screen_id) in closed["text"], closed
         assert registry.instance_payloads() == []

@@ -1029,7 +1029,8 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   readings remain visible.
   Puppy is the VNC client itself - no viewer, proxy, gateway or extra package
   is installed. It speaks RFB 3.3 through 3.8 with the ZRLE, Hextile, Zlib,
-  RRE, CopyRect and Raw encodings plus desktop resize, decodes the screen on
+  RRE, CopyRect and Raw encodings plus desktop resize and clipboard text,
+  decodes the screen on
   the backend, and sends your browser only the parts whose pixels changed, as
   raw pixels the canvas can paint without decoding anything. An area the server
   sends again as it was is not passed on, and a rectangle the server
@@ -1047,8 +1048,15 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   The agent gets the same screen as a toolset: look at it, move, click or tap,
   drag or swipe, scroll, type, press keys and shortcuts, send a short batch of
   such steps in one call (up to ten: click a field, type, Tab, type, Enter,
-  every step checked before the first is sent), wait for the picture to settle
-  or to change, and connect or disconnect. Screenshots are PNGs Puppy builds
+  every step checked before the first is sent), read and set the text on the
+  remote machine's clipboard, wait for the picture to settle
+  or to change, and connect or disconnect. The clipboard carries text exactly
+  and in full, also what is scrolled out of sight: the agent copies there and
+  reads it, or sets it and pastes there. It gets what the server shares (some
+  share nothing), any language where the server speaks RFB's extended clipboard
+  and Western European (Latin-1) text to one that does not; it is text only,
+  up to 32,768 characters at a time to the server, and is not synced with your
+  own clipboard. Screenshots are PNGs Puppy builds
   from the decoded framebuffer itself, reduced by a whole factor to what the
   engine's model reads at its own size - 2000 pixels a side for Claude, up to
   6000 for Codex (which is asked to read them at their original detail), and
@@ -1073,7 +1081,7 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
 - **Windows desktops over RDP.** *New RDP connection* dials a Windows Remote
   Desktop server from the chosen backend into the same kind of tab as a VNC
   screen: the same pills, Ctrl+Alt+Del button, typing row, unattended timeout,
-  ID and agent toolset. Give it a host (port 3389 unless you write one), a user
+  ID and agent toolset, but for the clipboard. Give it a host (port 3389 unless you write one), a user
   name (`user`, `DOMAIN\user` or `user@domain`), the password, and one of the
   dialog's desktop sizes (1280 × 800 unless you pick another; the agent may ask
   for any size from 200 to 4096 pixels a side, and the server has the last
