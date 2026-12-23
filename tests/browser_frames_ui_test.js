@@ -19,7 +19,16 @@ class Image {
   // replacement must be presented without that additional promise barrier.
   decode() { return new Promise(()=>{}); }
 }
+const sockets = [];
+class WebSocket {
+  constructor(url) { this.url=url;this.readyState=1;this.bufferedAmount=0;this.sent=[];sockets.push(this); }
+  send(text) { this.sent.push(JSON.parse(text)); }
+  close() { this.readyState=3; }
+}
+WebSocket.OPEN=1;
 const context = vm.createContext({
+  WebSocket, wsUrl:(bid,path)=>path, backendConnectionAllowed:()=>true,
+  noteRemoteSocketReachable:()=>{}, remoteStoppingMessage:()=>'',
   Blob: class { constructor(parts) { this.id=parts[0]; } }, Image,
   URL: {
     createObjectURL(blob) { const url='blob:'+blob.id;urls.add(url);return url; },
@@ -71,5 +80,31 @@ async function finish(fail=false) {
   await finish();assert.equal(loads[0].id,'new-connection');
   await finish();assert.equal(presented.at(-1),'new-connection');
   assert.equal(urls.size,0);assert.equal(v.preparingFrame,false);
-  console.log('PASS: bounded latest-frame loading, presented FPS, error recovery, hide/reconnect/close, URL cleanup and cursor preservation');
+  /* The node paces its frames by the console's answers: to each mark at once,
+     and to a frame as soon as it is here, drawn or not. */
+  const shown=[],live=Object.assign(Object.create(context.View.prototype),{
+    closed:false,ws:null,tab:{bid:0,browserId:'A1B2'},connectionSequence:0,
+    clearReconnect(){},resetFrames(){},resetContinuousInput(){},resetCursor(){},
+    clearDead(){},setLoading(){},queueCursor(){},showFrame(data){shown.push(data);},
+    urlInput:{},backBtn:{},
+  });
+  const connected=()=>{live.ws=null;live.connect();const ws=sockets.at(-1);
+    return [ws,data=>ws.onmessage({data:typeof data==='string'?data:JSON.stringify(data)}),
+      name=>ws.onmessage({data:{frame:name}})];};
+  let [ws,text,frame]=connected();
+  frame('from a node without marks');
+  assert.equal(ws.sent.length,0,'a node that marks nothing is answered nothing');
+  text({type:'frame_mark',id:7});
+  assert.deepEqual(ws.sent,[{type:'frame_mark',id:7}]);
+  text({type:'status',url:'about:blank'});
+  frame('seven');
+  assert.deepEqual(ws.sent.slice(1),[{type:'frame_ack',id:7}],'a message between them changes nothing');
+  frame('unmarked');
+  assert.equal(ws.sent.length,2,'a mark is of one frame');
+  assert.equal(shown.length,3,'every frame is shown');
+  text({type:'frame_mark',id:8});
+  const old=ws;[ws,text,frame]=connected();
+  frame('another connection');
+  assert.equal(old.sent.length,3);assert.equal(ws.sent.length,0,'a mark belongs to its connection');
+  console.log('PASS: bounded latest-frame loading, answered marks and frames, presented FPS, error recovery, hide/reconnect/close, URL cleanup and cursor preservation');
 })().catch(error=>{console.error(error);process.exitCode=1;});

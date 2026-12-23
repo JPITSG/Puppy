@@ -5359,11 +5359,24 @@ async def exercise_proxy_recovery(controller_url: str, controller_token: str) ->
                 pass
             return ws
 
+        async def viewer(request):
+            denied = await authorized(request)
+            if denied is not None:
+                return denied
+            ws = web.WebSocketResponse(compress=False)
+            await ws.prepare(request)
+            await ws.send_json({"type": "frame_mark", "id": 1})
+            await ws.send_bytes(b"jpeg")
+            async for message in ws:
+                await ws.send_str("node got " + message.data)
+            return ws
+
         app = web.Application()
         app.router.add_get("/api/ping", ping)
         app.router.add_get("/api/sessions", sessions)
         app.router.add_get("/api/engines", engines)
         app.router.add_get("/api/ws/updates", updates)
+        app.router.add_get("/api/ws/browser/A1B2", viewer)
         runner = web.AppRunner(app, shutdown_timeout=0.2)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", port).start()
@@ -5392,6 +5405,18 @@ async def exercise_proxy_recovery(controller_url: str, controller_token: str) ->
 
             async with http.get(proxy_url + "/sessions", headers=headers) as response:
                 assert response.status == 200, await response.text()
+            # A browser's pictures are relayed as they are, and the marks and
+            # answers its node paces them by both ways; other channels deflate.
+            async with http.ws_connect(proxy_url + "/ws/browser/A1B2", headers=headers,
+                                       compress=15) as viewed:
+                assert not viewed.compress, viewed.compress
+                assert (await viewed.receive_json(timeout=2)) == {"type": "frame_mark", "id": 1}
+                assert (await viewed.receive_bytes(timeout=2)) == b"jpeg"
+                await viewed.send_str("frame_ack")
+                assert (await viewed.receive_str(timeout=2)) == "node got frame_ack"
+            async with http.ws_connect(proxy_url + "/ws/updates", headers=headers,
+                                       compress=15) as deflated:
+                assert deflated.compress, "the state stream is still compressed"
             updates = await http.ws_connect(proxy_url + "/ws/updates", headers=headers)
             assert (await updates.receive_json(timeout=2))["type"] == "sessions"
 

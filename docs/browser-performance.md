@@ -40,7 +40,24 @@ The first pointer or wheel event in a gesture is sent immediately. Subsequent ev
 
 Unit tests cover delayed and failed images, queue bounds, resource cleanup, stale completions, cursor preservation, event ordering and backpressure. The real console test also checks native clicking and typing into the embedded page, image dimensions, hidden-viewer suppression and fresh pixels on resume.
 
-Canvas rendering, explicit `Image.decode()` waits, overlapping decodes and disabling websocket compression were explored. They did not give a consistently better balance of cadence and latency here. The retained image-load path avoids the extra display-frame delay seen with an explicit decode wait. The image loading and decoding distinction is documented by [MDN](https://developer.mozilla.org/en-US/docs/Web/API/HTMLImageElement/decode).
+Canvas rendering, explicit `Image.decode()` waits and overlapping decodes were explored. They did not give a consistently better balance of cadence and latency here. The retained image-load path avoids the extra display-frame delay seen with an explicit decode wait. The image loading and decoding distinction is documented by [MDN](https://developer.mozilla.org/en-US/docs/Web/API/HTMLImageElement/decode).
+
+## Slower links
+
+The figures above are loopback. Over a real link the picture could run well behind the page: the node handed each frame to the socket as it was painted, and frames queued in the network buffers on the way. Since 1.0.697 the console answers each frame as it arrives and the node sends the next one as the link comes free, so what travels is the newest picture (see [managed browsers](managed-browser.md#viewers)). The viewer channel also stopped deflating its JPEG frames, which took about 5 ms a frame to save 7% of the size.
+
+`tests/browser_link_test.py` measures the time from a frame reaching the node to it reaching the viewer, over real TCP with `tc netem` giving the rate and round trip in a private network namespace. The page scrolls and repaints without pause at 1168 × 774, about 200 KB a frame. CPU is the node's and the viewer's share together, without Chromium's.
+
+| Link | Frames a second, 1.0.696 → 1.0.697 | Median delay, ms | p95 delay, ms | CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Loopback | 58 → 60 | 10 → 1 | 29 → 4 | 51% → 19% |
+| 1 Gbit/s, 1 ms | 50 → 56 | 19 → 4 | 46 → 13 | 49% → 20% |
+| 200 Mbit/s, 150 ms | 58 → 59 | 94 → 85 | 112 → 94 | 56% → 24% |
+| 50 Mbit/s, 10 ms | 31.5 → 29.8 | 214 → 68 | 249 → 85 | 40% → 22% |
+| 15 Mbit/s, 50 ms | 9.5 → 9.0 | 739 → 164 | 859 → 185 | 25% → 18% |
+| 4 Mbit/s, 60 ms | 4.0 → 3.5 | 1242 → 341 | 1364 → 494 | 14% → 13% |
+
+One 1.0.696 run and the mean of two 1.0.697 runs, all on one busy machine. A frame's own transfer is part of the delay: about 105 ms at 15 Mbit/s. A saturated link gives up about one frame in twenty for the shorter delay, one in eight at 4 Mbit/s. In the console on loopback, where both versions wait for the same display refresh, no difference is visible (six runs each: median frame age 54.5 ms in both). The emulated links have a fixed rate and no loss; real Wi-Fi and mobile links vary more.
 
 ## Measurement method
 
@@ -52,7 +69,7 @@ Each typing run sends 37 keys and pointer moves. Each scrolling run sends 37 whe
 
 Distinct frame FPS counts changed images available to the viewer, rather than websocket arrivals. Input latency ends when the resulting marker or scroll-position change appears in sampled pixels. Two viewer profiles and one source browser run on the same host, using its shared clock. The marker forces ongoing frame damage on the otherwise static article. Ordinary idle pages can send no frames.
 
-These are loopback, headless Chromium measurements near 60 Hz. Phone-sized emulation uses the same desktop CPU. Physical screen scanout, physical phones, Safari/Firefox, remote network delay and restricted bandwidth were not measured. Observer frame phase contributes up to roughly 17 ms of timing variation. These data do not establish a meaningful 1 ms improvement in input latency. Some runs logged aiohttp closing-transport warnings during teardown in both variants, after the timed observations.
+These are loopback, headless Chromium measurements near 60 Hz. Phone-sized emulation uses the same desktop CPU. Physical screen scanout, physical phones and Safari/Firefox were not measured; delay over slower links is [above](#slower-links). Observer frame phase contributes up to roughly 17 ms of timing variation. These data do not establish a meaningful 1 ms improvement in input latency. Some runs logged aiohttp closing-transport warnings during teardown in both variants, after the timed observations.
 
 ## Reproduce
 

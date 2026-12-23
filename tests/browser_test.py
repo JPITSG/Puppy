@@ -22,6 +22,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -112,6 +113,7 @@ BUSY = False
 casting = False
 viewport_width, viewport_height = 1280, 800
 frame_session = 10
+refuse_streams = 0
 fail_next_viewport = False
 AX_NODES = [
     {"nodeId": "root", "role": {"value": "RootWebArea"},
@@ -170,6 +172,8 @@ while True:
         elif method == "Page.getLayoutMetrics":
             result = {"cssContentSize": {"x": 0, "y": 0,
                                          "width": 1200, "height": 1800}}
+        elif method in ("Accessibility.enable", "Accessibility.disable"):
+            record("ax.jsonl", {"method": method, "params": params})
         elif method == "Accessibility.getRootAXNode":
             record("ax.jsonl", {"method": method, "params": params})
             result = {"node": AX_NODES[0]}
@@ -313,6 +317,10 @@ while True:
             result = {"currentIndex": 1, "entries": [
                 {"id": 1, "url": "about:blank"}, {"id": 2, "url": current["url"]},
                 {"id": 3, "url": "https://forward.example.test/"}]}
+        elif method == "Page.startScreencast" and refuse_streams:
+            refuse_streams -= 1
+            record("stream-refused.jsonl", params)
+            response_error = {"code": -32000, "message": "Not attached to an active page"}
         elif method == "Page.startScreencast":
             record("screencast.jsonl", params)
             casting = True
@@ -379,6 +387,8 @@ while True:
                 emit_frame = (1280, 657, STALE_FRAME)
             elif url == "http://stub.invalid/no-frame":
                 emit_frame = None
+            elif url == "http://stub.invalid/refuse-stream":
+                refuse_streams = 2
         elif method == "Page.stopLoading":
             record("loading-stops.jsonl", {"pid": os.getpid()})
         elif method in ("Page.reload", "Page.navigateToHistoryEntry"):
@@ -527,42 +537,302 @@ async def check_cdp_message_isolation() -> None:
     assert pending.done() and isinstance(pending.exception(), browser.BrowserError)
 
 
-async def check_bounded_ax_source() -> None:
-    """The accessibility walker stops at its cap without a full-tree call."""
-    calls = []
-    mids = ["mid-{}".format(index) for index in range(100)]
-    root = {"nodeId": "root", "childIds": mids,
-            "role": {"value": "RootWebArea"}}
+def ax_node(node_id, role="", name="", children=(), **more):
+    return dict({"nodeId": node_id, "role": {"value": role}, "name": {"value": name},
+                 "childIds": [child["nodeId"] for child in children]}, **more)
 
-    async def call(method, params=None, session="", timeout=0):
-        calls.append((method, params or {}))
-        if method == "Accessibility.getRootAXNode":
-            return {"node": root}
-        if method == "Accessibility.getChildAXNodes":
-            parent = (params or {}).get("id")
-            if parent == "root":
-                return {"nodes": [
-                    {"nodeId": mid,
-                     "childIds": ["{}-leaf-{}".format(mid, leaf)
-                                  for leaf in range(100)]}
-                    for mid in mids]}
-            return {"nodes": [
-                {"nodeId": "{}-leaf-{}".format(parent, leaf),
-                 "role": {"value": "StaticText"}}
-                for leaf in range(100)]}
-        raise AssertionError("unexpected AX call " + method)
 
+def ax_manager(root, tree):
+    """A manager over an invented page: what it asks for is kept in .asked."""
     manager = object.__new__(browser.Manager)
     manager.browser_id = "A1X1"
     manager.page_session = "ax-session"
-    manager.call = call
-    nodes, truncated = await manager._agent_ax_source()
-    methods = [method for method, _params in calls]
-    assert len(nodes) == browser.MAX_AX_SOURCE_NODES, len(nodes)
-    assert truncated is True
-    assert methods[0] == "Accessibility.getRootAXNode"
-    assert "Accessibility.getFullAXTree" not in methods
-    assert methods.count("Accessibility.getChildAXNodes") <= 65, len(methods)
+    manager.nav = {"title": "Tree", "url": "https://example.test/"}
+    manager.viewport = {"width": 800, "height": 600}
+    manager.agent_refs, manager.agent_ref_ids = {}, {}
+    manager.agent_ref_next = 1
+    manager.agent_document = manager.agent_ref_document = "document"
+    manager.agent_page_refs = {}
+    manager.asked, manager.batches, manager.switched = [], [], []
+
+    async def call(method, params=None, session="", timeout=0):
+        assert session == "ax-session", session
+        if method == "Accessibility.getRootAXNode":
+            return {"node": root}
+        assert method == "Accessibility.enable", "unexpected AX call " + method
+        manager.switched.append("on")
+        return {}
+
+    async def call_each(method, each, session="", timeout=0):
+        assert method == "Accessibility.getChildAXNodes" and session == "ax-session"
+        assert manager.switched[-1:] in ([], ["on"]), "read with the tree switched off"
+        manager.batches.append(len(each))
+        manager.asked.extend(item["id"] for item in each)
+        return [tree(item["id"]) for item in each]
+
+    def fire(method, params=None, session=""):
+        assert (method, session) == ("Accessibility.disable", "ax-session")
+        manager.switched.append("off")
+
+    manager.call, manager._call_each, manager._fire = call, call_each, fire
+    return manager
+
+
+async def check_bounded_ax_source() -> None:
+    """The accessibility walker stops at its cap without a full-tree call."""
+    mids = ["mid-{}".format(index) for index in range(100)]
+    root = {"nodeId": "root", "childIds": mids, "role": {"value": "RootWebArea"}}
+
+    def tree(parent):
+        if parent == "root":
+            return {"nodes": [
+                {"nodeId": mid, "childIds": ["{}-leaf-{}".format(mid, leaf)
+                                             for leaf in range(100)]}
+                for mid in mids]}
+        return {"nodes": [{"nodeId": "{}-leaf-{}".format(parent, leaf),
+                           "role": {"value": "StaticText"}} for leaf in range(100)]}
+
+    manager = ax_manager(root, tree)
+    deadline = time.monotonic() + 30
+    source, roots = await manager._agent_ax_open(None, deadline)
+    await manager._agent_ax_spread(source, roots, deadline)
+    assert len(source.nodes) == browser.MAX_AX_SOURCE_NODES, len(source.nodes)
+    assert source.partial is True
+    assert len(manager.asked) <= 51, "no more is asked for than there is room for"
+
+
+async def check_ax_reading() -> None:
+    """A snapshot reads what it shows, a search all of the page; neither the
+    lines a text is laid out in; and the tree is on only meanwhile."""
+    nodes = {}
+
+    def add(*args, **more):
+        node = ax_node(*args, **more)
+        nodes[node["nodeId"]] = node
+        return node
+
+    long_text = "plain words " * 60 + "the harbor at the very end"
+    rows = []
+    for index in range(600):
+        line = add("line-{}".format(index), "InlineTextBox", "Row {}".format(index))
+        text = add("text-{}".format(index), "StaticText", "Row {}".format(index), [line])
+        rows.append(add("row-{}".format(index), "row", "", [text]))
+    line = add("last-line", "InlineTextBox", "the harbor at the very end")
+    rows.append(add("last", "paragraph", "",
+                    [add("last-text", "StaticText", long_text, [line])]))
+    root = add("root", "RootWebArea", "Tree", rows)
+
+    def tree(parent):
+        return {"nodes": [nodes[child] for child in nodes[parent]["childIds"]]}
+
+    manager = ax_manager(root, tree)
+    text = (await manager._agent_snapshot({}, refresh_identity=False))["text"]
+    lines = text.splitlines()
+    assert manager.switched == ["on", "off"], manager.switched
+    assert lines[4:7] == ['- RootWebArea "Tree"', "  - row", '    - StaticText "Row 0"'], \
+        lines[:8]
+    assert len(lines) == 4 + browser.MAX_AX_NODES + 1 and "truncated" in lines[-1], lines[-1]
+    assert lines[-2] == "  - row" and lines[-3].endswith('"Row 198"'), lines[-3:]
+    assert len(manager.asked) < 260, "only what is shown is read: {}".format(
+        len(manager.asked))
+    assert max(manager.batches) == browser.AX_CHILD_BATCH, "many are asked for at once"
+    assert not any(item.startswith(("text-", "last-text")) for item in manager.asked)
+    assert "InlineTextBox" not in text
+
+    # a search goes on to the end, and into what a line leaves out of a text
+    manager = ax_manager(root, tree)
+    found = (await manager._agent_snapshot({"query": "Harbor"}, refresh_identity=False))["text"]
+    assert found.count("StaticText") == 1 and "truncated" not in found, found
+    assert "plain words" in found and "the harbor at" not in found, found[-400:]
+    assert len(manager.asked) == len(rows) + 1 and len(manager.batches) <= 4, manager.batches
+    assert manager.switched == ["on", "off"], manager.switched
+    nothing = (await manager._agent_snapshot({"query": "zzz"}, refresh_identity=False))["text"]
+    assert "No accessible nodes matched" in nothing, nothing
+
+    # an answer that did not come leaves its part out and says so
+    manager = ax_manager(root, lambda parent: None if parent == "row-3" else tree(parent))
+    partial = (await manager._agent_snapshot({"query": "row"}, refresh_identity=False))["text"]
+    assert '"Row 3"' not in partial and '"Row 4"' in partial and "truncated" in partial
+
+    # the tree is switched off again when reading it failed
+    manager = ax_manager(root, tree)
+
+    async def broken(*_args, **_kwargs):
+        raise browser.BrowserError("gone")
+
+    manager._call_each = broken
+    try:
+        await manager._agent_snapshot({}, refresh_identity=False)
+        raise AssertionError("the failure was swallowed")
+    except browser.BrowserError:
+        pass
+    assert manager.switched == ["on", "off"], manager.switched
+
+
+async def check_commands_together() -> None:
+    """Commands of one batch leave in one write; each answer finds its place."""
+    written = []
+    manager = object.__new__(browser.Manager)
+    manager.browser_id = "B1B1"
+    manager.running, manager.next_id, manager.pending = True, 40, {}
+    manager.write_transport = type("Pipe", (), {"write": lambda _self, data: written.append(data)})()
+    batch = asyncio.ensure_future(manager._call_each(
+        "Some.thing", [{"id": "a"}, {"id": "b"}, {"id": "c"}], session="s", timeout=0.2))
+    await asyncio.sleep(0)
+    assert len(written) == 1, len(written)
+    sent = [json.loads(item) for item in written[0].split(b"\0") if item]
+    assert [(item["id"], item["params"]["id"], item["sessionId"]) for item in sent] == \
+        [(41, "a", "s"), (42, "b", "s"), (43, "c", "s")], sent
+    manager.pending[42].set_exception(browser.BrowserError("refused"))
+    manager.pending[41].set_result({"nodes": []})
+    assert await batch == [{"nodes": []}, None, None], "one refused, one never answered"
+    assert manager.pending == {}
+
+
+def check_frame_pace() -> None:
+    """Frames leave as fast as the link carries them, and no faster."""
+    def run(mbit, trip, seconds=12.0, size=100000, answers=True, paint=1 / 60.0):
+        """A page painting without pause over an invented link: how old each
+        frame was when it arrived, and how many a second did."""
+        pace, now, free = browser._Pace(), 0.0, 0.0
+        painted, answered, ages = None, [], []
+        while now < seconds:
+            now = round(now + 0.001, 4)
+            if int(now / paint) != int((now - 0.001) / paint):
+                painted = now
+            while answered and answered[0][0] <= now:
+                when, mark, whole = answered.pop(0)
+                pace.answer(mark, whole, when)
+            wait = pace.wait(now)
+            if painted is not None and wait is not None and wait <= 0.001:
+                mark = pace.sent(size, now)
+                started = max(free, now)
+                free = started + size * 8 / (mbit * 1e6)
+                if now > 2:
+                    ages.append(free + trip / 2 - painted)
+                painted = None
+                if answers:
+                    answered += [(started + trip, mark, False), (free + trip, mark, True)]
+        ages.sort()
+        return ages[len(ages) // 2], ages[-1], len(ages) / (seconds - 2), pace
+
+    # what one frame needs on this link, plus the wait for the next to be painted
+    for mbit, trip in ((300, .002), (50, .01), (15, .05), (4, .06), (200, .15)):
+        carry = 100000 * 8 / (mbit * 1e6)
+        median, worst, rate, pace = run(mbit, trip)
+        assert median < trip / 2 + carry + 0.06, (mbit, trip, median)
+        assert worst < trip / 2 + 2 * carry + 0.08, (mbit, trip, worst)
+        assert rate > 0.88 * min(60, 1 / carry), "the link is kept busy: {}".format(
+            (mbit, trip, rate, 1 / carry))
+        assert abs(pace.trip() - trip) < 0.003, (trip, pace.trip())
+    # without answers, an earlier console's, every frame is passed on at once
+    _median, worst, rate, pace = run(4, .06, answers=False)
+    assert rate > 59 and worst > 5, (rate, worst)
+    assert len(pace.flight) <= browser.PACE_FLIGHT
+
+    # after a quiet spell on a distant link the second frame does not wait for
+    # the first one's answer: that one is taking the round trip already
+    pace = run(200, .15)[3]
+    pace.flight.clear()
+    pace.sent(100000, 100.0)
+    assert pace.wait(100.02) == 0.0, pace.wait(100.02)
+    # one freak reading does not open the gates
+    pace = run(15, .05)[3]
+    before = pace.rate
+    mark = pace.sent(100000, 100.0)
+    pace.answer(mark, False, 100.05)
+    pace.answer(mark, True, 100.0501)
+    assert pace.rate < before * 1.3, (before, pace.rate)
+    # an answer that is overdue holds the next frame, one that never comes does not
+    mark = pace.sent(100000, 101.0)
+    assert pace.wait(101.0) > 0, "the link is busy with it"
+    assert pace.wait(102.0) is None
+    assert pace.wait(101.1 + browser.PACE_SILENCE) == 0.0
+    # nothing a console sends can upset it
+    for stray in (0, -1, mark, 10 ** 12):
+        pace.answer(stray, True, 103.0)
+        pace.answer(stray, False, 103.0)
+
+
+async def check_viewer_pace() -> None:
+    """A viewer is told of each frame before it; one that answers gets the
+    newest picture whenever its link is free, and small messages at once."""
+    class Socket:
+        def __init__(self):
+            self.sent = []
+
+        async def send_str(self, text):
+            self.sent.append(json.loads(text))
+
+        async def send_bytes(self, data):
+            self.sent.append(data)
+
+    socket = Socket()
+    viewer = browser._Viewer(socket)
+    for index in range(3):
+        viewer.send_frame(b"early-%d" % index)
+        await asyncio.sleep(0.01)
+    assert socket.sent == [{"type": "frame_mark", "id": 1}, b"early-0",
+                           {"type": "frame_mark", "id": 2}, b"early-1",
+                           {"type": "frame_mark", "id": 3}, b"early-2"], socket.sent
+    viewer.answer({"type": "frame_mark", "id": 1})
+    viewer.answer({"type": "frame_mark", "id": True})
+    viewer.answer({"type": "frame_ack", "id": "3"})
+    viewer.answer({"type": "frame_ack"})
+    socket.sent.clear()
+    viewer.send_frame(b"held-0")
+    viewer.send_frame(b"held-1")
+    viewer.send_json({"type": "status"})
+    await asyncio.sleep(0.02)
+    assert socket.sent == [{"type": "status"}], "only the message left: {}".format(socket.sent)
+    viewer.answer({"type": "frame_ack", "id": 3})
+    await asyncio.sleep(0.02)
+    assert socket.sent[1:] == [{"type": "frame_mark", "id": 4}, b"held-1"], socket.sent
+    assert viewer.close() is False
+    viewer.send_frame(b"late")
+    assert viewer.close() is True and viewer.pace_timer is None
+
+
+async def check_browser_reaping() -> None:
+    """A closed browser is done with once it and its helpers are gone, not
+    after a fixed wait."""
+    script = ("import os,signal,time\n"
+              "if os.fork()==0:\n"
+              "  signal.signal(signal.SIGINT,signal.SIG_IGN);print('up',flush=True)\n"
+              "  time.sleep(0.5);os._exit(0)\n"
+              "signal.signal(signal.SIGINT,lambda *_:os._exit(0));time.sleep(30)\n")
+    for already in (False, True):
+        proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE,
+                                start_new_session=True)
+        assert proc.stdout.readline() == b"up\n"
+        if already:
+            os.kill(proc.pid, signal.SIGINT)
+            await asyncio.sleep(0.1)
+        started = time.monotonic()
+        await browser._reap_group(proc.pid)
+        took = time.monotonic() - started
+        assert took < 1.2, "waited {:.2f}s".format(took)
+        try:
+            os.killpg(proc.pid, 0)
+            raise AssertionError("a helper was still there")
+        except ProcessLookupError:
+            pass
+        proc.returncode = 0
+        proc.stdout.close()
+
+
+async def check_page_wakes_waits() -> None:
+    """Between two looks at the page a wait ends when the page moves."""
+    manager = object.__new__(browser.Manager)
+    manager.agent_page_moved = None
+    manager._agent_wake()
+    started = time.monotonic()
+    asyncio.get_event_loop().call_later(0.03, manager._agent_wake)
+    await manager._agent_pause(5)
+    assert time.monotonic() - started < 1
+    started = time.monotonic()
+    await manager._agent_pause(0.05)
+    assert 0.04 < time.monotonic() - started < 1 and manager.agent_page_moved is None
 
 
 async def check_blocking_cleanup_offload() -> None:
@@ -6194,6 +6464,12 @@ async def main() -> None:
     assert browser._normalize_url("chrome://version") == ""
     await check_cdp_message_isolation()
     await check_bounded_ax_source()
+    await check_ax_reading()
+    await check_commands_together()
+    check_frame_pace()
+    await check_viewer_pace()
+    await check_page_wakes_waits()
+    await check_browser_reaping()
     await check_blocking_cleanup_offload()
     await check_shared_store_persistence_health()
     check_fragmented_bridge_response()
@@ -6477,9 +6753,11 @@ async def main() -> None:
             # ID-scoped viewer websocket: status text, frames, input forwarding.
             texts, frames = [], []
             ws = await http.ws_connect(
-                url + "/api/ws/browser/" + first_id, headers=headers)
+                url + "/api/ws/browser/" + first_id, headers=headers, compress=15)
+            assert not ws.compress, "the pictures are JPEG already"
             reader = asyncio.ensure_future(collect_ws(ws, texts, frames))
             await wait_for(lambda: frames, message="first frame")
+            assert next(t for t in texts if t.get("type") == "frame_mark")["id"] == 1, texts
             await wait_for(lambda: any(t.get("type") == "status" for t in texts),
                            message="status message")
             initial_binding = await wait_for(
@@ -6664,6 +6942,22 @@ async def main() -> None:
                            message="watchdog recovery frame")
             assert len(read_lines("screencast.jsonl")) == silent_casts
 
+            # Chromium refuses the stream to a viewer that arrives just as one
+            # page is exchanged for the next. A screenshot alone would leave it
+            # looking at a still picture: the stream is asked for again.
+            await ws.send_json({"type": "navigate",
+                                "url": "http://stub.invalid/refuse-stream"})
+            await ws.send_json({"type": "viewer_active", "active": False})
+            await wait_for(lambda: not browser.manager().get(first_id).screencasting,
+                           message="paused stream")
+            await asyncio.sleep(0.1)
+            refused_casts = len(read_lines("screencast.jsonl"))
+            await ws.send_json({"type": "viewer_active", "active": True})
+            await wait_for(lambda: browser.manager().get(first_id).screencasting,
+                           timeout=5, message="stream after two refusals")
+            assert len(read_lines("stream-refused.jsonl")) == 2
+            assert len(read_lines("screencast.jsonl")) == refused_casts + 1
+
             # Title churn updates the toolbar but does not imply visual damage.
             # Several rapid target events collapse into one history read and
             # never arm the screenshot watchdog used for actual URL changes.
@@ -6700,6 +6994,15 @@ async def main() -> None:
             stops_before = len(read_lines("screencast-stop.jsonl"))
             await instance._stop_screencast_if_idle()
             assert len(read_lines("screencast-stop.jsonl")) == stops_before
+            # a console that answers, as today's do, gets its frames as well
+            marks = [t["id"] for t in texts if t.get("type") == "frame_mark"]
+            assert marks == list(range(1, len(marks) + 1)), marks
+            for mark in marks:
+                await ws.send_json({"type": "frame_mark", "id": mark})
+                await ws.send_json({"type": "frame_ack", "id": mark})
+            viewer = next(iter(instance.viewers.values()))
+            await wait_for(lambda: viewer.pace.answered and not viewer.pace.flight,
+                           message="answered frames")
             live_frame_start = len(frames)
             await ws.send_json({"type": "reload"})
             await wait_for(lambda: len(frames) > live_frame_start,
@@ -6993,6 +7296,11 @@ async def main() -> None:
                 assert "Accessibility.getChildAXNodes" in ax_methods, ax_methods
                 assert "Accessibility.getPartialAXTree" in ax_methods, ax_methods
                 assert "Accessibility.getFullAXTree" not in ax_methods, ax_methods
+                # Chromium keeps the tree only while a snapshot reads it
+                switches = [name for name in ax_methods if name.endswith("able")]
+                assert switches == ["Accessibility.enable", "Accessibility.disable"] * (
+                    len(switches) // 2) and ax_methods[0] == switches[0] and \
+                    ax_methods[-1] == switches[-1], ax_methods
                 chooser_intercepts = await wait_for(
                     lambda: read_lines("file-chooser-intercept.jsonl"),
                     message="file chooser interception")

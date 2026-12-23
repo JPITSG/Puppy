@@ -978,7 +978,9 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   dimensions and an FPS sample are available, and hides again when the viewer
   is paused or disconnected. Each replacement image loads
   off-screen before it is swapped into view, keeping only the newest waiting
-  frame if loading falls behind. Pointer and scroll gestures start immediately,
+  frame if loading falls behind. Over a slow connection frames are sent as the
+  connection takes them, so the view shows the page as it is now at a lower FPS
+  instead of running behind it. Pointer and scroll gestures start immediately,
   with subsequent events coalesced each display frame. The agent gets a high-level
   toolset for the same browser: navigate, snapshot the accessibility tree,
   click, type, hover, press, scroll, select, check, screenshot, switch pages,

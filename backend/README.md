@@ -609,6 +609,13 @@ replies, and accepts only standard cursor keywords. Custom images use their
 keyword fallback; cross-process frames, native widgets and drag feedback are
 best effort. This is transient state, with no configuration or snapshot change.
 
+Ahead of every binary frame the viewer socket carries `{type:"frame_mark", id}`.
+A console returns the mark as it arrives and answers the frame behind it with
+`{type:"frame_ack", id}`; from those times the node sends frames no faster than
+the link carries them, always the newest. A console that answers nothing is
+sent every frame. The socket declines per-message compression, as its frames
+are JPEG.
+
 Each entry in the Browser status `instances` array includes ephemeral
 `frame_flow` counters and rates for screencast frames received, screenshots
 captured, frames actually written to viewers, and drops caused by a stale

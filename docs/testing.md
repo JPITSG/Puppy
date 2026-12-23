@@ -945,7 +945,11 @@ against a fake stage. No engine, network or quota.
 stub chromium speaking the debugging-pipe contract: probe/version gating, the
 enable toggle, sandbox flag selection, screencast frames, input scaling,
 active-viewer pause/resume, screenshot-first recovery, frame-flow telemetry,
-bounded AX traversal and oversized-message isolation, action latency/scroll
+bounded AX traversal and oversized-message isolation, a snapshot that reads only
+what it shows and a search that reads the whole page (texts matched past what a
+line shows, the tree switched off afterwards, also on failure), frames paced to
+invented links and to a console that answers none, a stream Chromium refused
+twice, a closed browser's helpers waited for, action latency/scroll
 verification, input coalescing, reconnect behavior, URL normalization,
 disable-while-running, and crash reporting, and the agent's rules: refs kept
 across snapshots, a title change and a move within the page and started afresh
@@ -953,6 +957,13 @@ by a new document, an action's missed wait as its outcome, folded text waits,
 unknown wait keys refused, printable keys typed, an action's screenshot, a busy
 page that answers no script, and a URL that downloads. It launches no real
 browser, reaches no network, and spends no quota.
+
+`node tests/browser_frames_ui_test.js` holds the console's frame loading and its
+answers to marks and frames; `tests/backend_test.py` the relay carrying both
+ways uncompressed. `python3 tests/browser_link_test.py` is opt-in: a real browser
+watched over emulated links (`--link wifi`, `--silent` for a console that
+answers nothing), as root on Linux with iproute2, in a network namespace of its
+own.
 
 In the console browser suite, `--backend-columns-only` checks that backend
 settings line up across rows with different capabilities. On Chromium builds

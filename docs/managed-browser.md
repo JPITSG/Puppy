@@ -30,6 +30,34 @@ status is ephemeral instrumentation for received/captured/actually-forwarded
 frames and surface/decode/inactive/backpressure drops; preserve it before
 changing ACK pacing, quality, or frame rate.
 
+Each viewer gets frames no faster than its link carries them (`_Pace`), because
+a socket accepts megabytes long before they arrive and a slow link would show
+the page seconds late. The node sends `{type:"frame_mark", id}` ahead of every
+frame; the console returns the mark at once and answers the frame behind it with
+`{type:"frame_ack", id}` as it arrives, before drawing it. The mark's answer is
+the round trip, the time from it to the frame's the link's rate (the median of
+`PACE_RATES` frames, so one freak reading changes nothing), and the next frame
+leaves `PACE_SLACK` more than a round trip before the last one is due. Until
+then the newest frame waits in `_Viewer.frame`, so the final state always
+arrives; small messages never wait. On a busy link a mark queues behind the
+frame before it, so every `PACE_TRIP_EVERY` seconds what is under way is let
+through first and the round trip taken on a free link - without that the
+estimate, and the delay with it, creeps up.
+
+The marks are additive: a console that answers none is sent every frame as
+before, a node that sends none is answered nothing, and a relaying controller
+passes both ways unread. Chromium's own `Page.screencastFrameAck` still leaves
+at once: holding it back can lose the page's last frame. The viewer socket and
+its relay do not deflate; other channels do. `tests/browser_link_test.py`
+measures the delay over emulated links
+([browser performance](browser-performance.md)).
+
+Chromium refuses `Page.startScreencast` ("Not attached to an active page")
+while it exchanges one page for the next. `_resume_screencast` then has the
+recovery task ask again; that task counts a stream as recovered only once it has
+started, never because a single screenshot worked, which would leave a still
+picture.
+
 ### Mouse input
 
 A mouse press is the page's until it is released (`BrowserView.wireMouse`): to
@@ -107,10 +135,28 @@ next unqualified call.
 
 MCP initialization must not affect the UI; each browser first used in a turn
 broadcasts one ephemeral identified `browser_activity` event so the controller
-inserts its tab beside the chat without taking focus. Accessibility snapshots
-traverse root/child AX calls incrementally under one time/node budget, with a
-bounded full-tree fallback for older Chromium; one oversized NUL-framed CDP
-message fails only its own pending call and never tears down the pipe.
+inserts its tab beside the chat without taking focus. One oversized NUL-framed
+CDP message fails only its own pending call and never tears down the pipe.
+
+A snapshot reads the accessibility tree a node's children at a time (`_AxTree`)
+under one time/node budget, with a bounded full-tree fallback for older
+Chromium. A plain or scoped one walks the page in its order and reads only as
+far as it shows, asking for the next `AX_CHILD_BATCH` nodes together; a `query`
+reads level by level to the node cap (`_agent_ax_spread`, `AX_SEARCH_BATCH`) and
+matches whole names, also past the 300 characters a line shows. The children of
+a StaticText are the lines it was laid out in: they repeat it and are never
+asked for. `_call_each` writes a batch at once under one deadline. The
+`Accessibility` domain is on only while a snapshot reads
+(`_agent_snapshot`): left on, Chromium updates the tree with every change and a
+busy page paints a third fewer frames. Refs are DOM node ids and outlive it.
+
+What an agent waits for is looked at again as soon as the document loads or the
+page's address or title changes (`_agent_wake`), with a look every 100 ms for
+what no event tells. The 350 ms look after a click or key that opened nothing is
+deliberate: it lets the result say what the page did.
+
+Closing waits for the browser's process and then its helpers to be gone
+(`_reap_group`), not for a fixed time, before the profile is removed.
 
 Directly verifiable actions avoid the generic navigation grace, scroll reads its
 actual position, and page text is inspected only for explicit text conditions.

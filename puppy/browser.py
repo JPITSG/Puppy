@@ -78,6 +78,16 @@ MAX_VIEWPORT_W, MAX_VIEWPORT_H = 3840, 2160
 SCREENCAST_QUALITY = 70
 SCREENCAST_CALL_TIMEOUT = 3.0
 VISUAL_REFRESH_DELAY = 0.75
+# Sending frames no faster than a viewer's link carries them (_Pace).
+PACE_SLACK = 0.02              # a frame leaves a round trip and this much (or a
+                               # quarter of the trip) before the last one is due
+PACE_GRACE = 0.03              # an answer this late holds the next frame back
+PACE_IDLE = 0.002              # a mark this far behind a frame did not queue for it
+PACE_TRIP_SECONDS = 10.0       # how long the quickest round trip is believed
+PACE_TRIP_EVERY = 4.0          # and how old the last one taken may be
+PACE_RATES = 5                 # frames the link's rate is the median of
+PACE_SILENCE = 10.0            # a frame unanswered this long is not waited for
+PACE_FLIGHT = 64               # frames under way that are kept track of
 MAX_CDP_BUFFER = 32 * 1024 * 1024
 MAX_CDP_PREFIX = 4096
 MAX_TEXT_BACKLOG = 64          # queued small messages per viewer
@@ -87,7 +97,8 @@ MAX_AX_NODES = 400
 MAX_AX_SOURCE_NODES = 5000
 MAX_AX_TEXT = 48 * 1024
 AX_TREE_TIMEOUT = 30.0
-AX_CHILD_BATCH = 32
+AX_CHILD_BATCH = 32            # nodes read at a time to show a page
+AX_SEARCH_BATCH = 256          # and to search all of it
 MAX_WAIT_MS = 30000
 MAX_AGENT_WAIT_BUDGET_MS = 55000
 ACTION_NAV_OBSERVE_MS = 350
@@ -664,18 +675,29 @@ async def _reap_group(pid: int) -> None:
         try:
             done, _ = os.waitpid(pid, os.WNOHANG)
             if done == pid:
-                return
+                break
         except ChildProcessError:
-            return
+            break
         try:
             os.killpg(pid, sig)
         except ProcessLookupError:
             try:
                 os.kill(pid, sig)
             except ProcessLookupError:
-                return
-        await asyncio.sleep(wait)
-    await workers.child_exit(pid)
+                break
+        if await workers.child_exit(pid, wait):
+            break
+    else:
+        await workers.child_exit(pid)
+    # Its helpers follow it within moments. What comes next, the removal of
+    # its profile, should find none of them still writing there.
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pid, 0)
+        except OSError:
+            break
+        await asyncio.sleep(0.02)
 
 
 class _ReadProtocol(asyncio.Protocol):
@@ -734,14 +756,187 @@ class _ReadProtocol(asyncio.Protocol):
         self.owner._on_pipe_lost()
 
 
+class _AxTree:
+    """As much of a page's accessibility tree as has been read."""
+
+    def __init__(self, session: str):
+        self.session = session  # the page it is of
+        self.nodes = {}         # node id -> node, in the order they came
+        self.asked = set()      # nodes whose children were asked for
+        self.whole = False      # nothing more is to be read
+        self.partial = False    # something of it was left out
+
+    def add(self, node) -> None:
+        if not isinstance(node, dict) or node.get("nodeId") is None or \
+                str(node["nodeId"]) in self.nodes:
+            return
+        if len(self.nodes) >= MAX_AX_SOURCE_NODES:
+            self.partial = True
+            return
+        self.nodes[str(node["nodeId"])] = node
+
+    def children(self, node: dict) -> list:
+        return [self.nodes[item] for item in map(str, node.get("childIds") or [])
+                if item in self.nodes]
+
+    def unread(self, node: dict) -> bool:
+        """Whether children of this node are still to be asked for. Those of a
+        text are the lines it was laid out in, which repeat it."""
+        if self.whole or str(node["nodeId"]) in self.asked or \
+                (node.get("role") or {}).get("value") == "StaticText":
+            return False
+        return any(str(item) not in self.nodes for item in node.get("childIds") or [])
+
+    def ahead(self, first: dict, stack: list) -> list:
+        """A node to read and the next ones in the page's order that will need
+        reading too, so that a walk through it asks for many at once."""
+        found = [first]
+        stack = [node for node, _depth in stack]
+        looked = 0
+        while stack and len(found) < AX_CHILD_BATCH and looked < MAX_AX_NODES:
+            node = stack.pop()
+            looked += 1
+            if self.unread(node):
+                found.append(node)
+            else:
+                stack.extend(reversed(self.children(node)))
+        return found
+
+    def leading_to(self, matches) -> set:
+        """The nodes that match, and every node above one of them."""
+        above = {}
+        for node_id, node in self.nodes.items():
+            for item in node.get("childIds") or []:
+                above.setdefault(str(item), []).append(node_id)
+        found = set()
+        climb = [node_id for node_id, node in self.nodes.items() if matches(node)]
+        while climb:
+            node_id = climb.pop()
+            if node_id not in found:
+                found.add(node_id)
+                climb.extend(above.get(node_id) or [])
+        return found
+
+
+class _Sent:
+    """A frame under way to a viewer."""
+
+    __slots__ = ("mark", "size", "at", "marked", "due", "alone")
+
+    def __init__(self, mark, size, at, alone):
+        self.mark = mark
+        self.size = size
+        self.at = at
+        self.marked = 0.0       # when its mark was answered
+        self.due = 0.0          # when its own answer is expected
+        self.alone = alone      # it left with the link free
+
+
+class _Pace:
+    """When the next frame may leave for one viewer.
+
+    A socket takes frames long before its link has carried them: the network
+    buffers between here and the console hold megabytes, so a link slower than
+    the page paints would show it seconds late. Every frame therefore follows
+    a small mark, and the console answers both as they arrive. The mark's
+    answer is the round trip, the time from it to the frame's the link's rate,
+    and the next frame leaves when the last one is about to be through: the
+    link stays busy and what it carries is the newest picture. A console that
+    answers no mark is sent every frame, as fast as its socket takes them."""
+
+    def __init__(self):
+        self.answered = False
+        self.serial = 0
+        self.flight = collections.deque(maxlen=PACE_FLIGHT)     # oldest first
+        self.rates = collections.deque(maxlen=PACE_RATES)       # bytes a second
+        self.rate = 0.0
+        self.trips = collections.deque()    # (when, seconds), quickest first
+        self.measured = 0.0                 # when a round trip was last taken
+        self.through = 0.0                  # when the last frame was answered
+
+    def trip(self) -> float:
+        return self.trips[0][1] if self.trips else 0.0
+
+    def _schedule(self) -> None:
+        free = self.through
+        for frame in self.flight:
+            free = max(free, frame.marked or frame.at + self.trip()) + \
+                (frame.size / self.rate if self.rate else 0.0)
+            frame.due = free
+
+    def sent(self, size: int, now: float) -> int:
+        """A frame leaves; the mark to send ahead of it."""
+        self.serial += 1
+        alone = not self.flight or (
+            self.answered and bool(self.trips) and
+            self.flight[-1].due <= now + self.trip())
+        self.flight.append(_Sent(self.serial, size, now, alone))
+        self._schedule()
+        return self.serial
+
+    def wait(self, now: float):
+        """Seconds until the next frame may leave; None until an answer comes."""
+        if not self.answered or not self.flight:
+            return 0.0
+        if now - self.flight[0].at > PACE_SILENCE:
+            self.flight.clear()
+            return 0.0
+        if not self.rate or (now - self.measured > PACE_TRIP_EVERY and not any(
+                frame.alone and not frame.marked for frame in self.flight)):
+            # A mark on a busy link waits behind the frame before it, so the
+            # round trip is taken by letting what is under way get through,
+            # unless a frame that left with the link free is about to tell.
+            return None
+        trip = self.trip()
+        if now > self.flight[0].due + max(PACE_GRACE, trip / 2):
+            return None     # the link is slower than it was: its answer says how much
+        return max(0.0, self.flight[-1].due - trip - max(PACE_SLACK, trip / 4) - now)
+
+    def answer(self, mark: int, whole: bool, now: float) -> None:
+        """The console received this mark, or the whole frame behind it."""
+        frame = next((item for item in self.flight if item.mark == mark), None)
+        if frame is None:
+            return
+        if not self.answered:
+            # what left before the first answer was read says how long that
+            # took, not how long the link did
+            self.answered = True
+            for item in self.flight:
+                item.size = 0
+                item.alone = False
+        if whole:
+            while self.flight and self.flight[0].mark <= mark:
+                self.flight.popleft()
+            if frame.size and frame.marked:
+                self.rates.append(frame.size / max(0.0005, now - frame.marked))
+                self.rate = sorted(self.rates)[len(self.rates) // 2]
+            self.through = now
+        elif not frame.marked:
+            frame.marked = now
+            trip = now - frame.at
+            if frame.alone and now - self.through > PACE_IDLE:
+                self.measured = now
+                while self.trips and now - self.trips[0][0] > PACE_TRIP_SECONDS:
+                    self.trips.popleft()
+            elif not self.trips or trip >= self.trip():
+                trip = 0.0      # it waited behind a frame
+            if trip > 0:
+                while self.trips and self.trips[-1][1] >= trip:
+                    self.trips.pop()
+                self.trips.append((now, trip))
+        self._schedule()
+
+
 class _Viewer:
     """One websocket watcher. A single sender task per socket keeps writes
-    serialized; frames collapse to the newest under backpressure while small
-    JSON messages stay ordered and bounded."""
+    serialized; frames collapse to the newest under backpressure (_Pace) while
+    small JSON messages stay ordered and bounded."""
 
     def __init__(self, ws, frame_sent=None):
         self.ws = ws
         self.frame_sent = frame_sent
+        self.pace = _Pace()
+        self.pace_timer = None
         self.active = True
         self.frame = None
         self.texts = collections.deque()
@@ -777,18 +972,40 @@ class _Viewer:
                 self.wake.clear()
                 while self.texts:
                     await self.ws.send_str(self.texts.popleft())
+                if self.pace_timer is not None:
+                    self.pace_timer.cancel()
+                    self.pace_timer = None
+                if self.frame is None:
+                    continue
+                wait = self.pace.wait(time.monotonic())
+                if wait is None or wait > 0.001:
+                    # it stays here, where a newer one takes its place
+                    self.pace_timer = asyncio.get_event_loop().call_later(
+                        PACE_SILENCE if wait is None else wait, self.wake.set)
+                    continue
                 frame, self.frame = self.frame, None
-                if frame is not None:
-                    await self.ws.send_bytes(frame)
-                    if self.frame_sent is not None:
-                        self.frame_sent()
+                mark = self.pace.sent(len(frame), time.monotonic())
+                await self.ws.send_str('{"type": "frame_mark", "id": %d}' % mark)
+                await self.ws.send_bytes(frame)
+                if self.frame_sent is not None:
+                    self.frame_sent()
         except asyncio.CancelledError:
             raise
         except Exception:
             pass
 
+    def answer(self, data: dict) -> None:
+        """The console has received a frame's mark, or the frame itself."""
+        mark = data.get("id")
+        if type(mark) is int:
+            self.pace.answer(mark, data.get("type") == "frame_ack", time.monotonic())
+            self.wake.set()
+
     def close(self) -> bool:
         self.cancel_cursor()
+        if self.pace_timer is not None:
+            self.pace_timer.cancel()
+            self.pace_timer = None
         dropped = self.frame is not None
         self.frame = None
         self.closed = True
@@ -992,6 +1209,7 @@ class Manager:
         self.agent_network_failures = collections.deque(maxlen=MAX_DIAGNOSTIC_ENTRIES)
         self.agent_network_requests = {}
         self.agent_lifecycle = {"domcontentloaded": 0, "load": 0}
+        self.agent_page_moved = None
         self.agent_tools_active = False
         self.agent_domain_session = ""
         self.idle_task = None
@@ -1342,6 +1560,34 @@ class Manager:
         finally:
             self.pending.pop(mid, None)
 
+    async def _call_each(self, method: str, each: list, session: str = "",
+                         timeout: float = CALL_TIMEOUT) -> list:
+        """One command for each of these parameters, written at once. The
+        answers in the same order; None for one refused or not in time."""
+        if not self.running or self.write_transport is None:
+            raise BrowserError("browser is not running")
+        loop = asyncio.get_event_loop()
+        waiting = {}
+        batch = []
+        for params in each:
+            self.next_id += 1
+            waiting[self.next_id] = loop.create_future()
+            message = {"id": self.next_id, "method": method, "params": params}
+            if session:
+                message["sessionId"] = session
+            batch.append(json.dumps(message).encode("utf-8") + b"\0")
+        if not batch:
+            return []
+        self.pending.update(waiting)
+        try:
+            self.write_transport.write(b"".join(batch))
+            await asyncio.wait(list(waiting.values()), timeout=timeout)
+        finally:
+            for mid in waiting:
+                self.pending.pop(mid, None)
+        return [fut.result() if fut.done() and fut.exception() is None else None
+                for fut in waiting.values()]
+
     def _clear_agent_diagnostics(self) -> None:
         self.agent_console.clear()
         self.agent_network_failures.clear()
@@ -1454,6 +1700,7 @@ class Manager:
                 event_session == self.page_session:
             key = "domcontentloaded" if method == "Page.domContentEventFired" else "load"
             self.agent_lifecycle[key] += 1
+            self._agent_wake()
             self.agent_file_chooser = None
             if key == "load":
                 self._set_loading(False)
@@ -1484,6 +1731,7 @@ class Manager:
             return
         if method == "Page.navigatedWithinDocument" and \
                 event_session == self.page_session:
+            self._agent_wake()
             self._set_loading(False)
             self._arm_store_sync(STORE_SYNC_DELAY)
             return
@@ -1606,6 +1854,7 @@ class Manager:
                 self.nav["url"] = info.get("url", self.nav["url"])
                 self.nav["title"] = info.get("title", self.nav["title"])
                 if url_changed or title_changed:
+                    self._agent_wake()
                     self._schedule_nav_refresh()
                 if url_changed:
                     self._schedule_visual_refresh()
@@ -1693,10 +1942,6 @@ class Manager:
                 await self.apply_color_scheme()
             except BrowserError:
                 pass   # a rendering hint is never worth failing an attach over
-            try:
-                await self.call("Accessibility.enable", session=session)
-            except BrowserError:
-                pass
             if previous_session and previous_session != session:
                 self._fire("Target.detachFromTarget", {"sessionId": previous_session})
             self.main_frame = ""
@@ -1719,7 +1964,7 @@ class Manager:
             self.nav["url"] = info.get("url", "about:blank")
             self.nav["title"] = info.get("title", "")
             if self._has_active_viewers():
-                await self._start_screencast()
+                await self._resume_screencast()
                 await self._send_fresh_frame()
             await self._refresh_nav()
 
@@ -1807,7 +2052,7 @@ class Manager:
                             log.debug("Browser %s screencast restart deferred: %s",
                                       self.browser_id, exc)
             self._broadcast_json({"type": "frame_meta", **self.frame_meta})
-            if not await self._send_fresh_frame():
+            if not await self._send_fresh_frame() or not self.screencasting:
                 self._schedule_visual_refresh()
         except asyncio.CancelledError:
             raise
@@ -1854,6 +2099,14 @@ class Manager:
     async def _start_screencast(self) -> None:
         async with self.screencast_lock:
             await self._start_screencast_locked()
+
+    async def _resume_screencast(self) -> None:
+        """Start the stream for a viewer. Chromium refuses while it exchanges
+        one page for the next, and is then asked again in a moment."""
+        try:
+            await self._start_screencast()
+        except BrowserError:
+            self._schedule_visual_refresh(0.1)
 
     async def _stop_screencast_locked(self) -> None:
         if not self.screencasting:
@@ -1923,12 +2176,18 @@ class Manager:
 
     async def _recover_visual_stream(self, marker: int, session: str,
                                      delay: float) -> None:
-        """Provide a fresh frame first; restart only a genuinely broken stream."""
+        """Provide a fresh frame first; restart only a genuinely broken stream,
+        or one that never started."""
         task = asyncio.current_task()
+
+        def silent() -> bool:
+            return self.running and self._has_active_viewers() and \
+                self.page_session == session and \
+                (self.frame_sequence == marker or not self.screencasting)
+
         try:
             await asyncio.sleep(max(0.05, float(delay)))
-            if not self.running or not self._has_active_viewers() or \
-                    self.page_session != session or self.frame_sequence != marker:
+            if not silent():
                 return
             repair = self.viewport_repair_task
             if repair is not None and repair is not task and not repair.done():
@@ -1936,15 +2195,13 @@ class Manager:
                     await asyncio.shield(repair)
                 except Exception:
                     pass
-            if not self.running or not self._has_active_viewers() or \
-                    self.page_session != session or self.frame_sequence != marker:
+            if not silent():
                 return
-            if await self._send_fresh_frame():
+            if await self._send_fresh_frame() and self.screencasting:
                 return
             log.info("Browser %s recovering a silent screencast", self.browser_id)
             for attempt in range(3):
-                if not self.running or not self._has_active_viewers() or \
-                        self.page_session != session or self.frame_sequence != marker:
+                if not silent():
                     return
                 try:
                     await self._stop_screencast()
@@ -1953,9 +2210,9 @@ class Manager:
                 except BrowserError as exc:
                     log.debug("Browser %s screencast recovery restart skipped: %s",
                               self.browser_id, exc)
-                if self.frame_sequence != marker:
+                if not silent():
                     return
-                if self.page_session == session and await self._send_fresh_frame():
+                if await self._send_fresh_frame() and self.screencasting:
                     return
                 if attempt < 2:
                     await asyncio.sleep(0.5 * (attempt + 1))
@@ -2036,10 +2293,7 @@ class Manager:
                           "cursor_supported": True, **self.nav})
         viewer.send_json(_binding_payload(self))
         viewer.send_json({"type": "frame_meta", **self.frame_meta})
-        try:
-            await self._start_screencast()
-        except BrowserError:
-            pass
+        await self._resume_screencast()
         await self._send_fresh_frame(viewer)
 
     async def set_viewer_active(self, ws, active: bool) -> None:
@@ -2053,10 +2307,7 @@ class Manager:
         if not viewer.active:
             viewer.cancel_cursor()
         if viewer.active:
-            try:
-                await self._start_screencast()
-            except BrowserError:
-                pass
+            await self._resume_screencast()
             await self._send_fresh_frame(viewer)
             await self._refresh_nav()
         elif not self._has_active_viewers():
@@ -2080,6 +2331,10 @@ class Manager:
         if kind == "viewer_active":
             if type(data.get("active")) is bool:
                 await self.set_viewer_active(viewer_ws, data["active"])
+        elif kind in ("frame_mark", "frame_ack"):
+            viewer = self.viewers.get(viewer_ws)
+            if viewer is not None:
+                viewer.answer(data)
         elif kind == "mouse":
             self._dispatch_mouse(data)
         elif kind == "cursor":
@@ -2610,12 +2865,16 @@ class Manager:
         return number
 
     @staticmethod
-    def _ax_value(value) -> str:
+    def _ax_text(value) -> str:
         if isinstance(value, dict):
             value = value.get("value")
         if value is None:
             return ""
-        return re.sub(r"\s+", " ", str(value)).strip()[:300]
+        return re.sub(r"\s+", " ", str(value)).strip()
+
+    @classmethod
+    def _ax_value(cls, value) -> str:
+        return cls._ax_text(value)[:300]
 
     def _agent_page_text(self, lead: str) -> str:
         title = self.nav.get("title") or "(untitled)"
@@ -2748,6 +3007,19 @@ class Manager:
         self.nav["title"] = state["title"]
         return state
 
+    def _agent_wake(self) -> None:
+        """The document loaded, or the page's address or title changed."""
+        moved, self.agent_page_moved = self.agent_page_moved, None
+        if moved is not None and not moved.done():
+            moved.set_result(None)
+
+    async def _agent_pause(self, seconds: float) -> None:
+        """Between two looks at the page: until the browser says that it
+        moved, or this long for what no event tells."""
+        self.agent_page_moved = asyncio.get_event_loop().create_future()
+        await asyncio.wait([self.agent_page_moved], timeout=max(0.0, seconds))
+        self.agent_page_moved = None
+
     async def _agent_before(self) -> dict:
         """The page before an action, for telling what the action changed: a
         short read, else the identity the node already holds."""
@@ -2873,7 +3145,7 @@ class Manager:
                         spec["timeout_ms"], labels, last.get("title") or "(untitled)",
                         last.get("url") or "about:blank"),
                     last, labels, spec["timeout_ms"])
-            await asyncio.sleep(min(0.1, remaining))
+            await self._agent_pause(min(0.1, remaining))
 
     async def _agent_observe_change(self, before: dict, lifecycle_before: dict,
                                     timeout_ms: int = 600) -> str:
@@ -2905,7 +3177,7 @@ class Manager:
             if remaining <= 0:
                 return ("Input was dispatched; no URL, title, or document-load change "
                         "was observed within {} ms.".format(timeout_ms))
-            await asyncio.sleep(min(0.1, remaining))
+            await self._agent_pause(min(0.1, remaining))
 
     async def _agent_awaited(self, raw, lifecycle_before: dict,
                              previous_url: str) -> str:
@@ -2999,98 +3271,116 @@ class Manager:
         return await self._agent_extras({"text": self._agent_page_text(
             "Reload requested.\nOutcome: " + outcome)}, params, downloads)
 
-    async def _agent_ax_source(self, scope_backend=None) -> tuple:
-        """Fetch a bounded AX graph instead of one unbounded JSON response.
+    async def _agent_ax_open(self, scope_backend, deadline: float) -> tuple:
+        """The page's accessibility tree with only its root read (or the
+        scope's), and that root.
 
-        Modern Chromium exposes a root/children surface which lets Puppy stop
-        at its existing source-node cap. If an older compatible Chromium lacks
-        that surface, retain the full-tree fallback; the CDP reader's oversize
-        isolation turns an excessive fallback into one tool error, never a
-        Browser process loss.
+        Modern Chromium answers for one node's children at a time, which lets
+        Puppy stop where it likes: a large page's tree in one reply can be
+        tens of megabytes. If an older compatible Chromium lacks that, the
+        whole tree is asked for; the CDP reader's oversize isolation turns an
+        excessive one into one tool error, never a Browser process loss.
         """
-        deadline = time.monotonic() + AX_TREE_TIMEOUT
-
-        def remaining() -> float:
-            return max(0.05, deadline - time.monotonic())
-
+        tree = _AxTree(self.page_session)
         try:
             if scope_backend is None:
                 initial = await self.call(
-                    "Accessibility.getRootAXNode", session=self.page_session,
-                    timeout=remaining())
-                candidate = initial.get("node")
-                root = candidate if isinstance(candidate, dict) and \
-                    candidate.get("nodeId") is not None else None
+                    "Accessibility.getRootAXNode", session=tree.session,
+                    timeout=max(0.05, deadline - time.monotonic()))
+                candidates = [initial.get("node")]
             else:
                 initial = await self.call("Accessibility.getPartialAXTree", {
                     "backendNodeId": scope_backend, "fetchRelatives": False,
-                }, session=self.page_session, timeout=remaining())
+                }, session=tree.session,
+                    timeout=max(0.05, deadline - time.monotonic()))
                 candidates = initial.get("nodes") or []
-                root = next((item for item in candidates if isinstance(item, dict) and
-                             item.get("backendDOMNodeId") == scope_backend and
-                             item.get("nodeId") is not None), None)
-                if root is None:
-                    root = next((item for item in candidates
-                                 if isinstance(item, dict) and
-                                 item.get("nodeId") is not None), None)
-            if root is None:
+            candidates = [item for item in candidates if isinstance(item, dict) and
+                          item.get("nodeId") is not None]
+            if not candidates:
                 raise BrowserError("bounded accessibility root was unavailable")
+            root = next((item for item in candidates if scope_backend is not None and
+                         item.get("backendDOMNodeId") == scope_backend), candidates[0])
+            tree.add(root)
+            return tree, [root]
         except BrowserError as exc:
             log.debug("Browser %s bounded AX root unavailable, using full tree: %s",
                       self.browser_id, exc)
             if time.monotonic() >= deadline:
                 raise BrowserError("accessibility snapshot timed out")
-            result = await self.call("Accessibility.getFullAXTree",
-                                     session=self.page_session,
-                                     timeout=remaining())
-            return result.get("nodes") or [], False
+        result = await self.call("Accessibility.getFullAXTree",
+                                 session=tree.session,
+                                 timeout=max(0.05, deadline - time.monotonic()))
+        for node in result.get("nodes") or []:
+            tree.add(node)
+        tree.whole = True
+        nodes = list(tree.nodes.values())
+        if scope_backend is not None:
+            return tree, [node for node in nodes
+                          if node.get("backendDOMNodeId") == scope_backend]
+        children = {str(item) for node in nodes for item in node.get("childIds") or []}
+        return tree, [node for node in nodes
+                      if str(node["nodeId"]) not in children] or nodes[:1]
 
-        nodes = []
-        by_id = {}
-        expand = collections.deque()
+    async def _agent_ax_read(self, tree, parents: list, deadline: float) -> None:
+        """Read the children of these nodes into the tree."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or len(tree.nodes) >= MAX_AX_SOURCE_NODES:
+            tree.partial = True
+            tree.whole = True
+            return
+        tree.asked.update(str(node["nodeId"]) for node in parents)
+        replies = await self._call_each(
+            "Accessibility.getChildAXNodes",
+            [{"id": str(node["nodeId"])} for node in parents],
+            session=tree.session, timeout=remaining)
+        for reply in replies:
+            if reply is None:
+                tree.partial = True
+                continue
+            for child in reply.get("nodes") or []:
+                tree.add(child)
 
-        def add(node) -> bool:
-            if not isinstance(node, dict) or node.get("nodeId") is None:
-                return False
-            node_id = str(node["nodeId"])
-            if node_id in by_id or len(nodes) >= MAX_AX_SOURCE_NODES:
-                return False
-            by_id[node_id] = node
-            nodes.append(node)
-            if node.get("childIds"):
-                expand.append(node_id)
-            return True
-
-        add(root)
-        truncated = False
-        while expand and len(nodes) < MAX_AX_SOURCE_NODES:
-            if time.monotonic() >= deadline:
-                truncated = True
-                break
-            parents = [expand.popleft()
-                       for _ in range(min(AX_CHILD_BATCH, len(expand)))]
-            timeout = remaining()
-            replies = await asyncio.gather(*(self.call(
-                "Accessibility.getChildAXNodes", {"id": parent},
-                session=self.page_session, timeout=timeout)
-                for parent in parents), return_exceptions=True)
-            for reply in replies:
-                if isinstance(reply, Exception):
-                    truncated = True
+    async def _agent_ax_spread(self, tree, roots: list, deadline: float) -> None:
+        """Read the tree level by level, for a search of all of it."""
+        level = collections.deque(roots)
+        seen = set()
+        while level:
+            taken = []
+            parents = []
+            room = max(1, MAX_AX_SOURCE_NODES - len(tree.nodes))
+            while level and len(parents) < AX_SEARCH_BATCH and room > 0:
+                node = level.popleft()
+                if str(node["nodeId"]) in seen:
                     continue
-                children = reply.get("nodes") or []
-                for child in children:
-                    if len(nodes) >= MAX_AX_SOURCE_NODES:
-                        truncated = True
-                        break
-                    add(child)
-        if expand:
-            truncated = True
-        return nodes, truncated
+                seen.add(str(node["nodeId"]))
+                taken.append(node)
+                if tree.unread(node):
+                    parents.append(node)
+                    room -= len(node["childIds"])
+            if parents:
+                await self._agent_ax_read(tree, parents, deadline)
+            for node in taken:
+                level.extend(tree.children(node))
 
     async def _agent_snapshot(self, params: dict, refresh_identity: bool = True) -> dict:
         if refresh_identity:
             await self._agent_refresh_identity()
+        # Chromium keeps the tree up to date with every change of the page for
+        # as long as it is on, which costs a busy page a third of its frames.
+        session = self.page_session
+        try:
+            await self.call("Accessibility.enable", session=session)
+        except BrowserError:
+            pass
+        try:
+            payload = await self._agent_read_page(params)
+        finally:
+            self._fire("Accessibility.disable", session=session)
+        if params.get("include_screenshot") is True:
+            payload.update(await self._agent_screenshot({}, include_text=False))
+        return payload
+
+    async def _agent_read_page(self, params: dict) -> dict:
         query = self._agent_text_argument(params.get("query"), "query", 200).strip()
         max_nodes = int(self._bounded_number(params.get("max_nodes", MAX_AX_NODES),
                                              1, MAX_AX_NODES, "max_nodes"))
@@ -3105,24 +3395,13 @@ class Manager:
             if scope_backend is None:
                 raise BrowserError(
                     "unknown or stale scope_ref {}; take a fresh snapshot".format(scope_ref))
-        raw_nodes, source_truncated = await self._agent_ax_source(scope_backend)
-        nodes = [node for node in raw_nodes[:MAX_AX_SOURCE_NODES]
-                 if isinstance(node, dict) and node.get("nodeId") is not None]
-        by_id = {str(node["nodeId"]): node for node in nodes}
-        children = set()
-        for node in nodes:
-            children.update(str(item) for item in (node.get("childIds") or []))
-        if scope_backend is not None:
-            roots = [node for node in nodes
-                     if node.get("backendDOMNodeId") == scope_backend]
-            if not roots:
-                raise BrowserError(
-                    "scope_ref {} is no longer represented in the page; take a fresh snapshot".
-                    format(scope_ref))
-        else:
-            roots = [node for node in nodes if str(node["nodeId"]) not in children]
-        if not roots and nodes:
-            roots = [nodes[0]]
+        deadline = time.monotonic() + AX_TREE_TIMEOUT
+        tree, roots = await self._agent_ax_open(scope_backend, deadline)
+        if scope_backend is not None and not any(
+                node.get("backendDOMNodeId") == scope_backend for node in roots):
+            raise BrowserError(
+                "scope_ref {} is no longer represented in the page; take a fresh snapshot".
+                format(scope_ref))
 
         interactive_roles = {
             "button", "checkbox", "combobox", "gridcell", "link", "listbox",
@@ -3146,38 +3425,19 @@ class Manager:
         shown = 0
         text_size = sum(len(item) + 1 for item in lines)
         query_folded = query.casefold()
-        match_memo = {}
+        wanted = None
+        if query_folded:
+            await self._agent_ax_spread(tree, roots, deadline)
+            wanted = tree.leading_to(lambda node: any(
+                query_folded in self._ax_text(node.get(key)).casefold()
+                for key in ("role", "name", "value")))
 
-        def node_matches(node):
-            if not query_folded:
-                return True
-            values = (self._ax_value(node.get("role")),
-                      self._ax_value(node.get("name")),
-                      self._ax_value(node.get("value")))
-            return any(query_folded in value.casefold() for value in values if value)
-
-        def subtree_matches(node, visiting=None):
-            node_id = str(node.get("nodeId"))
-            if node_id in match_memo:
-                return match_memo[node_id]
-            visiting = set(visiting or ())
-            if node_id in visiting:
-                return False
-            visiting.add(node_id)
-            matched = node_matches(node)
-            if not matched:
-                matched = any(subtree_matches(by_id[child_id], visiting)
-                              for child_id in map(str, node.get("childIds") or [])
-                              if child_id in by_id)
-            match_memo[node_id] = matched
-            return matched
-
-        def walk(node, depth):
-            nonlocal shown, text_size
-            node_id = str(node.get("nodeId"))
-            if node_id in seen or shown >= max_nodes or text_size >= MAX_AX_TEXT or \
-                    (query_folded and not subtree_matches(node)):
-                return
+        stack = [(node, 0) for node in reversed(roots)]
+        while stack and shown < max_nodes:
+            node, depth = stack.pop()
+            node_id = str(node["nodeId"])
+            if node_id in seen or (wanted is not None and node_id not in wanted):
+                continue
             seen.add(node_id)
             role = self._ax_value(node.get("role")) or "generic"
             role_key = role.lower()
@@ -3213,32 +3473,24 @@ class Manager:
                     if flag_value and flag_value not in ("false", "undefined"):
                         parts.append("{}={}".format(flag, flag_value))
                 line = "  " * min(depth, 12) + "- " + " ".join(parts)
-                if text_size + len(line) + 1 <= MAX_AX_TEXT:
-                    if referable:
-                        self._agent_ref_for(backend_id)
-                    lines.append(line)
-                    text_size += len(line) + 1
-                    shown += 1
-                else:
-                    return
+                if text_size + len(line) + 1 > MAX_AX_TEXT:
+                    tree.partial = True
+                    break
+                if referable:
+                    self._agent_ref_for(backend_id)
+                lines.append(line)
+                text_size += len(line) + 1
+                shown += 1
+            if tree.unread(node):
+                await self._agent_ax_read(tree, tree.ahead(node, stack), deadline)
             child_depth = depth if ignored or not meaningful else depth + 1
-            for child_id in node.get("childIds") or []:
-                child = by_id.get(str(child_id))
-                if child is not None:
-                    walk(child, child_depth)
-
-        for root in roots:
-            walk(root, 0)
-        if source_truncated or len(raw_nodes) > len(nodes) or shown >= max_nodes or \
-                text_size >= MAX_AX_TEXT:
+            stack.extend((child, child_depth) for child in reversed(tree.children(node)))
+        if tree.partial or shown >= max_nodes:
             lines.append("… snapshot truncated; refine it with query or scope_ref")
         if shown == 0:
             lines.append("- No accessible nodes matched." if query else
                          "- No named accessible elements were reported.")
-        payload = {"text": "\n".join(lines)}
-        if params.get("include_screenshot") is True:
-            payload.update(await self._agent_screenshot({}, include_text=False))
-        return payload
+        return {"text": "\n".join(lines)}
 
     async def _agent_screenshot(self, params=None, include_text: bool = True) -> dict:
         params = params or {}
@@ -4667,7 +4919,9 @@ async def h_binding_clear(request: web.Request):
 
 
 async def ws_browser(request: web.Request):
-    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+    # The frames are JPEG: deflating one takes longer than everything else done
+    # to it here and saves a few per cent, and the messages are a line each.
+    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20, compress=False)
     await ws.prepare(request)
     live_websockets.track(request, ws)
     if request.app.get("puppy_snapshot_busy"):

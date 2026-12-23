@@ -29796,6 +29796,7 @@ class BrowserView {
     const ws = new WebSocket(wsUrl(this.tab.bid, path));
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    let frameMark = 0;   // the mark of the frame that comes next
     ws.onopen = () => {
       if (this.closed || sequence !== this.connectionSequence || this.ws !== ws) {
         try { ws.close(); } catch (error) {}
@@ -29814,10 +29815,20 @@ class BrowserView {
       noteRemoteSocketReachable(this.tab.bid);
       const stopping = remoteStoppingMessage(this.tab.bid);
       if (stopping) { this.showDead(stopping, true); return; }
-      if (typeof ev.data !== "string") { this.showFrame(ev.data); return; }
+      if (typeof ev.data !== "string") {
+        /* The node sends the next frame as this one gets here, so a slow link
+           shows the page as it is now, never a queue of what it was. */
+        if (frameMark) this.send({ type: "frame_ack", id: frameMark });
+        frameMark = 0;
+        this.showFrame(ev.data);
+        return;
+      }
       let d = null;
       try { d = JSON.parse(ev.data); } catch (error) { return; }
-      if (d.type === "status") {
+      if (d.type === "frame_mark") {
+        frameMark = d.id;
+        this.send({ type: "frame_mark", id: frameMark });
+      } else if (d.type === "status") {
         if (d.cursor_supported === true) this.cursorSupported = true;
         this.queueCursor();
         this.terminalGone = false;

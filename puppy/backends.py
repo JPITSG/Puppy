@@ -2505,7 +2505,9 @@ async def _proxy_ws(request: web.Request, backend: dict, urls: list,
         await ws_client.close()
         return web.json_response({"error": "Puppy restore in progress"}, status=503)
 
-    ws_server = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 22)
+    # a browser's frames are JPEG, which deflate only delays (browser.ws_browser)
+    ws_server = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 22,
+                                      compress=not tail.startswith("ws/browser/"))
     try:
         await ws_server.prepare(request)
         live_websockets.track(request, ws_server)
