@@ -174,6 +174,13 @@ and restarts; explicit IDs select existing browsers, explicit `new_browser`
 calls allocate another clean instance, and a closed default is replaced on the
 next unqualified call.
 
+`close_browser` closes a browser an agent opened (`BrowserRegistry.agent_close`):
+the chat's current one, or a named one no other chat is linked to. One with the
+origin `user` is refused, whichever chat it is linked to, because its pages and
+sign-ins are the user's. It waits for a call still working in that browser,
+never opens or links one in order to close it, and announces no tab. The user's
+tab stays and says "Closed by the agent".
+
 MCP initialization must not affect the UI; each browser first used in a turn
 broadcasts one ephemeral identified `browser_activity` event so the controller
 inserts its tab beside the chat without taking focus. One oversized NUL-framed
@@ -201,6 +208,10 @@ Closing waits for the browser's process and then its helpers to be gone
 
 Directly verifiable actions avoid the generic navigation grace, scroll reads its
 actual position, and page text is inspected only for explicit text conditions.
+One `scroll` is one wheel event of up to `MAX_AGENT_SCROLL` (1,000,000) of the
+page's own pixels, which Chromium moves in one step at any scale, a phone's
+shrunk page included; a page that ends sooner is reported as moved less than
+asked.
 
 ### What the tools promise
 
@@ -241,6 +252,6 @@ with `eventsEnabled`, retried without it, `_agent_download_began`/`_moved`,
 `DOWNLOAD_NOTICE_MS` is the navigation's result ("started a download instead of
 opening a page"), and any action names a download it started.
 
-The tool list is kept small (18 KB): the actions' `wait_for` names its keys and
+The tool list is kept small (19 KB): the actions' `wait_for` names its keys and
 points at the `wait_for` tool instead of repeating their schema, `browser_id` is
 one short line, and annotations leave MCP's defaults unsaid.

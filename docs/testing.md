@@ -991,8 +991,11 @@ unknown wait keys refused, printable keys typed, an action's screenshot, a busy
 page that answers no script, a URL that downloads, and a size or a phone's
 screen an agent holds: what Chromium is told and when, the pane kept for later,
 taps and swipes, positions on a page shown smaller, a refusal halfway taken back
-and both ways to let go. It launches no real browser, reaches no network, and
-spends no quota.
+and both ways to let go; a scroll of 25,000 pixels in one event and one past the
+page's end; and an agent closing its own chat's browser and a named one, after
+the call still working there, while the user's and another chat's are refused and
+nothing is opened. It launches no real browser, reaches no network, and spends no
+quota.
 
 `python3 tests/console_browser_test.py --browser-size-only` holds a real page at
 a size and on a phone's screen through the console: what the page sees, the

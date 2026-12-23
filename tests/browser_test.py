@@ -428,7 +428,9 @@ while True:
                 TYPED_VALUE = str(params.get("text") or "")
             elif method == "Input.dispatchMouseEvent" and \
                     params.get("type") == "mouseWheel":
-                SCROLL_Y = max(0, SCROLL_Y + float(params.get("deltaY") or 0))
+                # a page of 60,000 pixels
+                SCROLL_Y = min(60000, max(
+                    0, SCROLL_Y + float(params.get("deltaY") or 0)))
         elif method == "Browser.close":
             send({"id": msg.get("id"), "result": {}})
             raise SystemExit(0)
@@ -7450,7 +7452,7 @@ async def main() -> None:
                 listed_tools = listed["result"]["tools"]
                 tool_names = [tool["name"] for tool in listed_tools]
                 assert tool_names[:3] == ["snapshot", "navigate", "screenshot"]
-                assert tool_names[-1] == "new_browser"
+                assert tool_names[-2:] == ["new_browser", "close_browser"]
                 tools = {tool["name"]: tool for tool in listed_tools}
                 assert {"new_browser", "snapshot", "screenshot", "navigate",
                         "resize", "inspect_element", "click", "type", "press", "hover",
@@ -7462,6 +7464,9 @@ async def main() -> None:
                 assert "shared, user-visible" in tools["snapshot"]["description"]
                 assert "shared, user-visible" in tools["navigate"]["description"]
                 assert "additional isolated" in tools["new_browser"]["description"]
+                assert [name for name, tool in tools.items()
+                        if tool["annotations"]["destructiveHint"]] == ["close_browser"]
+                assert "browser_id" in tools["close_browser"]["inputSchema"]["properties"]
                 assert "reported viewport size" in tools["click"]["description"]
                 assert "browser_id" in tools["snapshot"]["inputSchema"]["properties"]
                 assert "browser_id" not in tools["new_browser"]["inputSchema"]["properties"]
@@ -7756,6 +7761,22 @@ async def main() -> None:
                     "Verified: the document scroll position changed" in \
                     fast_scroll["result"]["content"][0]["text"]
 
+                # one call goes as far as the page does and says where it stopped
+                far_scroll = await mcp_request(mcp, 157, "tools/call", {
+                    "name": "scroll", "arguments": {"delta_y": 25000}})
+                assert read_lines("input.jsonl")[-1]["params"]["deltaY"] == 25000
+                assert "changed to (0, 25360)\n" in \
+                    far_scroll["result"]["content"][0]["text"], far_scroll
+                to_end = await mcp_request(mcp, 158, "tools/call", {
+                    "name": "scroll", "arguments": {"delta_y": 1000000}})
+                assert "changed to (0, 60000), less than asked; it may be at its limit" in \
+                    to_end["result"]["content"][0]["text"], to_end
+                too_far = await mcp_request(mcp, 159, "tools/call", {
+                    "name": "scroll", "arguments": {"delta_y": -1000001}})
+                assert too_far["result"]["isError"] is True and \
+                    "between -1000000 and 1000000" in \
+                    too_far["result"]["content"][0]["text"], too_far
+
                 # a phone's screen, a tap on it, and back to the tab's own size
                 assert not tools["resize"]["annotations"]["readOnlyHint"], \
                     "it changes what the user sees"
@@ -8041,6 +8062,48 @@ async def main() -> None:
                     "name": "snapshot", "arguments": {"browser_id": closed_id}})
                 assert missing["result"]["isError"] is True, missing
                 assert "closed or unknown" in missing["result"]["content"][0]["text"]
+
+                # An agent closes what an agent opened, and nothing else: not
+                # the user's browser it was pointed at, not another chat's. It
+                # opens no browser and no tab to do so.
+                announced = len(session_capture.messages)
+                users, _ = await call_text(160, "close_browser", error=True)
+                assert "The user opened Browser {}".format(first_id) in users, users
+                assert registry.get(first_id).owner_session == agent_sid
+                await registry.bind(agent_id, handoff_sid)
+                others, _ = await call_text(
+                    161, "close_browser", {"browser_id": agent_id}, error=True)
+                assert "belongs to another chat" in others, others
+                await registry.bind(agent_id, None)
+                closed_text, _ = await call_text(
+                    162, "close_browser", {"browser_id": agent_id})
+                assert closed_text == "Closed Browser {}.".format(agent_id), closed_text
+                assert registry.records[agent_id]["closed_at"] and \
+                    not agent_instance.running
+                gone, _ = await call_text(
+                    163, "close_browser", {"browser_id": agent_id}, error=True)
+                assert "closed or unknown" in gone, gone
+                assert registry.bindings[agent_sid] == first_id, "the chat keeps its own"
+                assert len(session_capture.messages) == announced
+                # without an ID it is the chat's current one, once a call still
+                # working there is done
+                current = await registry.bind(replacement_id, agent_sid)
+                await current.agent_lock.acquire()
+                closing = asyncio.ensure_future(call_text(164, "close_browser"))
+                await asyncio.sleep(0.3)
+                assert not closing.done() and current.running
+                current.agent_lock.release()
+                current_text, _ = await closing
+                assert current_text == (
+                    "Closed Browser {}. The next browser call without a browser_id "
+                    "opens a fresh one.".format(replacement_id)), current_text
+                live = set(registry.instances)
+                nothing, _ = await call_text(165, "close_browser", error=True)
+                assert "no open browser" in nothing, nothing
+                assert set(registry.instances) == live, "nothing is opened to be closed"
+                await call_text(166, "snapshot")
+                assert len(set(registry.instances) - live) == 1, "the next call opens one"
+                await call_text(167, "snapshot", {"browser_id": first_id})
 
                 # A subprocess from a completed/replaced turn cannot keep
                 # driving any browser even if the next turn is running.

@@ -985,7 +985,8 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   toolset for the same browser: navigate, snapshot the accessibility tree,
   click, type, hover, press, scroll, select, check, screenshot, switch pages,
   set the screen size, read console messages and network failures, upload one of
-  the session's own attachments into a file input, and inspect downloads. A page
+  the session's own attachments into a file input, and inspect downloads. It can
+  close a browser an agent opened; the ones you open are yours to close. A page
   normally takes the size of its tab. The agent can hold it at another size, or
   put it on a phone's screen (390 × 844 unless it asks for another), where
   sites see a phone's browser and touch: its clicks are taps, your mouse is a

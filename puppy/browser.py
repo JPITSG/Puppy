@@ -106,6 +106,7 @@ AX_CHILD_BATCH = 32            # nodes read at a time to show a page
 AX_SEARCH_BATCH = 256          # and to search all of it
 MAX_WAIT_MS = 30000
 MAX_AGENT_WAIT_BUDGET_MS = 55000
+MAX_AGENT_SCROLL = 1000000     # one wheel event moves the page the whole way
 ACTION_NAV_OBSERVE_MS = 350
 # The page's state before an action is a reference point, not the action:
 # a page busy in a script or between documents answers late or never, and
@@ -4109,8 +4110,10 @@ class Manager:
     async def _agent_scroll(self, params: dict) -> dict:
         before = await self._agent_before()
         lifecycle = dict(self.agent_lifecycle)
-        dx = self._bounded_number(params.get("delta_x", 0), -2000, 2000, "delta_x")
-        dy = self._bounded_number(params.get("delta_y"), -2000, 2000, "delta_y")
+        dx = self._bounded_number(params.get("delta_x", 0), -MAX_AGENT_SCROLL,
+                                  MAX_AGENT_SCROLL, "delta_x")
+        dy = self._bounded_number(params.get("delta_y"), -MAX_AGENT_SCROLL,
+                                  MAX_AGENT_SCROLL, "delta_y")
         if dx == 0 and dy == 0:
             raise BrowserError("scroll requires a non-zero delta_x or delta_y")
         scale = await self._agent_page_scale()
@@ -4129,6 +4132,10 @@ class Manager:
         if moved:
             verification = "the {} scroll position changed to {}".format(
                 scroll_after["target"], position)
+            # the page's own pixels at every scale, a phone's shrunk page too
+            if any(abs(scroll_after[axis] - scroll_before[axis]) < abs(asked) - 1
+                   for axis, asked in (("x", dx), ("y", dy))):
+                verification += ", less than asked; it may be at its limit"
         else:
             verification = ("the {} scroll position remained at {}; it may already be "
                             "at its limit").format(scroll_after["target"], position)
@@ -4906,6 +4913,36 @@ class BrowserRegistry:
                 _safe_remove_instance_storage, browser_id)
         _state_changed()
         return True
+
+    async def agent_close(self, session_id: int, requested_id=None) -> tuple:
+        """Close a browser an agent opened, for the chat that uses it: its ID
+        and whether it was the chat's own. Never opens or rebinds one, and never
+        closes what the user opened or what another chat works in."""
+        session_id = self._normalize_owner(session_id)
+        if requested_id is not None and str(requested_id).strip() != "":
+            browser_id = normalize_browser_id(requested_id)
+        else:
+            browser_id = self.bindings.get(session_id)
+            if not browser_id:
+                raise BrowserError("This chat has no open browser to close")
+        instance = self.get(browser_id)
+        # a call still working in that browser finishes first
+        async with instance.agent_lock:
+            if instance.closed:
+                raise BrowserError("Browser {} is already closed".format(browser_id))
+            if instance.origin != "agent":
+                raise BrowserError(
+                    "The user opened Browser {}, so it is theirs to close".format(browser_id))
+            if instance.owner_session not in (None, session_id):
+                raise BrowserError("Browser {} belongs to another chat".format(browser_id))
+            current = instance.owner_session is not None
+            # a caller that gives up must not leave a browser half closed
+            closing = asyncio.ensure_future(self.close(browser_id, "Closed by the agent"))
+            self.background_tasks.add(closing)
+            closing.add_done_callback(self.background_tasks.discard)
+            if not await asyncio.shield(closing):
+                raise BrowserError("Browser {} is already closed".format(browser_id))
+        return browser_id, current
 
     async def stop(self, reason: str) -> None:
         instances = list(self.instances.values())

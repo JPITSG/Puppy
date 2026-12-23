@@ -42,7 +42,10 @@ TOOL_INSTRUCTIONS = (
     "(an explicit request for a fresh instance). Otherwise omit browser_id: Puppy "
     "opens one fresh, isolated browser for this session and keeps using it "
     "across turns. Call new_browser only when the user explicitly asks for "
-    "another browser. If the current browser was closed, the next unqualified "
+    "another browser. close_browser ends one an agent opened, when the user "
+    "asks or it is no longer needed, not as a matter of course at the end of a "
+    "turn; the user's own browsers are theirs to close. If the current browser "
+    "was closed, the next unqualified "
     "tool call automatically opens a fresh replacement. An agent-created tab "
     "appears beside its chat without taking focus. The user sees and can "
     "interact with the same browser. Its profile may contain private or "
@@ -82,7 +85,7 @@ _BROWSER_ID = {
 
 
 def _tool(name, description, properties=None, required=None, read_only=False,
-          browser_target=True):
+          browser_target=True, destructive=False):
     properties = dict(properties or {})
     if browser_target:
         properties["browser_id"] = dict(_BROWSER_ID)
@@ -96,7 +99,8 @@ def _tool(name, description, properties=None, required=None, read_only=False,
         "inputSchema": schema,
         # MCP's defaults say the rest: open world, and not idempotent unless
         # it only looks
-        "annotations": dict({"readOnlyHint": bool(read_only), "destructiveHint": False},
+        "annotations": dict({"readOnlyHint": bool(read_only),
+                             "destructiveHint": bool(destructive)},
                             **({"idempotentHint": True} if read_only else {})),
     }
 
@@ -258,7 +262,8 @@ TOOLS = [
         required=["ref", "checked"]),
     _tool(
         "scroll",
-        "Scroll the viewport by pixels; positive is down or right.",
+        "Scroll the viewport by up to 1,000,000 of the page's pixels at once; "
+        "positive is down or right, and it stops at the page's end.",
         {**{"delta_y": {"type": "number"},
             "delta_x": {"type": "number", "default": 0}}, **_action_options()},
         required=["delta_y"]),
@@ -311,6 +316,11 @@ TOOLS = [
         "Open an additional isolated browser as this chat's current one, only "
         "when asked, e.g. by a \"@New browser\" mention.",
         browser_target=False),
+    _tool(
+        "close_browser",
+        "Close a browser an agent opened, for good: its pages, sign-ins and "
+        "downloads go with it. One the user opened is refused.",
+        destructive=True),
 ]
 
 _server = None
@@ -479,6 +489,16 @@ async def _dispatch(request: dict) -> dict:
             "file_mtime_ns": int(getattr(
                 info, "st_mtime_ns", int(info.st_mtime * 1000000000))),
         })
+    if method == "close_browser":
+        # no tab is announced for a browser that is about to be gone
+        try:
+            closed_id, current = await browser.manager().agent_close(
+                session_id, requested_id)
+        except browser.BrowserError as exc:
+            raise BrowserAgentError(str(exc))
+        return {"text": "Closed Browser {}.{}".format(
+            closed_id, " The next browser call without a browser_id opens a fresh one."
+            if current else "")}
     try:
         instance = await browser.manager().agent_browser(
             session_id, requested_id=requested_id, fresh=(method == "new_browser"))
