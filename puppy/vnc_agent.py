@@ -67,7 +67,9 @@ TOOL_INSTRUCTIONS = (
     "left; to click a place measured in a reduced picture, pass coordinates "
     "image with the position as you measured it in your last picture. batch "
     "sends a few known steps (click a field, type, Tab, type, Enter) in one "
-    "call. click is also a tap (count 2 double, 3 triple), drag is "
+    "call, with a wait between them where a menu, dialog or page has to open "
+    "first; a wait that runs out ends the batch there. click is also a tap "
+    "(count 2 double, 3 triple), drag is "
     "also a swipe, and scroll turns the wheel where the pointer is, in "
     "clicks of one notch (1-50). Keyboard input is type for literal text and "
     "press for one key or shortcut: Enter, Tab, Escape, ArrowDown, F2, minus, "
@@ -201,10 +203,20 @@ _COORDINATES = {
                     "them in it - Puppy scales and offsets them."),
 }
 # A batch is a short run of input with no picture between its steps: a form
-# filled in, a menu walked. It is bounded so one call stays one action.
+# filled in, a menu walked, a dialog opened and answered. It is bounded so one
+# call stays one action: drags, pauses and waits together, and the whole call
+# with its picture's wait, which has to end before any engine gives the call up.
 BATCH_ACTIONS = 10
-BATCH_TIME_MS = 20000
-_BATCH_KINDS = ("move", "click", "drag", "scroll", "type", "press", "pause")
+BATCH_TIME_MS = 30000
+BATCH_CALL_MS = 50000
+_BATCH_KINDS = ("move", "click", "drag", "scroll", "type", "press", "pause",
+                "wait")
+# What makes something happen: a wait looks for changes after the last of these.
+_BATCH_CAUSES = ("click", "drag", "scroll", "type", "press")
+# Before such a step the screen still draws what came before it - typed text, the
+# pointer leaving one place for another, what lies under it lighting up - and
+# that is not the change waited for: quiet needed, and allowed at most, in ms.
+BATCH_ECHO_MS = (100, 400)
 
 _MODIFIERS = {
     "type": "array", "maxItems": 4,
@@ -379,16 +391,21 @@ TOOLS = [
         "Send a short run of input in one call, in order, with no picture "
         "between the steps: click a field, type, press Tab, type, press "
         "Enter. Each step is an object naming its action - move, click, "
-        "drag, scroll, type, press, or pause (ms) - with that tool's own "
-        "arguments. Every step is checked before the first is sent; use it "
-        "only where you already know where each step lands, and look at the "
-        "result through screenshot.",
+        "drag, scroll, type, press, wait, or pause (ms) - with that tool's "
+        "own arguments. Put a wait where a menu, dialog or page has to open "
+        "before the next step: it goes on once its region has changed since "
+        "the step before it and settled. If that does not happen in time the "
+        "batch ends there, and the result says which steps were not sent. "
+        "Every step is checked before the first is sent; use it only where "
+        "you already know where each step lands, and look at the result "
+        "through screenshot.",
         {
             "actions": {
                 "type": "array", "minItems": 1, "maxItems": BATCH_ACTIONS,
-                "description": ("Up to {} steps; drags and pauses together "
-                                "at most {} s.").format(BATCH_ACTIONS,
-                                                        BATCH_TIME_MS // 1000),
+                "description": ("Up to {} steps; drags, pauses and waits "
+                                "(their timeout_ms) together at most {} "
+                                "s.").format(BATCH_ACTIONS,
+                                             BATCH_TIME_MS // 1000),
                 "items": {
                     "type": "object", "required": ["action"],
                     "properties": {
@@ -411,6 +428,31 @@ TOOLS = [
                         "key": {"type": "string", "maxLength": 40},
                         "ms": {"type": "integer", "minimum": 0, "maximum": 5000,
                                "description": "pause: how long."},
+                        "region": {
+                            "type": "object",
+                            "description": (
+                                "wait: the part to watch. Name where the "
+                                "awaited thing shows, as a button's pressed "
+                                "look is a change too. Default: the region of "
+                                "your last picture; {} is the whole screen."),
+                            "properties": {
+                                "x": {"type": "integer", "minimum": 0},
+                                "y": {"type": "integer", "minimum": 0},
+                                "width": {"type": "integer", "minimum": 1},
+                                "height": {"type": "integer", "minimum": 1}},
+                            "additionalProperties": False},
+                        "until": {
+                            "type": "string", "enum": ["change", "stable"],
+                            "description": (
+                                "wait: change (the default) for a change since "
+                                "the step before it, then quiet; stable for "
+                                "quiet only, changed or not.")},
+                        "quiet_ms": {"type": "integer", "minimum": 0,
+                                     "maximum": 5000,
+                                     "description": "wait: default 500."},
+                        "timeout_ms": {"type": "integer", "minimum": 0,
+                                       "maximum": 30000,
+                                       "description": "wait: default 5000."},
                         "coordinates": _COORDINATES,
                     },
                     "additionalProperties": False,
@@ -852,15 +894,14 @@ def _picture_limits(value):
     return longest, pixels, short
 
 
-def _on_screen(instance, view: dict, method: str, arguments: dict, mode) -> tuple:
-    """A pointer action's arguments in screen pixels: as given, or measured
-    in the last picture this chat received of the screen. Answers them and
-    a note naming the picture's positions."""
+def _measured_in(instance, view: dict, mode):
+    """The picture that image coordinates were measured in, as (its size, the
+    region it shows, its reduction), or None for coordinates of the screen."""
     mode = "screen" if mode is None else mode
     if mode not in ("screen", "image"):
         raise VncAgentError("coordinates must be screen or image")
-    if mode == "screen" or method not in _POINTS:
-        return arguments, ""
+    if mode == "screen":
+        return None
     picture = view.get("image")
     if not picture:
         raise VncAgentError("coordinates image needs a picture of this screen "
@@ -870,8 +911,19 @@ def _on_screen(instance, view: dict, method: str, arguments: dict, mode) -> tupl
             "the screen is {}x{} now, not the {}x{} of your last picture: take "
             "a new screenshot".format(instance.width, instance.height,
                                       *(view.get("screen") or (0, 0))))
-    left, top, width, height = view["region"]
-    step = int(view.get("step") or 1)
+    return picture, view["region"], int(view.get("step") or 1)
+
+
+def _on_screen(instance, view: dict, method: str, arguments: dict, mode) -> tuple:
+    """A pointer action's arguments in screen pixels: as given, or measured
+    in the last picture this chat received of the screen. Answers them and
+    a note naming the picture's positions."""
+    if mode == "image" and method not in _POINTS:
+        return arguments, ""
+    measured = _measured_in(instance, view, mode)
+    if measured is None:
+        return arguments, ""
+    picture, (left, top, width, height), step = measured
     out = dict(arguments)
     seen = []
     for across, down in _POINTS[method]:
@@ -922,9 +974,42 @@ def _check_input(instance, method: str, arguments: dict) -> None:
         vnc._agent_count(arguments.get("count"), vnc.AGENT_MAX_CLICKS, "count")
 
 
-def _batch_steps(instance, view: dict, arguments: dict) -> list:
+def _batch_wait(instance, view: dict, step: dict, mode, watched, where: str) -> dict:
+    """A batch's wait: the region it watches, what for and how long."""
+    from puppy import vnc
+    known = {key: value for key, value in _PROPERTIES["wait"].items()
+             if key not in ("screenshot", "screen_id")}
+    known["coordinates"] = None
+    step = _rename("wait", step, known, _ALIASES["wait"], where)
+    until = step.get("until", "change")
+    if until not in vnc.AGENT_WAIT_MODES:
+        raise VncAgentError("until must be change or stable; for a fixed time "
+                            "use pause")
+    mode = step.get("coordinates", mode)
+    region = step.get("region")
+    measured = _measured_in(instance, view,
+                            mode if region or mode != "image" else None)
+    if region is not None:
+        if measured is not None:
+            picture, (left, top, width, height), scale = measured
+            x, y, across, down = vnc._agent_region(region, *picture)
+            if (region.get("x") or 0) >= picture[0] or \
+                    (region.get("y") or 0) >= picture[1]:
+                raise VncAgentError("the region starts outside your last picture, "
+                                    "which is {}x{}".format(*picture))
+            region = {"x": left + x * scale, "y": top + y * scale,
+                      "width": min(across * scale, width - x * scale),
+                      "height": min(down * scale, height - y * scale)}
+        watched = _region_tuple(instance, region)
+    return {"region": watched, "until": until,
+            "quiet": _whole(step.get("quiet_ms"), "quiet_ms", 0, 5000, 500),
+            "timeout": _whole(step.get("timeout_ms"), "timeout_ms", 0, 30000, 5000)}
+
+
+def _batch_steps(instance, view: dict, arguments: dict, watched=None) -> list:
     """A batch's steps as (action, screen-pixel arguments, note), every one
-    checked before the first is sent."""
+    checked before the first is sent. A wait that names no region watches
+    ``watched``."""
     from puppy import vnc
     actions = arguments.get("actions")
     if not isinstance(actions, list) or not actions:
@@ -951,6 +1036,11 @@ def _batch_steps(instance, view: dict, arguments: dict) -> list:
                 spent += ms
                 steps.append((kind, {"ms": ms}, ""))
                 continue
+            if kind == "wait":
+                step = _batch_wait(instance, view, step, default, watched, where)
+                spent += step["timeout"]
+                steps.append((kind, step, ""))
+                continue
             known = {key: value for key, value in _PROPERTIES[kind].items()
                      if key not in ("screenshot", "screen_id")}
             aliases = dict(_ALIASES.get(kind, {}))
@@ -966,9 +1056,113 @@ def _batch_steps(instance, view: dict, arguments: dict) -> list:
             spent += _whole(step.get("duration_ms"), "duration_ms", 0, 5000, 250)
         steps.append((kind, step, seen))
     if spent > BATCH_TIME_MS:
-        raise VncAgentError("a batch's drags and pauses take at most {} s; these "
-                            "take {:.1f} s".format(BATCH_TIME_MS // 1000, spent / 1000.0))
+        raise VncAgentError("a batch's drags, pauses and waits take at most {} s; "
+                            "these may take {:.1f} s".format(
+                                BATCH_TIME_MS // 1000, spent / 1000.0))
     return steps
+
+
+def _batch_causes(steps: list) -> dict:
+    """For each step whose effect a wait looks for, that wait: the last step
+    before it, after any earlier wait, that makes something happen, or failing
+    that the last that moved the pointer. Steps count from 1."""
+    causes = {}
+    cause = move = None
+    for index, (kind, step, _note) in enumerate(steps, 1):
+        if kind in _BATCH_CAUSES:
+            cause = index
+        elif kind == "move":
+            move = index
+        elif kind == "wait":
+            if cause or move:
+                causes[cause or move] = step
+            cause = move = None
+    return causes
+
+
+async def _run_batch(instance, steps: list, seen, running) -> dict:
+    """Send a batch's steps in order, for as long as every wait among them is
+    met and the turn is ``running``. ``seen`` is the update this chat's last
+    picture showed, for a wait that comes before any input.
+
+    Answers what was done (``lines``), why it ended early (``ended``), whether
+    nothing was sent since the last wait (``settled``), and what a picture of
+    the result needs: the update and pointer positions its steps started from,
+    what was already moving then, and when the last was sent.
+    """
+    from puppy import vnc
+    size = (instance.width, instance.height)
+    causes = _batch_causes(steps)
+    lines = []
+    out = {"lines": lines, "ended": "", "settled": False,
+           "since": instance.frame_seq, "points": [instance.pointer],
+           "moving": instance.moving(), "acted": None}
+    since = instance.frame_seq if seen is None else seen
+    moving = out["moving"]
+    before = since              # the update the last input was sent at
+
+    def unsent(first: int) -> str:
+        return "step {} was not sent".format(first) if first == len(steps) else \
+            "steps {}-{} were not sent".format(first, len(steps))
+
+    for index, (kind, step, note) in enumerate(steps, 1):
+        if not running():
+            raise VncAgentError("this turn is no longer running, so {}".format(
+                unsent(index)))
+        try:
+            if kind == "wait":
+                change = step["until"] == "change"
+                outcome = await instance.watch(
+                    step["region"], step["until"], step["quiet"], step["timeout"],
+                    since=since if change else None, ignore=out["points"],
+                    moving=moving if change else None, acted=out["acted"],
+                    must_change=True)
+                lines.append("{}. Waited. {}".format(index, _watch_text(
+                    outcome, step["until"], step["quiet"], True, step["region"])))
+                out.update(settled=True, acted=None)
+                if index == len(steps):
+                    break
+                if not outcome["stable"]:
+                    out["ended"] = "That wait ran out, so {}.".format(
+                        unsent(index + 1))
+                    break
+                if size != (instance.width, instance.height) and any(
+                        rest[0] in _POINTS or rest[0] == "wait"
+                        for rest in steps[index:]):
+                    out["ended"] = "The screen is {}x{} now, not {}x{}, so {}.".format(
+                        instance.width, instance.height, *size, unsent(index + 1))
+                    break
+                continue
+            if kind != "pause":
+                if out["settled"]:
+                    out.update(settled=False, since=instance.frame_seq,
+                               points=[instance.pointer], moving=instance.moving())
+                wait = causes.get(index)
+                if wait is not None:
+                    if wait["until"] == "change":
+                        if kind in _POINTS and kind != "move" and instance.pointer != \
+                                instance._agent_point(step["x"], step["y"]):
+                            before = instance.frame_seq
+                            out["points"].append(
+                                await instance.agent_move(step["x"], step["y"]))
+                            out["acted"] = time.monotonic()
+                        if out["acted"] is not None:
+                            await instance.watch(None, "change", *BATCH_ECHO_MS,
+                                                 since=before, moving=moving,
+                                                 acted=out["acted"])
+                    since, moving = instance.frame_seq, instance.moving()
+                before = instance.frame_seq
+            lines.append("{}. {}".format(index, await _perform(
+                instance, kind, step, out["points"], note)))
+        except vnc.VncError as exc:
+            raise VncAgentError("Step {} ({}) failed: {}. {}".format(
+                index, kind, exc, "Nothing was sent." if index == 1 else
+                "Steps 1-{} were sent, nothing after them.".format(index - 1)
+                if index > 2 else "Step 1 was sent, nothing after it."))
+        out["points"].append(instance.pointer)
+        if kind != "pause":
+            out["acted"] = time.monotonic()
+    return out
 
 
 async def _perform(instance, method: str, arguments: dict, points: list,
@@ -1092,7 +1286,7 @@ async def _dispatch(request: dict) -> dict:
 
 async def _act(instance, session_id: int, turn_id: str, method: str,
                arguments: dict, limits=None) -> dict:
-    from puppy import vnc
+    from puppy import runner, vnc
     manager = vnc.manager()
     head = _screen_line(instance)
     if method == "disconnect":
@@ -1150,19 +1344,22 @@ async def _act(instance, session_id: int, turn_id: str, method: str,
                                vnc.MAX_DIMENSION, vnc.AGENT_IMAGE_DIMENSION)
 
     steps = seen = None
+    started = time.monotonic()
     if method == "batch":
-        steps = _batch_steps(instance, view, arguments)
+        steps = _batch_steps(instance, view, arguments, watched)
     elif method in _POINTS:
         arguments, seen = _on_screen(instance, view, method, arguments,
                                      arguments.pop("coordinates", None))
 
-    if action and picture is not None and until == "change" and \
+    if ((action and picture is not None and until == "change") or
+            any(step[0] == "wait" for step in steps or ())) and \
             not instance._current():
         # Updates had stopped coming: catch up first, so what changes from
         # here on is this action's doing and not the screen's while unwatched.
         await instance.sync(vnc.AGENT_QUICK_SYNC)
     since = instance.frame_seq
     points = [instance.pointer]
+    settled = False
     # What moves without this action does not hold its picture up. Waiting
     # for quiet alone stays strict: that may be what it waits for.
     moving = instance.moving() if action and until == "change" else None
@@ -1172,21 +1369,23 @@ async def _act(instance, session_id: int, turn_id: str, method: str,
     if method == "connect":
         said = "Connected. This chat's tools now use it unless another ID is named."
     elif method == "batch":
-        lines = []
-        for index, (kind, step, note) in enumerate(steps, 1):
-            try:
-                lines.append("{}. {}".format(index, await _perform(
-                    instance, kind, step, points, note)))
-            except vnc.VncError as exc:
-                raise VncAgentError("Step {} ({}) failed: {}. {}".format(
-                    index, kind, exc, "Nothing was sent." if index == 1 else
-                    "Steps 1-{} were sent, nothing after them.".format(index - 1)
-                    if index > 2 else "Step 1 was sent, nothing after it."))
-            points.append(instance.pointer)
-            if kind != "pause":
-                acted = time.monotonic()
-        said = "Ran {} step{}:\n{}".format(len(steps), "" if len(steps) == 1 else "s",
-                                           "\n".join(lines))
+        hub = runner.hub(session_id)
+        ran = await _run_batch(instance, steps, view.get("seq"),
+                               lambda: hub.tool_turn_active(turn_id))
+        since, points, acted = ran["since"], ran["points"], ran["acted"]
+        moving = ran["moving"] if moving is not None else None
+        said = "Ran {}{} step{}:\n{}".format(
+            "{} of ".format(len(ran["lines"])) if ran["ended"] else "", len(steps),
+            "" if len(steps) == 1 else "s",
+            "\n".join(ran["lines"] + ([ran["ended"]] if ran["ended"] else [])))
+        if picture is not None:
+            timeout = min(timeout, max(0, BATCH_CALL_MS - int(
+                (time.monotonic() - started) * 1000)))
+            settled = ran["settled"]
+            if settled:
+                # the wait at the batch's end was the picture's wait too
+                until, moving = "stable", None
+                quiet = quiet if "settle_ms" in picture else 0
     elif action:
         said = await _perform(instance, method, arguments, points, seen or "")
         acted = time.monotonic()
@@ -1207,10 +1406,10 @@ async def _act(instance, session_id: int, turn_id: str, method: str,
         # this chat last looked at the screen.
         outcome = await instance.watch(
             watched, until, quiet, timeout,
-            since=since if action else (
+            since=since if action and not settled else (
                 view.get("seq") if until == "change" else None),
             ignore=points, moving=moving, acted=acted)
-        if action or until == "change" or not outcome["stable"]:
+        if (action and not settled) or until == "change" or not outcome["stable"]:
             said = " ".join(part for part in (
                 said, _watch_text(outcome, until, quiet, action, watched)) if part)
 

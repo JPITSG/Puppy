@@ -232,14 +232,44 @@ taken as what they meant. `press` takes a shortcut written as one key
 steps - click a field, type, Tab, type, Enter - for where the agent already
 knows where each step lands. It takes `actions`, at most `BATCH_ACTIONS` (10)
 objects each naming its `action` (`move`, `click`, `drag`, `scroll`, `type`,
-`press`, or `pause` with `ms`) beside that tool's own arguments and aliases;
-drags and pauses together take at most `BATCH_TIME_MS` (20 s). Every step is
+`press`, `wait`, or `pause` with `ms`) beside that tool's own arguments and
+aliases; drags, pauses and waits (their `timeout_ms`) together take at most
+`BATCH_TIME_MS` (30 s). Every step is
 checked before the first is sent - its arguments, its point on the screen,
 its key, button, direction and counts (`_batch_steps`, `_check_input`) - so a
 refused batch sends nothing; a step that fails once sending began says which
 steps were sent. The text numbers what each step did, and the batch's
 `screenshot` waits for the change the whole run caused. Its quiet counts from
 the last input, so a pause that ends the batch is not waited out twice.
+
+A batch's `wait` stands where a menu, a dialog or a page has to be there before
+the next step. It watches a `region` (default: the one the picture shows) until
+it has changed since the step before the wait and then stayed quiet for
+`quiet_ms` (500), within `timeout_ms` (5000); `until: stable` waits for quiet
+alone. What comes next was meant for what the wait was for, so a wait that runs
+out ends the batch: nothing after it is sent, the text says so
+(`That wait ran out, so steps 3-5 were not sent.`), and a picture asked for is
+taken at once. The batch ends the same way when the screen has changed size and a
+later step names a place on it, and when its turn has ended meanwhile.
+
+Going on too early means typing blind, so a batch's wait is stricter than an
+action's picture about what counts as a change:
+
+- An area painted again as it was does not (`must_change`), however long nothing
+  follows.
+- What the screen still draws from before the step does not. The step a wait
+  looks to is the last before it that clicks, drags, scrolls, types or presses
+  (`_batch_causes`). Before a click, drag or scroll the pointer is moved there
+  first; then the text typed earlier, the pointer's old place and what lights up
+  under it may finish drawing (`BATCH_ECHO_MS`: 100 ms of quiet, 400 ms at most),
+  and only what changes after that counts.
+- What was already moving before the step does not, as for an action's picture.
+
+A wait that comes before any input looks for a change since the chat's last
+picture, like the `wait` tool. A picture after a batch that ends with a wait is
+taken without another one, or after `settle_ms` of quiet where that is given. The
+picture's own wait is cut so that the whole call ends within `BATCH_CALL_MS`
+(50 s), before any engine gives it up.
 
 `read_clipboard` and `set_clipboard` carry text between the agent and the remote
 machine exactly and in full, where a picture shows only what is in sight and
@@ -468,11 +498,13 @@ from `_open_clipboard`, and `_agent_clipboard` refuses by the wire's name.
 ### Batches and picture coordinates
 
 `batch` is a short run of input with no picture between its steps: `actions`, at
-most `BATCH_ACTIONS` (10) objects naming their `action` (an input tool or
-`pause`) beside that tool's own arguments and aliases, drags and pauses together
-at most `BATCH_TIME_MS` (20 s), every step checked (`_batch_steps`,
-`_check_input`) before the first is sent and the steps numbered in the text;
-never let it grow pictures or waits between steps.
+most `BATCH_ACTIONS` (10) objects naming their `action` (an input tool, `wait` or
+`pause`) beside that tool's own arguments and aliases, drags, pauses and waits
+together at most `BATCH_TIME_MS` (30 s), every step checked (`_batch_steps`,
+`_batch_wait`, `_check_input`) before the first is sent and the steps numbered in
+the text. `_run_batch` sends them and is the one place that decides whether to go
+on: never let it send a step after a wait that was not met or once its turn has
+ended, and never let it grow pictures between steps.
 
 The pointer tools and `batch` take `coordinates: image`: a position measured in
 the chat's last picture, which `_on_screen` turns into the middle of the screen

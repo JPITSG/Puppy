@@ -1048,7 +1048,9 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   The agent gets the same screen as a toolset: look at it, move, click or tap,
   drag or swipe, scroll, type, press keys and shortcuts, send a short batch of
   such steps in one call (up to ten: click a field, type, Tab, type, Enter,
-  every step checked before the first is sent), read and set the text on the
+  every step checked before the first is sent, with a wait where a menu, dialog
+  or page has to open first; a wait that runs out ends the batch there, and
+  nothing after it is sent), read and set the text on the
   remote machine's clipboard, wait for the picture to settle
   or to change, and connect or disconnect. The clipboard carries text exactly
   and in full, also what is scrolled out of sight: the agent copies there and

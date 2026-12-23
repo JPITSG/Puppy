@@ -1614,6 +1614,12 @@ async def check_agent_bridge(cert, key, session_id: int) -> None:
         await wait_for(lambda: ("unicode", ord("k"), 1) in server.events, label="typed")
         scrolled = await call("scroll", x=3, y=4, direction="up", clicks=2)
         assert "Scrolled up 2 notch(es) at 3,4." in scrolled["text"], scrolled
+        ended = await call("batch", actions=[
+            {"action": "press", "key": "F5"}, {"action": "wait", "timeout_ms": 200},
+            {"action": "type", "text": "no"}])
+        assert "Ran 2 of 3 steps:" in ended["text"], ended
+        assert "That wait ran out, so step 3 was not sent." in ended["text"], ended
+        assert ("unicode", ord("n"), 1) not in server.events
         for method, params in (("read_clipboard", {}), ("set_clipboard", {"text": "x"})):
             try:
                 await call(method, **params)

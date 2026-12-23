@@ -2222,7 +2222,7 @@ class VncInstance:
 
     async def watch(self, region=None, until: str = "stable", quiet_ms: int = 400,
                     timeout_ms: int = 4000, since=None, ignore=(), moving=None,
-                    acted=None) -> dict:
+                    acted=None, must_change: bool = False) -> dict:
         """Wait on the screen, or on one region of it.
 
         ``stable`` returns once nothing there has changed for ``quiet_ms``.
@@ -2230,7 +2230,8 @@ class VncInstance:
         ``since`` - not merely the pointer drawn where it was or went
         (``ignore``) - and then for quiet. What was already ``moving`` before
         an action does not hold up that quiet, nor does it count as the
-        change; where nothing else changes, any repaint followed by none does.
+        change; where nothing else changes, any repaint followed by none does,
+        unless the caller goes on only once something ``must_change``.
         A blinking text cursor holds up neither. Silence proves quiet only
         once a whole window has passed unanswered, so a budget too short for
         it is not called stable. Quiet counts from ``acted``, when the input
@@ -2277,7 +2278,7 @@ class VncInstance:
             ready = []
             if until == "stable" or own is not None:
                 ready.append(own_at + quiet)
-            if until == "change" and painted:
+            if until == "change" and painted and not must_change:
                 ready.append(painted_at + quiet)
             now = time.monotonic()
             if synced and ready and now >= min(ready):

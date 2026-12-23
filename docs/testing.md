@@ -928,7 +928,10 @@ copy a later paint cannot reach, agent-driven syncs, waits on one region (a
 clock elsewhere, a window longer than its budget, a change the pointer alone
 made, a log that lost track), waits on a busy screen (windows painted again as
 they were, a video that was already playing, motion the action started, a
-blinking text cursor against a counter, a pause that ends a batch), random
+blinking text cursor against a counter, a pause that ends a batch), waits inside
+a batch (what a step caused told from what was still being drawn, the pointer
+put in place first, one that runs out, a screen of another size, a turn or a
+connection that ends, and nothing sent after any of them), random
 updates in several encodings against a plain reference (the framebuffer, a
 viewer's picture rebuilt from its frames, the boxes and cells that claim every
 change), streaming while an agent attends and parking

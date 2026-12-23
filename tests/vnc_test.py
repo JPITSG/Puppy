@@ -1796,6 +1796,160 @@ async def check_agent_moving_screen() -> None:
     print("  agent waits on a moving screen ok")
 
 
+async def check_agent_batch_waits() -> None:
+    """What a batch's wait takes for its step's doing, and what ends it."""
+    server = await StubVncServer(width=400, height=300).start()
+    instance = await connected_instance(server)
+    server.queue(update(rect(0, 0, 400, 300, vnc.ENC_RAW, wire_pixel(5, 5, 5) * 120000)))
+    await wait_for(lambda: instance.frame_seq >= 1, label="first frame")
+    instance.touch()
+
+    def paint(x, y, width, height, value):
+        server.queue(update(rect(x, y, width, height, vnc.ENC_RAW,
+                                 wire_pixel(value, 2, 3) * (width * height))))
+
+    async def reaction(keysym, delay, *what):
+        """The server's answer to a key: what it paints, some time after."""
+        await wait_for(lambda: (True, keysym) in server.key_events, label="the key")
+        await asyncio.sleep(delay)
+        paint(*what)
+
+    async def run(actions, seen=None, view=None, reactions=()):
+        await asyncio.sleep(0.05)               # the last run's keys are in
+        server.key_events.clear()
+        tasks = [asyncio.ensure_future(reaction(*item)) for item in reactions]
+        try:
+            steps = vnc_agent._batch_steps(instance, view or {}, {"actions": actions})
+            return await vnc_agent._run_batch(instance, steps, seen, lambda: True)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    field = {"x": 100, "y": 100, "width": 200, "height": 100}
+    enter = {"action": "press", "key": "Enter"}
+    # Text still being drawn when Enter is sent is not what Enter opened.
+    ran = await run([
+        {"action": "type", "text": "ab"}, enter,
+        {"action": "wait", "region": field, "quiet_ms": 200, "timeout_ms": 3000},
+        {"action": "press", "key": "F1"}], reactions=[
+            (ord("b"), 0.05, 110, 110, 40, 12, 9), (0xFF0D, 0.6, 150, 130, 60, 40, 8)])
+    assert ran["lines"][2].startswith("3. Waited. Changed: 60x40 at 150,130, then"), ran["lines"]
+    assert not ran["ended"] and not ran["settled"] and len(ran["lines"]) == 4
+    # Painted again as it was, or changed elsewhere, is not what was waited for.
+    ran = await run([enter, {"action": "wait", "region": field, "quiet_ms": 100,
+                             "timeout_ms": 500}, enter], reactions=[
+        (0xFF0D, 0.1, 150, 130, 60, 40, 8), (0xFF0D, 0.2, 10, 10, 30, 30, 7)])
+    assert "Nothing changed in the region within" in ran["lines"][1], ran["lines"]
+    assert ran["ended"] == "That wait ran out, so step 3 was not sent." and ran["settled"]
+    # Two waits on one step: both look for what it did.
+    ran = await run([enter, {"action": "wait", "region": field, "quiet_ms": 100},
+                     {"action": "wait", "region": {"x": 320, "y": 20, "width": 60, "height": 60},
+                      "quiet_ms": 100, "timeout_ms": 600}], reactions=[
+        (0xFF0D, 0.1, 150, 130, 60, 40, 11), (0xFF0D, 0.1, 330, 30, 30, 30, 12)])
+    assert "Changed: 30x30 at 330,30" in ran["lines"][2] and not ran["ended"], ran["lines"]
+    # The pointer leaving a place nobody here knew of, or what lights up under
+    # it, is not the click's doing: it is put in its place first, and pressed
+    # once that is drawn.
+    async def pointer():
+        await wait_for(lambda: (0, 30, 250) in server.pointer_events, label="the pointer")
+        await asyncio.sleep(0.05)
+        assert (1, 30, 250) not in server.pointer_events
+        paint(200, 150, 10, 16, 5)
+        paint(10, 230, 170, 60, 77)
+        await wait_for(lambda: (1, 30, 250) in server.pointer_events, label="the press")
+        await asyncio.sleep(0.5)
+        paint(120, 110, 150, 80, 78)
+
+    server.pointer_events.clear()
+    drawing = asyncio.ensure_future(pointer())
+    ran = await run([{"action": "click", "x": 30, "y": 250},
+                     {"action": "wait", "quiet_ms": 200}, enter])
+    await drawing
+    assert "Changed: 150x80 at 120,110, then quiet" in ran["lines"][1], ran["lines"]
+    assert [event[0] for event in server.pointer_events] == [0, 0, 1, 0], server.pointer_events
+    # The first step may wait for what changed since the chat's last picture.
+    seen = instance.frame_seq
+    paint(150, 130, 60, 40, 13)
+    await wait_for(lambda: instance.frame_seq > seen, label="a change")
+    ran = await run([{"action": "wait", "quiet_ms": 50}, enter], seen=seen)
+    assert "Changed: 60x40 at 150,130" in ran["lines"][0] and len(ran["lines"]) == 2
+    ran = await run([{"action": "wait", "quiet_ms": 50, "timeout_ms": 200}, enter],
+                    seen=instance.frame_seq)
+    assert ran["ended"] and not server.key_events, ran
+    # Quiet alone goes on whether or not anything changed, and what never
+    # stops moving there ends it.
+    ran = await run([{"action": "wait", "until": "stable", "quiet_ms": 100}, enter])
+    assert "has been unchanged for 100 ms" in ran["lines"][0] and len(ran["lines"]) == 2
+    ticks = itertools.count()
+
+    async def film():
+        while True:
+            paint(300, 200, 90, 90, 20 + next(ticks) % 200)
+            await asyncio.sleep(0.04)
+
+    playing = asyncio.ensure_future(film())
+    ran = await run([{"action": "wait", "until": "stable", "quiet_ms": 200,
+                      "timeout_ms": 500}, enter])
+    assert "was still changing after" in ran["lines"][0] and ran["ended"], ran
+    # ... while what moved all along is passed over by a wait for a change.
+    instance.motion.extend([int(time.monotonic() / vnc.MOVING_SLOT) - back,
+                            instance._cells((300, 200, 90, 90))] for back in range(8, 0, -1))
+    ran = await run([enter, {"action": "wait", "quiet_ms": 200, "timeout_ms": 2500}, enter],
+                    reactions=[(0xFF0D, 0.3, 20, 100, 60, 40, 14)])
+    assert "Changed: 60x40 at 20,100" in ran["lines"][1] and not ran["ended"], ran
+    playing.cancel()
+    await asyncio.gather(playing, return_exceptions=True)
+    server.updates.clear()
+    await asyncio.sleep(0.1)
+    # What the picture of the result starts from: the steps after the last wait.
+    ran = await run([{"action": "click", "x": 20, "y": 20},
+                     {"action": "wait", "until": "stable", "quiet_ms": 50},
+                     {"action": "click", "x": 350, "y": 20}])
+    assert ran["points"] == [(20, 20), (350, 20)] and ran["acted"], ran
+    ran = await run([enter, {"action": "wait", "until": "stable", "quiet_ms": 50},
+                     {"action": "pause", "ms": 1}])
+    assert ran["settled"] and ran["acted"] is None, ran
+    # A region measured in a reduced picture is that part of the screen.
+    view = {"image": (100, 75), "screen": (400, 300), "region": (0, 0, 400, 300), "step": 4}
+    where = {"action": "wait", "coordinates": "image", "region": {
+        "x": 10, "y": 20, "width": 30, "height": 40}}
+    assert vnc_agent._batch_steps(instance, view, {"actions": [where]})[0][1] == {
+        "region": (40, 80, 120, 160), "until": "change", "quiet": 500, "timeout": 5000}
+    where["region"] = {}
+    assert vnc_agent._batch_steps(instance, view, {"actions": [where]}, (1, 2, 3, 4))[0][1][
+        "region"] is None, "the whole screen"
+    del where["region"]
+    assert vnc_agent._batch_steps(instance, {}, {"actions": [where]}, (1, 2, 3, 4))[0][1][
+        "region"] == (1, 2, 3, 4), "the picture's region"
+    # A screen of another size is not the one the steps were placed on.
+    async def resized():
+        await wait_for(lambda: (True, 0xFF0D) in server.key_events, label="the key")
+        server.queue(update(rect(0, 0, 200, 150, vnc.ENC_DESKTOP_SIZE)))
+        server.queue(update(rect(0, 0, 200, 150, vnc.ENC_RAW, wire_pixel(1, 1, 1) * 30000)))
+
+    await asyncio.sleep(0.05)
+    server.key_events.clear()
+    changing = asyncio.ensure_future(resized())
+    ran = await run([enter, {"action": "wait", "quiet_ms": 100},
+                     {"action": "click", "x": 350, "y": 20}])
+    await changing
+    assert ran["ended"] == "The screen is 200x150 now, not 400x300, so step 3 was not sent.", ran
+    ran = await run([enter, {"action": "wait", "until": "stable", "quiet_ms": 50}, enter])
+    assert not ran["ended"], "a key lands anywhere"
+    # A connection that ends says what was sent.
+    later(0.1, lambda: server.writer.close())
+    try:
+        await run([enter, {"action": "wait", "until": "stable", "quiet_ms": 800}, enter])
+    except vnc_agent.VncAgentError as exc:
+        assert "Step 2 (wait) failed" in str(exc) and "Step 1 was sent" in str(exc), exc
+    else:
+        raise AssertionError("waited on a closed connection")
+    await instance.close("test")
+    await server.stop()
+    print("  agent batch waits ok")
+
+
 async def check_changed_pixels() -> None:
     """Random updates against a plain reference: the framebuffer, a viewer's
     picture rebuilt from its frames, and the boxes that claim to hold every
@@ -2598,10 +2752,21 @@ async def check_agent_bridge(session_id: int) -> None:
                  "step 1 (click) does not take screenshot"),
                 ([{"action": "click", "y": 1}], "step 1 (click): click needs x and y"),
                 ([{"action": "type", "text": ""}], "step 1 (type): supply the text"),
-                ([{"action": "wait"}], "step 1 needs an action: move, click"),
+                ([{"action": "wait", "ms": 500}], "step 1 (wait) does not take ms"),
+                ([{"action": "wait", "until": "time"}],
+                 "step 1 (wait): until must be change or stable; for a fixed time use pause"),
+                ([{"action": "wait", "region": {"left": 1}}], "step 1 (wait): unknown region"),
+                ([{"action": "wait", "timeout_ms": 31000}], "step 1 (wait): timeout_ms must be"),
+                ([{"action": "wait", "screenshot": {}}], "step 1 (wait) does not take screenshot"),
+                ([{"action": "wait", "coordinates": "image", "region": {"x": 200}}],
+                 "starts outside your last picture, which is 200x150"),
+                ([{"action": "wait", "timeout_ms": 20000}, {"action": "press", "key": "a"},
+                  {"action": "wait", "timeout_ms": 9000}, {"action": "pause", "ms": 1001}],
+                 "at most 30 s; these may take 30.0 s"),
+                ([{"action": "open"}], "step 1 needs an action: move, click"),
                 ([{"action": "scroll", "x": 1, "y": 1, "direction": "in"}],
                  "step 1 (scroll): scroll direction must be"),
-                ([{"action": "pause", "ms": 5000}] * 5, "drags and pauses take at most 20 s"),
+                ([{"action": "pause", "ms": 5000}] * 7, "waits take at most 30 s; these may take 35.0 s"),
                 ([{"action": "press", "key": "a"}] * 11, "at most 10 steps")):
             try:
                 await call("batch", actions=actions)
@@ -2612,6 +2777,83 @@ async def check_agent_bridge(session_id: int) -> None:
         await asyncio.sleep(0.1)
         assert not server.pointer_events and not server.key_events, \
             "a refused batch sends nothing at all"
+
+        # A wait between steps: the next is sent once what it needs is there,
+        # and the wait at the end is the picture's wait as well.
+        await call("screenshot", settle_ms=0, force=True)
+        server.key_events.clear()
+        sent_before = []
+
+        async def on_key(keysym, delay, paint):
+            await wait_for(lambda: (True, keysym) in server.key_events, label="the key")
+            await asyncio.sleep(delay)
+            sent_before.append(len(server.key_events))
+            server.queue(paint)
+
+        opening = asyncio.ensure_future(on_key(0xFFC2, 0.25, update(
+            rect(200, 150, 80, 60, vnc.ENC_RAW, wire_pixel(4, 4, 90) * 4800))))
+        closing = asyncio.ensure_future(on_key(0xFF0D, 0.15, update(
+            rect(200, 150, 80, 60, vnc.ENC_RAW, wire_pixel(5, 5, 5) * 4800))))
+        began = time.monotonic()
+        answered = await call("batch", actions=[
+            {"action": "press", "key": "F5"},
+            {"action": "wait", "region": {"x": 190, "y": 140, "width": 100, "height": 80},
+             "quiet_ms": 150},
+            {"action": "type", "text": "ok"},
+            {"action": "press", "key": "Enter"},
+            {"action": "wait", "quiet_ms": 150}], screenshot={"force": True})
+        assert time.monotonic() - began < 1.6, answered["text"]
+        assert sent_before[0] == 2, "nothing is typed before the dialog is there"
+        await asyncio.gather(opening, closing)
+        told = answered["text"].splitlines()
+        assert told[1] == "Ran 5 steps:" and answered["image"], told
+        assert re.fullmatch(r"3\. Typed 2 character\(s\)\.", told[4]), told
+        for line in (told[3], told[6]):
+            assert re.fullmatch(r"[25]\. Waited\. Changed: 80x60 at 200,150, then quiet for "
+                                r"150 ms \(\d+ ms in all\)\.", line), told
+        assert told[7].startswith("Image is the whole 400x300"), told
+        # One that runs out ends the batch: what was sent, what was not, and a
+        # picture of the screen as it is, with no second wait.
+        server.key_events.clear()
+        began = time.monotonic()
+        ended = await call("batch", actions=[
+            {"action": "press", "key": "F5"},
+            {"action": "wait", "timeout_ms": 400},
+            {"action": "type", "text": "rm"},
+            {"action": "press", "key": "Enter"}], screenshot={"force": True})
+        assert time.monotonic() - began < 1.0, ended["text"]
+        assert ended["text"].splitlines()[1:5] == [
+            "Ran 2 of 4 steps:", "1. Pressed F5.",
+            ended["text"].splitlines()[3],
+            "That wait ran out, so steps 3-4 were not sent."], ended["text"]
+        assert re.fullmatch(r"2\. Waited\. Nothing changed within \d+ ms, the pointer aside\.",
+                            ended["text"].splitlines()[3]), ended["text"]
+        assert ended["image"]
+        await asyncio.sleep(0.1)
+        assert server.key_events == [(True, 0xFFC2), (False, 0xFFC2)], server.key_events
+        # A turn that ends meanwhile sends nothing more.
+        server.key_events.clear()
+        later(0.1, setattr, hub, "_active_turn_id", "another-turn")
+        try:
+            await call("batch", actions=[
+                {"action": "press", "key": "F5"},
+                {"action": "wait", "until": "stable", "quiet_ms": 300},
+                {"action": "press", "key": "Enter"}])
+        except vnc_agent.VncAgentError as exc:
+            assert "no longer running, so step 3 was not sent" in str(exc), exc
+        else:
+            raise AssertionError("a stopped turn's batch went on")
+        finally:
+            hub._active_turn_id = "vnc-turn"
+        await asyncio.sleep(0.05)
+        assert len(server.key_events) == 2, server.key_events
+        # The picture's wait leaves the call time to end.
+        with patch.object(vnc_agent, "BATCH_CALL_MS", 500):
+            began = time.monotonic()
+            await call("batch", actions=[
+                {"action": "pause", "ms": 300}, {"action": "press", "key": "a"}],
+                screenshot={"timeout_ms": 5000})
+            assert time.monotonic() - began < 1.2
 
         await call("screenshot", settle_ms=0, force=True)
         # The clipboard as the agent meets it: copy there and read, set and
@@ -2848,6 +3090,7 @@ async def main() -> None:
         await check_agent_screenshot()
         await check_agent_watch()
         await check_agent_moving_screen()
+        await check_agent_batch_waits()
         await check_changed_pixels()
         await check_agent_attention()
         await check_agent_input()
