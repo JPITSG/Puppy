@@ -585,8 +585,9 @@ holding the apply back and a parked wait letting it through while its return is
 held, three tasks contending in completion order, a task's own `sync_main` (from
 Main's last commit while Main works, refused while conflicts remain), `read`
 naming one task (its turns view, its newest turn, a range, a folded task named as
-such), `wait` ending at
-once on a steer and within the engine's limit, the record's exact shape, both
+such), `changes` for one file as its own part of the whole diff (edited, renamed,
+deleted, binary, a file become a link, a name outside ASCII, text that looks like
+a diff), `wait` ending at once on a steer and within the engine's limit, the record's exact shape, both
 bridge roles through `_dispatch`, all three drivers' descriptors, the routes and
 the editable policy on both runtimes, and the stdio server per role.
 

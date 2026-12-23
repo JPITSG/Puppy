@@ -1206,12 +1206,12 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   hours, never more than two hours from creation.
 - **Task tools.** In a session with Tasks, Main's agent can list its tasks
   with each one's phase - working, resolving conflicts with Main, finished,
-  applied - read their conversations and changes, and, when you ask, start a
-  task, message or stop tasks, refresh them from Main, remove them, or have
-  them apply to Main when done. It can also wait until tasks are finished,
-  applied, or folded into Main and closed, then carry on: "wait until the
-  login task is resolved and folded, then run the tests". While Main's agent
-  waits, Puppy may apply finished tasks into Main; the wait returns only after
+  applied - read their conversations and their changes, whole or one file at a
+  time, and, when you ask, start a task, message or stop tasks, refresh them
+  from Main, remove them, or have them apply to Main when done. It can also
+  wait until tasks are finished, applied, or folded into Main and closed, then
+  carry on: "wait until the login task is resolved and folded, then run the
+  tests". While Main's agent waits, Puppy may apply finished tasks into Main; the wait returns only after
   any apply it allowed is over. Type `@` in Main's chat for its tasks
   (`@Task-Fix-login-12` - the name is only a label, the number is the task's),
   **All tasks**, and **New task**, whose wizard inserts `@New task` or

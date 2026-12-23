@@ -626,6 +626,62 @@ async def bridge_main():
           "stop, wait (until folded, applying beside the wait), apply when done and remove")
 
 
+async def one_file():
+    """changes with a file: that file's diff alone, byte for byte its part of
+    the whole, under every name the list or the disk gives it."""
+    story = "".join("a line of the story, number {}\n".format(n) for n in range(40))
+    path, parent = project("one-file", {
+        "a.txt": LINES, "gone.txt": "gone\n", "old name.txt": story, "caf\u00e9.txt": "one\n",
+        "kind.txt": "a file, soon a link\n", "same.txt": "same\n"})
+    sid, copy = await new_task(parent, "files", auto=False)
+    call = bridge(parent, "turn-files")
+    assert "No changes since" in await call("changes", task=str(sid), file="a.txt")
+    # its text looks like a diff's own headers and like a conflict
+    edit(copy / "a.txt", 3, "diff --git a/caf\u00e9.txt b/caf\u00e9.txt\n--- a/same.txt\n+++ b/same.txt")
+    (copy / "caf\u00e9.txt").write_text("<<<<<<< {}/task\ntwo\n".format(tasks.SYNC_REFS))
+    (copy / "gone.txt").unlink()
+    (copy / "old name.txt").rename(copy / "new name.txt")
+    edit(copy / "new name.txt", 5, "another line")
+    (copy / "kind.txt").unlink()
+    (copy / "kind.txt").symlink_to("a.txt")
+    (copy / "sub").mkdir()
+    (copy / "sub" / "b.txt").write_text("in a folder\n")
+    (copy / "pic.bin").write_bytes(bytes(range(256)) * 20)
+    whole = await tasks.changes(parent, sid)
+    listed = whole["files"].splitlines()
+    assert len(listed) == 7 and "one" not in whole, listed
+    task, value = db.get_session(sid), tasks.record(sid)
+    parts = []
+    for line in listed:
+        for name in line.split("\t")[1:]:
+            look = await tasks.changes(parent, sid, check=False, file=name)
+            assert look["one"]["files"] == line, (name, look["one"])
+        parts.append(look["one"]["patch"])
+        text = await call("changes", task=str(sid), file=name)
+        assert "One of the 7 files changed since its review baseline (Git name-status):\n" + line in text
+        assert "Diff (characters 0-{0} of {0}):".format(
+            len(look["one"]["patch"].decode("utf-8", "replace"))) in text, text
+        assert ("Still carrying conflict markers" in text) is ("caf" in name), (name, text)
+        assert "Applies to Main" not in text and "Changed files" not in text
+    assert b"".join(parts) == whole["patch"], "the files' diffs are the whole diff"
+    # as it is on disk, a renamed file by its old name, and from a subfolder
+    assert "+two\n" in await call("changes", task=str(sid), file="caf\u00e9.txt")
+    renamed = await call("changes", task=str(sid), file="./old name.txt")
+    assert "rename to new name.txt" in renamed and "+another line" in renamed, renamed
+    _, tree, files = tasks._changes(task, value)
+    assert tasks._file_changes(dict(task, cwd=str(copy / "sub")), value, tree, files,
+                               "a.txt")["patch"] == parts[listed.index("M\ta.txt")]
+    # the diff pages on its own, and a file it did not change is refused with those it did
+    paged = await call("changes", task=str(sid), file="new name.txt", offset=10, limit=1000)
+    assert "Diff (characters 10-" in paged
+    for name in ("same.txt", "b.txt", "sub", str(copy / "a.txt")):
+        await rejected(call("changes", task=str(sid), file=name), "M\ta.txt")
+    await rejected(call("changes", task=str(sid), file=7), "file must be one")
+    assert git(copy, "diff", "--cached", "--name-only") == "", "the copy's own index is untouched"
+    runner.hub(parent).status = "idle"
+    print("PASS: one file's diff by its listed, present or old name, each the whole diff's own part")
+
+
 async def bridge_task():
     path, parent = project("bridge-task")
     sid, copy = await new_task(parent, "self", auto=False)
@@ -871,6 +927,7 @@ async def main():
         await sync_main_for_the_task()
         await persisted_shape()
         await bridge_main()
+        await one_file()
         await bridge_task()
         await looks_and_late_reports()
         await descriptors()

@@ -326,10 +326,10 @@ In Main, the agent can list the session's tasks with each one's phase -
 working, resolving conflicts with Main (round n of 8), waiting for an
 approval, queued, held, finished with changes not yet applied, applied,
 stopped or failed - and whether it applies to Main when done; read a task's
-conversation a page at a time; see its changed files, its diff and whether
-the changes would apply to Main as it stands; and, at the user's request,
-create a task (`new_task`, engine, model and effort refused with the valid
-values rather than replaced), send a task a message, stop it, refresh it from
+conversation a page at a time; see its changed files, its diff - or one
+file's - and whether the changes would apply to Main as it stands; and, at the
+user's request, create a task (`new_task`, engine, model and effort refused with
+the valid values rather than replaced), send a task a message, stop it, refresh it from
 Main, set it to apply when done, or remove it (folded by default; a task with
 changes not applied to Main is refused unless the user wants them discarded).
 `wait` blocks for up to five minutes per call - less where the engine
@@ -731,6 +731,11 @@ publishes nothing, and returns at once when the user steers the waiting turn.
 loop), takes `view` events or turns with the session tools' cursors and `order`
 ([cross-session](cross-session.md)), and `read`/`changes` name one task
 (`_one`); a folded task is named as such with its archive's seq (`_missing`).
+`changes` with `file` is that file's part of the diff alone (`_file_changes`),
+which Git makes again for its paths rather than Puppy cutting it out of the
+patch: the file is named as the list shows it or as it is on disk, a renamed one
+by either name, and one the task did not change is refused with the list of
+those it did. That look leaves out whether the whole would apply.
 `create(..., caller)` and `refresh(..., caller)` exclude the blocked Main turn
 from the busy check because they only read Main. `new_task` refuses engine
 choices with the valid values.

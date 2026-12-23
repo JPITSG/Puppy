@@ -14631,6 +14631,8 @@ async def main(args):
         await terminal.shutdown()
         if server:
             await server.cleanup()
+        # a browser whose tab was closed last may still be removing its storage
+        await browser.shutdown()
         shutil.rmtree(ROOT)
 
 

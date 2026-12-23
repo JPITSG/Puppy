@@ -1278,6 +1278,34 @@ def _changes(session, value):
     return patch, tree, files
 
 
+def _file_changes(session, value, tree, files, name):
+    """One file's part of ``_changes``: its line of the name-status list and its
+    own diff, or None when it is not among them. A file is named as the list
+    shows it or as it is on disk, a renamed one by either name; Git makes the
+    diff again for its paths alone, so nothing is read out of the patch."""
+    cwd = session["cwd"]
+    fields = _git(cwd, "diff", "--name-status", "-z", "--no-ext-diff", value["base"], tree,
+                  timeout=TREE_SECONDS).split(b"\0")
+    entries, at = [], 0
+    for line in filter(None, files.split("\n")):
+        count = 2 if fields[at][:1] in (b"R", b"C") else 1
+        entries.append((line, fields[at + 1:at + 1 + count]))
+        at += 1 + count
+    name = name[2:] if name.startswith("./") else name
+    # its present name first: a renamed file's old one can be another's now
+    for either in (False, True):
+        for line, paths in entries:
+            # the list quotes and escapes an unusual name
+            listed = [part.strip('"') for part in line.split("\t")[1:]]
+            kept = slice(None) if either else slice(-1, None)
+            if name in [os.fsdecode(path) for path in paths[kept]] or \
+                    name.strip('"') in listed[kept]:
+                return {"files": line, "patch": _git(
+                    cwd, "diff", "--binary", "--no-ext-diff", value["base"], tree, "--",
+                    *(b":(top,literal)" + path for path in paths), timeout=TREE_SECONDS)}
+    return None
+
+
 def _resolution_snapshot(root, task, value, tree, token):
     """Pin stable reconciliation inputs independently of live Main.
 
@@ -1757,10 +1785,11 @@ def _marker_paths(patch):
     return found
 
 
-async def changes(parent_id, sid, check=True):
+async def changes(parent_id, sid, check=True, file=""):
     """A read-only look at one task's work for the task tools: its delta
     against the review baseline, the conflicts it still holds, and whether
-    its patch would apply to Main's files as they stand."""
+    its patch would apply to Main's files as they stand. ``file`` adds
+    ``one``, that file's part of it, or None when the task did not change it."""
     async with _look(parent_id, "reading task #{}'s changes".format(sid)):
         value = record(sid)
         if value is None or value["parent"] != parent_id:
@@ -1777,7 +1806,9 @@ async def changes(parent_id, sid, check=True):
             if unmerged:
                 return {"unmerged": unmerged, "patch": b"", "files": "", "applies": None, "check": "",
                         "markers": [], "value": value}
-            patch, _, files = await operations.to_thread(_changes, task, value)
+            patch, tree, files = await operations.to_thread(_changes, task, value)
+            one = await operations.to_thread(_file_changes, task, value, tree, files, file) \
+                if file else None
         finally:
             _busy_roots.discard(task_root)
         applies, reason = None, ""
@@ -1788,8 +1819,9 @@ async def changes(parent_id, sid, check=True):
                                              timeout=TREE_SECONDS)
             applies = run.returncode == 0
             reason = run.stderr.decode("utf-8", "replace")[:3000].strip()
-        return {"unmerged": [], "patch": patch, "files": files, "applies": applies, "check": reason,
-                "markers": _marker_paths(patch), "value": value}
+        return dict({"unmerged": [], "patch": patch, "files": files, "applies": applies,
+                     "check": reason, "markers": _marker_paths(patch), "value": value},
+                    **({"one": one} if file else {}))
 
 
 # ---- apply when done ----

@@ -73,7 +73,8 @@ MAIN_INSTRUCTIONS = (
     "round n of N), waiting for an approval, queued, held, finished with changes "
     "not yet applied, applied, stopped or failed - and whether it applies to Main "
     "when done; read pages through a task's conversation; changes shows its "
-    "changed files and diff and whether they would apply to Main as it stands. "
+    "changed files and diff, or one file's, and whether they would apply to Main "
+    "as it stands. "
     "apply_when_done is how a task's changes reach Main: Puppy applies a finished "
     "task as soon as Main is idle - merging Main's newer changes with Git and, "
     "where both sides changed the same lines, asking the task's agent to resolve "
@@ -199,8 +200,11 @@ MAIN_TOOLS = [
     _tool(
         "changes", "Show one task's changed files and diff since its review "
         "baseline, any conflicts it still holds, and whether its changes would "
-        "apply to Main's files as they stand.",
+        "apply to Main's files as they stand. file shows one of those files alone.",
         {"task": _TASK,
+         "file": {"type": "string", "maxLength": 4096,
+                  "description": ("One changed file by its path as listed, a renamed one by "
+                                  "either name: its diff alone.")},
          "offset": {"type": "integer", "minimum": 0, "default": 0,
                     "description": "Character offset into the diff, to read further."},
          "limit": {"type": "integer", "minimum": 1000, "maximum": 200000,
@@ -938,6 +942,25 @@ def _diff_page(patch: bytes, offset, limit):
     return head + "\n" + page
 
 
+def _file_text(sid, look, name, offset, limit):
+    """One changed file's part of a task's work."""
+    from puppy import db, session_tasks
+    head = _label(sid, db.get_session(sid)) + " - " + _phase(sid, _info(sid))
+    one, files = look["one"], look["files"].strip()
+    if one is None:
+        raise TaskAgentError("{} is not among the files this task changed since its review "
+                             "baseline (Git name-status):\n{}".format(
+                                 _excerpt(name, 300), _excerpt_lines(files, 60)))
+    count = len(files.split("\n"))
+    lines = [head, "{} since its review baseline (Git name-status):".format(
+        "The one file changed" if count == 1 else "One of the {} files changed".format(count)),
+        one["files"]]
+    if session_tasks._marker_paths(one["patch"]):
+        lines.append("Still carrying conflict markers from Puppy's merge.")
+    lines.append(_diff_page(one["patch"], offset, limit))
+    return "\n".join(lines)
+
+
 def _changes_text(sid, look, own=False, offset=0, limit=DIFF_PAGE, with_diff=True):
     from puppy import db
     session = db.get_session(sid)
@@ -1090,9 +1113,14 @@ async def _dispatch(request: dict) -> dict:
                 main_id, _resolve(main_id, params.get("tasks")), enabled)}
         if method == "changes":
             sid = _one(main_id, params.get("task"))
-            look = await session_tasks.changes(main_id, sid)
-            return {"text": _changes_text(sid, look, offset=params.get("offset", 0),
-                                          limit=params.get("limit", DIFF_PAGE))}
+            offset, limit = params.get("offset", 0), params.get("limit", DIFF_PAGE)
+            name = params.get("file", "")
+            if not isinstance(name, str) or len(name) > 4096:
+                raise TaskAgentError("file must be one changed file's path")
+            look = await session_tasks.changes(main_id, sid, check=not name, file=name)
+            if name and look["files"].strip():
+                return {"text": _file_text(sid, look, name, offset, limit)}
+            return {"text": _changes_text(sid, look, offset=offset, limit=limit)}
         if method == "new_task":
             return {"text": await _new_task(main_id, session_id, turn_id, params)}
         if method == "send":
