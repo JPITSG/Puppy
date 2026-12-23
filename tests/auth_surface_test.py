@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Anonymous sign-in isolation and authenticated asset access; no engine calls."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import re
@@ -81,8 +82,22 @@ async def main():
                 page = await response.text()
                 assert "Puppy Console" in page
                 assert 'id="auth-form"' not in page
-                assert "__V__" not in page
-            for path in re.findall(r'(?:src|href)="([^\"]+)"', page):
+                assert "__V__" not in page and "__ASSETS__" not in page
+            # The page names each file by its content, and the browser may keep
+            # those answers. The page, the state and an unnamed file it may not.
+            named = json.loads(re.search(
+                r'<script type="application/json" id="console-assets">(.*?)</script>', page).group(1))
+            assert {"app.js", "app.css", "navigation.js", "dict/en.txt", "vendor/marked.min.js",
+                    "vendor/purify.min.js", "vendor/xterm.min.js", "vendor/xterm.css"} <= set(named)
+            assert not [name for name in named if not (Path(config.STATIC_DIR) / name).is_file()]
+            kept = ["/static/{}?v={}".format(*item) for item in sorted(named.items())]
+            for path in re.findall(r'(?:src|href)="([^\"]+)"', page) + kept:
+                async with http.get(url + path) as response:
+                    assert response.status == 200, path
+                    assert response.headers["Cache-Control"] == (
+                        "private, max-age=31536000, immutable" if path.startswith("/static/") else "no-store"), path
+                    assert path in kept or path == "/favicon.ico", path
+            for path in ["/", "/api/state", "/static/app.js", "/static/app.js?v=1.0.0", "/static/dict/en.txt"]:
                 async with http.get(url + path) as response:
                     assert response.status == 200, path
                     assert response.headers["Cache-Control"] == "no-store", path
@@ -94,6 +109,15 @@ async def main():
                 assert await response.text() == FAVICON_SVG
             async with http.post(url + "/api/auth/logout") as response:
                 assert response.status == 200
+            # Knowing a file's address does not open it, and the refusal is
+            # never what a browser keeps for it.
+            for path in kept:
+                async with http.get(url + path) as response:
+                    if "/static/auth." in path:
+                        assert response.status == 200
+                        continue
+                    assert response.status == 401, path
+                    assert response.headers["Cache-Control"] == "no-store", path
             await anonymous(False)
             async with http.post(url + "/api/auth/login", json=dict(
                     account, password="incorrect")) as response:

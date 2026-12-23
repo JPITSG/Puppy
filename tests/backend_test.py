@@ -4686,6 +4686,12 @@ async def exercise_controller(url: str, token: str, backend_url: str,
         assert isinstance(metric["cpu_percent"], (int, float))
         assert 0 <= metric["cpu_percent"] <= 100
         assert isinstance(metric["sampled_at"], (int, float))
+        # A console that slept asks whether its connection still leads here.
+        # Anything else it may say is passed over and costs it nothing.
+        for text in ("not json", "[]", "7", '{"type":"pong"}', "[" * 60000):
+            await updates.send_str(text)
+        await updates.send_json({"type": "ping"})
+        assert await receive_json_type(updates, "pong", timeout=5) == {"type": "pong"}
         await updates.close()
 
         async with http.post(url + "/api/backends", headers=headers, json={

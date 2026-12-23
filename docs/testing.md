@@ -27,11 +27,32 @@ exact state validation. `python3 tests/console_browser_test.py
 includes those checks and Back during operation cancellation. No engine or quota
 is used.
 
+## Opening and returning
+
+`python3 tests/compression_test.py` and `python3 tests/auth_surface_test.py`
+hold what a browser may keep: only an answer whose address names the digest of
+the bytes it serves, and nothing before sign-in. `node tests/auth_ui_test.js`
+covers the early state request and conversation socket, taken once or closed,
+and `node tests/lazy_assets_ui_test.js` the addresses of later assets.
+`node tests/opening_ui_test.js` checks where a conversation's first drawing may
+be cut, and `node tests/wake_ui_test.js` the check of a page that slept, on an
+invented clock and invented sockets: one question a wake, what answers kept,
+what is dead replaced once, no retry loop.
+
+In real Chromium, `python3 tests/console_browser_test.py --reentry-only` draws 60
+invented conversations newest rows first, and again as one interrupted midway,
+and compares both with a single drawing; then it returns to the console and
+checks that no asset is downloaded again, on desktop and phone. `--wake-only`
+opens a conversation and a terminal through a link that goes dead without
+closing, silent or refusing, and checks that both come back with the rows, the
+reader's place and the caret where they were. No engine, network or quota.
+
 ## The sidebar
 
 `node tests/sidebar_ui_test.js` exercises the actual sidebar renderer against
 the fake DOM: cross-backend activity, global pins, slot-preserving manual
-reorders, filtering, offline rows, reloads and recency compare tokens.
+reorders, filtering, offline rows, reloads, recency compare tokens and one
+redraw for several arrivals.
 
 For [agent notes](session-list.md#agent-notes),
 `python3 tests/agent_notes_limit_test.py` checks the stored size limit,

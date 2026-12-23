@@ -103,6 +103,9 @@ still contain a value written before that release.
 
 ## Runtime APIs and console
 
+- `/api/ws/updates` answers a text message `{"type":"ping"}` with
+  `{"type":"pong"}` on both runtimes. A node that does not is only connected to
+  again after a sleep; nothing is negotiated.
 - Both runtimes advertise `session-context-window-v1` for
   `GET` and `PUT /api/sessions/{sid}/context-window`. The engine field
   `supports_context_window` permits a check. Only a fresh GET can offer

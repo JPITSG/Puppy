@@ -703,6 +703,13 @@ def updates_attach(ws) -> None:
                      sampled_at=_update_sampled_at[topic])
 
 
+def updates_reply(ws, payload: dict) -> None:
+    """Answer one viewer, in order with what is already on its way to it."""
+    watcher = _updates_watchers.get(ws)
+    if watcher is not None:
+        watcher.send(payload)
+
+
 def updates_detach(ws) -> None:
     watcher = _updates_watchers.pop(ws, None)
     if watcher is not None:

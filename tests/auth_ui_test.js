@@ -11,13 +11,21 @@ const appSource = fs.readFileSync(path.join(__dirname, "../puppy/static/app.js")
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const reply = (data, ok = true) => ({ ok, json: async () => data });
 
-function startConsole(respond, { popout = null, hash = {}, asTab = false } = {}) {
+function startConsole(respond, { popout = null, hash = {}, asTab = false, opening, saved = null } = {}) {
   const document = new FakeDocument();
   document.body.innerHTML = '<div id="app" class="hidden"></div>';
-  const calls = [], steps = [], notices = [], started = [], replaced = [];
+  const calls = [], steps = [], notices = [], started = [], replaced = [], sockets = [];
+  const window = { puppyOpeningState: opening };
   const state = { authed: false, tabs: [], sessions: [] };
   let reloads = 0;
-  const context = { document, state, AbortController, setTimeout, clearTimeout,
+  const context = { document, window, state, AbortController, clearTimeout,
+    setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer; },
+    lsGet: key => key === "puppy.tabs" && saved ? JSON.stringify(saved) : null,
+    loadMarkdownLibraries: async () => { steps.push("formatting"); },
+    WebSocket: class {
+      static get OPEN() { return 1; }
+      constructor(url) { this.url = url; this.readyState = 0; sockets.push(this); steps.push("socket"); }
+    },
     $: id => document.getElementById(id), TOAST_LONG: 10000, POPOUT: popout,
     location: { reload: () => { reloads++; }, replace: url => replaced.push(url), pathname: "/" },
     popoutUrl: id => "/?popout=" + id, popoutOpenedAsTab: () => asTab,
@@ -36,15 +44,19 @@ function startConsole(respond, { popout = null, hash = {}, asTab = false } = {})
     },
   };
   for (const name of ["syncSideMinimum", "syncBell", "rememberEnginePayload", "rememberUploadSettings",
-      "hydrateBackendLastKnown", "ingestSessionActivity", "reconcileRemoteState", "renderSidebar",
+      "hydrateBackendLastKnown", "ingestSessionActivity", "reconcileRemoteState", "queueSidebar", "renderSidebar",
       "normalizeWorkspace", "renderTabs", "sessionGitFocused", "connectUpdates", "startRemotePolling"])
     context[name] = () => steps.push(name);
   const between = (start, end) => appSource.slice(appSource.indexOf(start),
     appSource.indexOf(end, appSource.indexOf(start)));
+  context.location.protocol = "https:";
+  context.location.host = "example.test";
   vm.runInNewContext(between("function apiPath(", "/* Nothing a progress dialog") +
-    between("function showAuth(", "function clearNodeStateRevisions(") +
+    between("function wsUrl(", "/* DOMPurify's own allowed-URI") +
+    between("function storedTabs(", "function loadTabs(") +
+    between("/* The conversation this page is about to put back", "function clearNodeStateRevisions(") +
     between("/* ================= go ================= */", "async function openSessionReference("), context);
-  return { document, state, calls, steps, notices, started, replaced, reloads: () => reloads };
+  return { document, state, calls, steps, notices, started, replaced, sockets, window, context, reloads: () => reloads };
 }
 
 async function start(status) {
@@ -169,6 +181,59 @@ async function start(status) {
   assert.equal(unavailable.reloads(), 0, "a network failure is not an expired login");
   assert.equal(unavailable.steps.includes("connectUpdates"), false);
   assert.equal(unavailable.notices[0][0], "Could not reach the backend · network error");
+
+  // The page asks for the state before the script is there. That answer is the
+  // first read's, once; one that never came is asked for again.
+  const demo = { instance_name: "Demo", sessions: [{id:7}], engines: [], backends: [] };
+  const early = startConsole(async () => reply(demo), { opening: Promise.resolve(reply(demo)) });
+  await tick();
+  assert.deepEqual(early.calls, [], "the answer already on its way is used, with no second request");
+  assert.equal(early.state.instance, "Demo");
+  assert(early.steps.includes("connectUpdates"));
+  await early.context.refreshState();
+  assert.deepEqual(early.calls.map(call => call.url), ["/api/state"], "a later read asks again");
+  const lost = startConsole(async () => reply(demo), { opening: Promise.reject(new Error("offline")) });
+  await tick();
+  assert.deepEqual(lost.calls.map(call => call.url), ["/api/state"]);
+  assert(lost.steps.includes("connectUpdates"));
+  const signedOut = {...reply({error:"auth required"}, false), status:401};
+  const lapsed = startConsole(async () => signedOut, { opening: Promise.resolve(signedOut) });
+  await tick();
+  assert.equal(lapsed.reloads(), 1, "signed out goes to sign-in like any other visit");
+  assert.equal(lapsed.calls.length, 1);
+  // a proxy that sends the page's early requests elsewhere costs a request, not the console
+  const astray = startConsole(async () => reply(demo),
+    { opening: Promise.resolve({...reply({error:"not found"}, false), status:404}) });
+  await tick();
+  assert.deepEqual(astray.calls.map(call => call.url), ["/api/state"]);
+  assert(astray.steps.includes("connectUpdates"));
+
+  // The conversation about to be restored connects and fetches its formatting
+  // beside the state. Only one on this node, and only the tab in front.
+  const tabs = [{id:"s:0:7", type:"session", bid:0, sid:7}, {id:"s:4:9", type:"session", bid:4, sid:9},
+    {id:"settings", type:"settings"}];
+  const saving = active => ({ version: 2, tabs, active, layout: {} });
+  const waiting = () => new Promise(() => {});
+  const restoring = startConsole(waiting, { saved: saving("s:0:7") });
+  assert.deepEqual(restoring.sockets.map(ws => ws.url), ["wss://example.test/api/ws/session/7"]);
+  assert(restoring.steps.includes("formatting"));
+  const [socket] = restoring.sockets;
+  socket.onmessage("first"); socket.readyState = 1; socket.onmessage("second");
+  assert.equal(restoring.context.takeOpeningSocket(0, 8), null, "it belongs to its own session");
+  assert.equal(restoring.context.takeOpeningSocket(4, 7), null, "on its own node");
+  assert.deepEqual([...restoring.context.takeOpeningSocket(0, 7).held], ["first", "second"],
+    "nothing sent before the view was there is lost");
+  assert.equal(restoring.context.takeOpeningSocket(0, 7), null, "one view takes it, once");
+  const dropped = startConsole(waiting, { saved: saving("s:0:7") });
+  dropped.sockets[0].readyState = 3;
+  assert.equal(dropped.context.takeOpeningSocket(0, 7), null, "a connection already lost is made again");
+  const elsewhere = startConsole(waiting, { saved: saving("s:4:9") });
+  assert.deepEqual(elsewhere.sockets, [], "another node's connection waits for its state");
+  assert(elsewhere.steps.includes("formatting"));
+  for (const saved of [null, saving("settings"), saving("s:0:99"), { ...saving("s:0:7"), version: 1 }]) {
+    const plain = startConsole(waiting, { saved });
+    assert.deepEqual([...plain.sockets, ...plain.steps.filter(step => step === "formatting")], []);
+  }
 
   // A session's own window starts on its one tab, never the saved layout, and
   // goes back only to its own session's places.

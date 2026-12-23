@@ -17,9 +17,26 @@ and instance names authenticated. `auth.css` owns shared form rules and their
 generic tokens, loaded before `app.css` in the console; do not duplicate those
 rules or expose console assets to reuse them on sign-in.
 
-Root HTML and auth-dependent assets use `Cache-Control: no-store`. Vendored libs
-in `puppy/static/vendor/` (xterm, fit addon, marked, dompurify). Cache busting
-via `?v=__V__` substitution in `web.h_index`.
+Vendored libs live in `puppy/static/vendor/` (xterm, fit addon, marked,
+dompurify). The engine marks are data URIs in `app.css`, equal to the vendored
+files, so no first paint waits for them.
+
+### What a browser keeps
+
+Root HTML and state use `Cache-Control: no-store`: every visit passes sign-in
+and reads the current page. A script, style or dictionary is kept by the browser
+under an address that names its content: `web.h_index` puts each file's digest
+(`assets.version`) where the template says `?v=__V__`, and all of them in the
+page's `console-assets` JSON, which `consoleAssetUrl(file)` reads for whatever
+loads later. An unchanged file is then not asked for again, across updates too,
+and Chromium keeps its compiled form with it.
+
+`compression` answers with `assets.CACHE_CONTROL` (`private`, a year, immutable)
+only when the address names the digest of the very bytes it serves; any other
+address, a range and a conditional request stay `no-store`. The kept copy holds
+Puppy's published code and nothing of the user's, a shared cache may not hold
+it, and fetching one still needs the session. A browser keeps nothing it fetched
+past a certificate warning, so a self-signed address loads as before.
 
 ### Compression
 
@@ -29,16 +46,53 @@ bounded in-memory cache keyed by file identity; file reads and compression run
 in the `io` pool. Never cache state responses or generate gzip siblings for
 these assets. Range and conditional file requests keep `FileResponse`'s own
 handling. Signed-in startup calls `/api/state` directly; its 401 uses `showAuth`
-to return to sign-in.
+to return to sign-in. The separate public sign-in page still uses auth/status.
 
-The separate public sign-in page still uses auth/status. See
-`tests/compression_test.py`, `tests/auth_surface_test.py`,
-`tests/auth_ui_test.js` and the console browser suite's startup checks.
+### Opening a page
+
+What does not depend on each other is asked for at once. The page's own head
+requests `/api/state` before `app.js` has loaded and `refreshState()` takes that
+answer the first time (`takeOpeningState`), asking again unless it is the state.
+`enterApp()` starts the conversation libraries and the socket of the
+conversation about to be shown beside the state (`openConversationEarly`, this
+node's sessions only); messages are held until its view takes it over in
+`connect()`, and a socket nobody takes is closed after `OPENING_SOCKET_MS`.
+
+Several arrivals within one frame redraw the sidebar and the state views once:
+use `queueSidebar()`/`queueStateViews()` for what a message changes, and
+`renderSidebar()` itself only where the next line reads the result. A page
+nobody looks at gets no frames, so `UNSEEN_REDRAW_MS` draws it anyway.
+[The conversation view](conversation-view.md#opening-and-reconnecting) describes
+its own first rows.
+
+### Coming back to an open page
+
+A device that slept, or changed networks, wakes with sockets that read as open
+and lead nowhere. `wakeConnections()` runs when the page becomes visible, the
+browser reports a network, or the page's one-second clock stood still for
+`WAKE_PAUSE_MS`. It sends `{"type":"ping"}` on `/api/ws/updates`; the node
+answers `{"type":"pong"}`. Silence for `WAKE_ANSWER_MS`, or the socket closing
+instead, means that everything opened before went the same way, and every such
+socket is replaced at once (`replaceLostConnections`). One that answers keeps
+them all. Views opened since are left alone.
+
+A lost socket's own `onclose` says what losing it means, so
+`giveUpConnection(ws)` runs that handler instead of waiting for the event, which
+a dead connection can hold back for a minute. The first retry after waking does
+not wait, and only the first (`reconnectWait`). A new kind of view with a socket
+keeps it in `this.ws`, ignores events of a socket it replaced, and has a
+`resumeConnection()`; a terminal's brings back a shell that still runs, not one
+that ended, and leaves a caret in use where it is.
+
+See `tests/compression_test.py`, `tests/auth_surface_test.py`,
+`tests/auth_ui_test.js` and the console browser suite's startup checks;
+`tests/wake_ui_test.js` and its `--reentry-only` and `--wake-only` lanes for
+returning.
 
 ### Optional assets
 
-Optional vendor assets are loaded by `loadConsoleAsset` using the executing
-console script's URL prefix and version. One promise per asset coalesces
+Optional vendor assets are loaded by `loadConsoleAsset` from the address
+`consoleAssetUrl` gives. One promise per asset coalesces
 concurrent panes; errors/timeouts evict only the failed asset for retry.
 `SessionView.connect` waits for the Markdown parser and sanitizer before
 receiving history (escaped text remains usable if either fails).

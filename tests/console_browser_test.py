@@ -334,6 +334,377 @@ async def open_console(instance, url, sid):
     print("PASS: compressed one-request startup without vendor libraries; first chat loads only the parser and sanitizer", flush=True)
 
 
+REENTRY_PAGE = r"""(() => {
+    // one invented conversation per seed: every row kind, folded and not, in any order
+    window.reentryPage = seed => {
+        let x = seed * 7919 + 13, seq = 1000;
+        const pick = n => (x = (x * 1103515245 + 12345) % 2147483648) % n;
+        const events = [], calls = [], tasks = [], questions = [], waits = [], compactions = [];
+        const add = (kind, data) => { events.push({seq: ++seq, ts: 1700000000 + seq, kind, data}); return seq; };
+        const words = ['The cards share one spacing rule.', '**Bold** and `code` and\n\n- one\n- two',
+            '| a | b |\n| - | - |\n| 1 | 2 |', '```js\nconst gap = 16;\n```', 'See [the notes](https://example.test/notes).'];
+        const take = list => list.length ? list.splice(pick(list.length), 1)[0] : null;
+        while (events.length < 200) {
+            const id = 'reentry-' + seed + '-' + seq;
+            switch (pick(24)) {
+                case 0: add('user', {text: 'Please continue with step ' + seq}); break;
+                case 1: add('user', {text: 'Also the phone view', steering: true}); break;
+                case 2: case 3: case 4: add('assistant', {text: words[pick(words.length)]}); break;
+                case 5: add('thinking', {text: 'Looking at the layout'}); break;
+                case 6: case 7: case 8: case 9:
+                    calls.push(id); tasks.push(id);
+                    add('tool_use', {tool_use_id: id, tool: ['Bash', 'Read', 'Edit'][pick(3)], input: {command: 'npm test', file_path: 'src/cards.js'}}); break;
+                case 10: case 11: case 12: case 13: {
+                    const call = pick(9) ? take(calls) : 'reentry-gone';
+                    if (call) add('tool_result', {tool_use_id: call, content: 'ok '.repeat(pick(60)), is_error: !pick(5)}); break; }
+                case 14: {
+                    const call = pick(4) ? take(tasks) : 'reentry-gone';
+                    if (call) add('info', {subtype: 'task', task_id: id, tool_use_id: call, status: ['completed', 'failed', 'stopped'][pick(3)], text: 'Background task ended'}); break; }
+                case 15: {
+                    const wait = take(waits);
+                    if (wait) add('info', {subtype: 'background_wait_stopped', wait_seq: wait, waited: 75, reason: 'not needed', text: 'Stopped waiting'});
+                    else waits.push(add('info', {subtype: 'background_wait', text: 'Waiting for 1 background task: npm test'})); break; }
+                case 16: {
+                    const asked = take(questions);
+                    if (asked) add('side_question_result', {request_id: asked, ok: true, text: 'It is 16px.'});
+                    else { questions.push(id); add('side_question', {request_id: id, text: 'Which gap is it?'}); } break; }
+                case 17: {
+                    const at = take(compactions);
+                    if (at) { add('info', {subtype: 'compact', compaction_seq: at, pre_tokens: 184200, engine: 'claude', text: 'Context compacted'});
+                              add('result', {ok: true, tool: 'compact', compaction_seq: at, duration_ms: 900}); }
+                    else compactions.push(add('info', pick(2) ? {subtype: 'compact_start', trigger: 'auto', engine: 'claude'} :
+                        {subtype: 'tool', tool: 'compact', phase: 'start', engine: pick(2) ? 'claude' : ''})); break; }
+                case 18: add('info', {subtype: 'compact', trigger: 'manual', pre_tokens: 90000, text: 'Context compacted'}); break;
+                case 19: add('info', {subtype: ['interrupted', 'context_reset', 'todo', 'model_switch', 'web_search'][pick(5)], text: 'preview-standard'}); break;
+                case 20: add('error', {text: 'The request was refused', tool: pick(3) ? '' : 'compact'}); break;
+                case 21: add('info', {subtype: 'config_change', engine: 'claude', from_model: 'standard', to_model: 'extended', from_effort: 'high', to_effort: 'low'}); break;
+                case 22: add('engine_switch', {from: 'claude', to: 'codex', from_model: 'standard'}); break;
+                default: add('result', {ok: !!pick(6), duration_ms: 1000 + seq, usage: {input_tokens: 8400, output_tokens: 1250}});
+            }
+        }
+        return events.slice(-200);
+    };
+    const frame = () => new Promise(r => requestAnimationFrame(r));
+    const settled = async view => { while (view.openingRows) await new Promise(r => setTimeout(r, 5)); };
+    const foot = view => Math.abs(view.scroll.scrollHeight - view.scroll.scrollTop - view.scroll.clientHeight) < 2;
+    // the running rings are placed on a shared clock: the moment, not the row
+    const rows = view => [...view.inner.children].filter(n => n.dataset.seq).map(n => n.outerHTML.replace(/ ?style="[^"]*"/g, ''));
+    /* a view as it is before its first snapshot: no rows, and no pins of rows that were there */
+    const emptied = async view => {
+        view.rebuildTranscript([], {attached: true});
+        view.toolClockEndSeq = 0;
+        for (let i = 0; i < 20 && view.root.querySelector('.prompt-pin'); i++) await frame();
+    };
+    window.reentryOpen = async (view, events, older) => {
+        await emptied(view);
+        view.openTranscript(events, older);
+        view.scrollBottom(true);
+        return !!view.openingRows;
+    };
+    const maps = view => JSON.stringify([Object.keys(view.toolCards).sort(), [...view.waitCards.keys()].sort(),
+        [...view.compactionCards.keys()].sort(), view.switchLines.map(n => n._switch.seq)]);
+    window.reentryCompare = async (view, seed, older) => {
+        const events = reentryPage(seed);
+        await emptied(view);
+        view.rebuildTranscript(events, {attached: true, mayHaveOlder: older});
+        view.scrollBottom(true);
+        const whole = rows(view), names = maps(view);
+        const button = !!view.inner.querySelector('.load-older');
+        const stepped = await reentryOpen(view, events, older), first = rows(view);
+        await settled(view);
+        await frame(); await frame();   // the pins, which reach past a page that just got shorter
+        const after = rows(view);
+        const differs = after.findIndex((html, i) => html !== whole[i]);
+        return {stepped, first: first.length, rows: whole.length, same: after.length === whole.length && differs < 0,
+            tail: first.join('') === whole.slice(-first.length).join(''), foot: foot(view),
+            range: view.oldestSeq === events[0].seq && view.newestSeq === events[199].seq,
+            button: button === older && !!view.inner.querySelector('.load-older') === older,
+            maps: names === maps(view),
+            detail: differs < 0 ? '' : [after[differs], whole[differs]].join('\n--- whole\n').slice(0, 1500)};
+    };
+    /* A connection lost after ``cut`` of the messages, mid-turn, and back once the
+       rest were written: the page must read as if it had been drawn whole. */
+    window.reentryContinue = async (view, seed, ended) => {
+        const events = reentryPage(seed), cut = 40 + (seed * 37) % 160, was = view.status;
+        const finish = () => { view.status = ended ? 'idle' : 'running'; };
+        try {
+            await emptied(view);
+            finish();
+            view.rebuildTranscript(events, {attached: true});
+            const whole = rows(view), names = maps(view);
+            await emptied(view);
+            view.status = 'running';
+            view.rebuildTranscript(events.slice(0, cut), {attached: true});
+            const kept = [...view.inner.children].filter(n => n.dataset.seq);
+            finish();
+            const other = events.map((ev, i) => i === cut - 1 ? {...ev, ts: ev.ts + 1} : ev);
+            const refused = !view.continueTranscript(other) && !view.continueTranscript(events.slice(cut)) &&
+                !view.continueTranscript([]) && kept.every(n => n.isConnected);
+            const continued = view.continueTranscript(events);
+            const after = rows(view), differs = after.findIndex((html, i) => html !== whole[i]);
+            const again = view.continueTranscript(events) && rows(view).length === after.length;
+            return {refused, continued, again, stood: kept.every(n => n.isConnected),
+                same: after.length === whole.length && differs < 0, maps: names === maps(view),
+                newest: view.newestSeq === events[199].seq && view.newestTs === events[199].ts,
+                detail: differs < 0 ? '' : [after[differs], whole[differs]].join('\n--- whole\n').slice(0, 1500)};
+        } finally { view.status = was; }
+    };
+    window.reentrySettled = settled;
+    return true;
+})()"""
+
+
+class SleepyLink:
+    """A way to the node whose connections can go dead without being closed.
+
+    That is what a device wakes up to: its own end of every connection still
+    reads as open, and nothing it says or waits for gets anywhere. ``refuse``
+    is a network that answers for the node once it is spoken to."""
+
+    def __init__(self, port):
+        self.port, self.links, self.server = port, [], None
+
+    async def start(self):
+        self.server = await asyncio.start_server(self.accept, "127.0.0.1", 0)
+        return self.server.sockets[0].getsockname()[1]
+
+    async def accept(self, reader, writer):
+        near, far = await asyncio.open_connection("127.0.0.1", self.port)
+        link = SimpleNamespace(dead=False, refuse=False, writers=[writer, far])
+        self.links.append(link)
+
+        async def carry(source, sink, spoken):
+            while True:
+                data = await source.read(65536)
+                if link.dead:
+                    if data and spoken and link.refuse:
+                        writer.transport.abort()
+                    if not data:
+                        return
+                    continue
+                if not data:
+                    sink.close()
+                    return
+                sink.write(data)
+                await sink.drain()
+
+        try:
+            await asyncio.gather(carry(reader, far, True), carry(near, writer, False))
+        except (ConnectionError, OSError):
+            writer.close()
+            far.close()
+
+    def sleep(self, refuse=False):
+        for link in self.links:
+            link.dead, link.refuse = True, refuse
+
+    async def stop(self):
+        self.server.close()
+        for link in self.links:
+            for writer in link.writers:
+                writer.transport.abort()
+        await asyncio.sleep(0.05)
+
+
+async def wake_checks(instance, url, sid):
+    """A page that stayed open while its device slept, with a conversation and a shell."""
+    for index in range(60):
+        db.add_event(sid, "assistant", {"text": "Step {} is **done**.".format(index)})
+    link = SleepyLink(int(url.rstrip("/").rsplit(":", 1)[1]))
+    port = await link.start()
+    terminals = []
+    await instance.call("Emulation.setDeviceMetricsOverride", {
+        "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+    try:
+        await instance.call("Page.navigate", {"url": "http://127.0.0.1:%d/" % port}, session=instance.page_session)
+        await until(instance, "typeof state !== 'undefined' && state.authed && Object.keys(state.stateStreamReady).length > 0")
+        await evaluate(instance, "openSessionTab(0, %d); true" % sid)
+        chat = "state.views['s:0:%d'].activeView()" % sid
+        await until(instance, "!!state.views['s:0:%d'] && %s.draftReady" % (sid, chat))
+        command = shlex.join([sys.executable, str(BASE / "tests/terminal_latency_bench.py"), "--child", "--screen"])
+        await evaluate(instance, """(() => {
+            window.wakeShell = openTermTab(0, %s, null, %s).id;
+            return true;
+        })()""" % (json.dumps(command), json.dumps(str(ROOT))))
+        await until(instance, "!!state.views[wakeShell].dataSub")
+        terminals.append(await evaluate(instance, "state.views[wakeShell].tab.terminalId"))
+        await evaluate(instance, """(() => {
+            activateTab('s:0:%d');
+            window.demoView = %s;
+            demoView.composer.ta.focus();
+            window.wakeSockets = () => [updatesWs, demoView.ws, state.views[wakeShell].ws];
+            window.wakeUp = () => document.dispatchEvent(new Event('visibilitychange'));
+            return true;
+        })()""" % (sid, chat))
+        await until(instance, "updatesWs.readyState === 1 && !demoView.openingRows")
+
+        # Nothing slept: the question is answered and every connection stays.
+        got = await evaluate(instance, """(async () => {
+            const before = wakeSockets();
+            wakeUp();
+            const asked = !!wakeCheck;
+            await new Promise(r => setTimeout(r, WAKE_ANSWER_MS + 600));
+            return {asked, answered: !wakeCheck, kept: wakeSockets().every((ws, i) => ws === before[i] && ws.readyState === 1)};
+        })()""")
+        assert all(got.values()), got
+
+        # Slept, and nothing was written: the page under the reader stands still.
+        await evaluate(instance, """(() => {
+            window.before = wakeSockets();
+            demoView.scroll.scrollTop = Math.round((demoView.scroll.scrollHeight - demoView.scroll.clientHeight) / 2);
+            window.placeAt = demoView.scroll.scrollTop;
+            window.rowsAt = [...demoView.inner.querySelectorAll('[data-seq]')];
+            return true;
+        })()""")
+        link.sleep(True)
+        await evaluate(instance, "wakeUp(); true")
+        await until(instance, "wakeSockets().every((ws, i) => ws && ws !== before[i] && ws.readyState === 1) && demoView.draftReady")
+        got = await evaluate(instance, """({
+            place: placeAt > 200 && demoView.scroll.scrollTop === placeAt,
+            rows: rowsAt.length >= 60 && rowsAt.every(node => node.isConnected)})""")
+        assert all(got.values()), got
+
+        waited = {}
+        for refuse in (False, True):
+            await evaluate(instance, "window.before = wakeSockets(); true")
+            link.sleep(refuse)
+            said = "Written while it slept, {}.".format("refused" if refuse else "silent")
+            runner.hub(sid)._emit("assistant", {"text": said})
+            await asyncio.sleep(0.6)
+            got = await evaluate(instance, "before.every((ws, i) => ws === wakeSockets()[i] && ws.readyState === 1) && "
+                                 "!demoView.inner.textContent.includes(%s)" % json.dumps(said))
+            assert got, "the page cannot know yet"
+            begun = time.monotonic()
+            await evaluate(instance, "wakeUp(); true")
+            await until(instance, "wakeSockets().every((ws, i) => ws && ws !== before[i] && ws.readyState === 1) && "
+                        "!!document.querySelector('#conn-dot.ok') && demoView.draftReady && "
+                        "demoView.inner.textContent.includes(%s)" % json.dumps(said))
+            waited[refuse] = time.monotonic() - begun
+            await until(instance, "!!state.views[wakeShell].dataSub")
+            got = await evaluate(instance, """({
+                shell: state.views[wakeShell].tab.terminalId === %s && !state.views[wakeShell].isDead(),
+                caret: document.activeElement === demoView.composer.ta,
+                rows: rowsAt.every(node => node.isConnected),
+                foot: Math.abs(demoView.scroll.scrollHeight - demoView.scroll.scrollTop - demoView.scroll.clientHeight) < 2,
+                settled: !wakeCheck && !lostWithUpdates.some(ws => ws.readyState === 1)})""" % json.dumps(terminals[0]))
+            assert all(got.values()), got
+        assert waited[True] < waited[False], waited   # an answer of any kind is not waited out
+        print("PASS: a page that slept asks once, keeps connections that answer, and has its conversation and shell "
+              "back {:.1f} s after a silent sleep, {:.1f} s when the network says so".format(waited[False], waited[True]), flush=True)
+    finally:
+        await evaluate(instance, "window.wakeShell && closeTab(wakeShell); true")
+        for terminal_id in terminals:
+            await terminal.manager().close(terminal_id, "test finished")
+        await instance.call("Page.navigate", {"url": url}, session=instance.page_session)
+        await until(instance, "typeof state !== 'undefined' && !!state.views['s:0:%d'] && "
+                              "state.views['s:0:%d'].activeView().draftReady" % (sid, sid))
+        await evaluate(instance, "window.demoView = state.views['s:0:%d'].activeView(); true" % sid)
+        await link.stop()
+
+
+async def reentry_checks(instance, url, sid):
+    """Coming back to an open console: what is kept, asked once, and drawn first."""
+    await instance.call("Emulation.setDeviceMetricsOverride", {
+        "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+    await evaluate(instance, REENTRY_PAGE)
+    stepped = 0
+    for seed in range(1, 61):
+        got = await evaluate(instance, "reentryCompare(demoView, %d, %s)" % (seed, json.dumps(seed % 2 == 0)))
+        assert all(got[key] for key in ("same", "tail", "foot", "range", "button", "maps")), (seed, got)
+        stepped += got["stepped"]
+        assert not got["stepped"] or got["first"] < got["rows"], (seed, got)
+        got = await evaluate(instance, "reentryContinue(demoView, %d, %s)" % (seed, json.dumps(seed % 3 != 0)))
+        assert all(got[key] for key in ("refused", "continued", "again", "stood", "same", "maps", "newest")), (seed, got)
+    assert stepped >= 40, stepped   # the rest had no place to cut and were drawn whole
+    # The rows above arrive over the reader's place, whatever they do meanwhile:
+    # a reader who scrolled stays on their row, a message further up is reached
+    # at once, new output lands below, and a view that is closed stays closed.
+    got = await evaluate(instance, """(async () => {
+        const v = demoView, events = reentryPage(2), out = {};
+        const start = () => reentryOpen(v, events, true);
+        out.opened = await start();
+        v.scroll.scrollTop -= 200;
+        const edge = v.scroll.getBoundingClientRect().top;
+        const row = [...v.inner.children].find(n => n.dataset.seq && n.getBoundingClientRect().bottom > edge + 5);
+        const at = row.getBoundingClientRect().top;
+        await reentrySettled(v);
+        out.moved = Math.abs(row.getBoundingClientRect().top - at);
+        out.kept = row.isConnected;
+        await start();
+        await v.jumpToSeq(events[3].seq, false);
+        const target = v.findEventNode(events[3].seq);
+        out.jumped = !v.openingRows && target.classList.contains('search-flash');
+        await start();
+        out.found = v.findEventNode(events[0].seq) !== null && !v.openingRows;
+        await start();
+        const live = events[199].seq + 1;
+        v.handle({type: 'event', event: {seq: live, ts: 1700009999, kind: 'assistant', data: {text: 'One more'}}});
+        await reentrySettled(v);
+        const drawn = [...v.inner.children].filter(n => n.dataset.seq).map(n => Number(n.dataset.seq));
+        out.last = drawn[drawn.length - 1] === live;
+        out.ordered = drawn.every((seq, i) => !i || seq > drawn[i - 1]);
+        await start();
+        v.rebuildTranscript(events.slice(-5), {attached: true});
+        await new Promise(r => setTimeout(r, 80));
+        out.replaced = [...v.inner.children].filter(n => n.dataset.seq).length <= 5;
+        return out;
+    })()""")
+    assert got["moved"] < 1.5, got
+    assert all(got[key] for key in ("opened", "kept", "jumped", "found", "last", "ordered", "replaced")), got
+    print("PASS: a conversation opened newest rows first, or continued after a lost connection, ends exactly as one "
+          "drawn whole, over {} invented pages, "
+          "and keeps the reader's place, jumps, live output and a replaced page right".format(stepped), flush=True)
+
+    # A real return: the page again, in a browser that was here before.
+    for index in range(150):
+        db.add_event(sid, "assistant", {"text": "Step {} is **done**.".format(index)})
+    hub = runner.hub(sid)
+    for width, height, mobile in [(1440, 900, False), (390, 844, True)]:
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile}, session=instance.page_session)
+        await evaluate(instance, "saveTabs(); true")
+        attached = []
+        attach = hub.attach_with_snapshot
+
+        async def counted(ws):
+            attached.append(ws)
+            await attach(ws)
+
+        hub.attach_with_snapshot = counted
+        try:
+            for _visit in range(2):
+                attached.clear()
+                await instance.call("Page.navigate", {"url": "about:blank"}, session=instance.page_session)
+                await instance.call("Page.navigate", {"url": url}, session=instance.page_session)
+                await until(instance, "typeof state !== 'undefined' && !!state.views['s:0:%d'] && "
+                                      "state.views['s:0:%d'].activeView().draftReady" % (sid, sid))
+                await evaluate(instance, "window.demoView = state.views['s:0:%d'].activeView(); true" % sid)
+                await until(instance, "!demoView.openingRows && !!spellDictionary.data && !!document.querySelector('#conn-dot.ok')")
+        finally:
+            del hub.attach_with_snapshot
+        assert len(attached) == 1, "one connection serves the page: {}".format(len(attached))
+        visit = await evaluate(instance, """(() => {
+            const entries = performance.getEntriesByType('resource').map(e => ({
+                path: new URL(e.name).pathname, sent: e.transferSize, size: e.decodedBodySize}));
+            const drawn = [...demoView.inner.children].filter(n => n.dataset.seq);
+            return {assets: entries.filter(e => e.path.startsWith('/static/')),
+                state: entries.filter(e => e.path === '/api/state').length,
+                foot: Math.abs(demoView.scroll.scrollHeight - demoView.scroll.scrollTop - demoView.scroll.clientHeight) < 2,
+                rows: drawn.length, newest: drawn[drawn.length - 1].textContent.trim(),
+                rowsInList: document.querySelectorAll('#sess-groups .sess-item').length,
+                active: !!document.querySelector('#sess-groups .sess-item.active')};
+        })()""")
+        names = {entry["path"] for entry in visit["assets"]}
+        assert {"/static/app.js", "/static/app.css", "/static/auth.css", "/static/navigation.js", "/static/dict/en.txt",
+                "/static/vendor/marked.min.js", "/static/vendor/purify.min.js"} <= names, names
+        assert all(entry["sent"] == 0 and entry["size"] > 0 for entry in visit["assets"]), visit["assets"]
+        assert visit["state"] == 1 and visit["foot"] and visit["active"] and visit["rowsInList"] > 3, visit
+        assert visit["rows"] >= 150 and visit["newest"] == "Step 149 is done.", visit
+        assert await evaluate(instance, """fetch('/').then(r => r.headers.get('cache-control'))""") == "no-store"
+    print("PASS: coming back downloads no script, style or dictionary again, asks for the state once and holds "
+          "one conversation connection, on desktop and phone", flush=True)
+
+
 async def lazy_assets_checks(console, sid):
     """Two first-use terminal panes, a failed download/retry, and reload restore."""
     tabs, terminals = [], []
@@ -4116,7 +4487,8 @@ async def prompt_gutter_checks(instance):
         const centre = box => box.left + box.width / 2, middle = box => box.top + box.height / 2;
         const inner = r(v.inner), composer = r(v.composer.box);
         const bubbles = new Map(g.bubbles().map(node => [node.dataset.seq, node]));
-        const pins = [...g.pins.entries()].map(([seq, pin]) => {
+        // as they stand in the page, which is the order they are read out in
+        const pins = [...g.pins.entries()].sort((a, b) => a[1].compareDocumentPosition(b[1]) & 4 ? -1 : 1).map(([seq, pin]) => {
             const box = r(pin), dot = r(pin.querySelector('.prompt-pin-dot'));
             return {seq, number: pin.querySelector('.prompt-pin-dot').textContent, steer: pin.classList.contains('steer'),
                     centre: centre(dot), gap: box.top - r(bubbles.get(String(seq))).top, right: box.right,
@@ -9239,7 +9611,9 @@ async def background_count_checks(a, b, hub):
                 "mobile": width == 390}, session=a.page_session)
             for theme in ("dark", "light"):
                 await evaluate(a, "applyTheme(" + json.dumps(theme) + "); true")
-                await asyncio.sleep(.4)   # the pill's colours ease into the theme like its neighbours'
+                # the pill's colours ease into the theme like its neighbours', on a busy machine later than usual
+                await evaluate(a, "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => Promise.all("
+                               "demoView.root.querySelector('.chip.background-tasks').getAnimations().map(e => e.finished.catch(() => {})))).then(() => true)")
                 layout = await evaluate(a, """(() => {
                     const chip=demoView.root.querySelector('.chip.background-tasks');
                     const lane=chip.parentElement;
@@ -13896,6 +14270,12 @@ async def main(args):
                 await lazy_assets_checks(instances[0], sid)
                 await terminal_io_checks(instances[0])
                 return
+            if args.reentry_only:
+                await reentry_checks(instances[0], url, sid)
+                return
+            if args.wake_only:
+                await wake_checks(instances[0], url, sid)
+                return
             if args.navigation_only:
                 await navigation_checks(instances[0], url, sid, args.screenshots)
                 await loop_checks(instances[0], args.screenshots)
@@ -14094,6 +14474,8 @@ async def main(args):
             await navigation_checks(instances[0], url, sid, args.screenshots)
             if args.screenshots:
                 await screenshots(instances[0])
+            await reentry_checks(instances[0], url, sid)
+            await wake_checks(instances[0], url, sid)
     finally:
         for instance in instances:
             await instance.stop("test finished")
@@ -14155,5 +14537,7 @@ if __name__ == "__main__":
     parser.add_argument("--sidebar-width-only", action="store_true")
     parser.add_argument("--backup-schedule-only", action="store_true")
     parser.add_argument("--lazy-assets-only", action="store_true")
+    parser.add_argument("--reentry-only", action="store_true")
+    parser.add_argument("--wake-only", action="store_true")
     parser.add_argument("--directories-only", action="store_true")
     asyncio.run(main(parser.parse_args()))

@@ -4,17 +4,17 @@ Code assets retain a small process-local cache of compressed bytes, keyed by
 their file identity. Nothing is written beside the source files, and an edit
 invalidates its cached representation automatically. Reads and compression run
 outside the event loop. JSON/HTML responses are compressed but never cached.
+An asset asked for by the digest of its bytes (``assets.py``) is marked as one
+the browser may keep.
 """
 from functools import lru_cache
 import gzip
 import mimetypes
-import os
 from pathlib import Path
-import stat
 
 from aiohttp import web
 
-from puppy import workers
+from puppy import assets, workers
 
 MIN_BYTES = 1024
 GZIP_LEVEL = 6
@@ -48,35 +48,38 @@ def vary_encoding(response):
         response.headers["Vary"] = (value + ", " if value else "") + "Accept-Encoding"
 
 
-def _identity(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
 def _gzip(body):
     return gzip.compress(body, compresslevel=GZIP_LEVEL, mtime=0)
 
 
 @lru_cache(maxsize=ASSET_CACHE_ENTRIES)
 def _gzip_asset(path, identity):
-    with path.open("rb") as source:
-        body = source.read()
-        if _identity(os.fstat(source.fileno())) != identity:
-            # An edit raced this read. Let FileResponse serve the current file;
-            # do not retain bytes under the old file's identity.
-            raise OSError("Asset changed while reading")
-    return _gzip(body)
+    # An edit that races the read raises: FileResponse then serves the current
+    # file, and no bytes are retained under the old file's identity.
+    body = assets.read(path, identity)
+    return _gzip(body), assets.digest(body)
 
 
 def _asset(directory, filename):
-    root = Path(directory).resolve()
-    path = (root / filename).resolve()
-    path.relative_to(root)
-    info = path.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size < MIN_BYTES:
+    path, info = assets.locate(directory, filename)
+    if info.st_size < MIN_BYTES:
         return None
-    body = _gzip_asset(path, _identity(info))
+    body, digest = _gzip_asset(path, assets.identity(info))
     content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-    return body, content_type
+    return body, content_type, digest
+
+
+async def _keep_named(request, response, directory, filename):
+    """Let the browser keep a whole file it asked for by its digest."""
+    named = request.query.get("v", "")
+    if not named or any(name in request.headers for name in FILE_CONDITIONS):
+        return
+    try:
+        current = await workers.io.run(assets.version, directory, filename)
+    except (OSError, ValueError, RuntimeError):
+        return
+    if named == current:
+        response.headers["Cache-Control"] = assets.CACHE_CONTROL
 
 
 @web.middleware
@@ -87,15 +90,19 @@ async def middleware(request, handler):
         return response
 
     if isinstance(response, web.FileResponse):
-        # Only the static router's JS/CSS files. Its normal path checks have
-        # already run; downloads, the dictionary's own gzip sibling and other
-        # file responses keep their existing serving behavior.
+        # Only the static router's files. Its normal path checks have already
+        # run; downloads and other file responses keep their own behavior, and
+        # so does the dictionary's gzip sibling.
         info = request.match_info.route.resource.get_info()
         filename = request.match_info.get("filename", "")
-        if "directory" not in info or Path(filename).suffix not in (".js", ".css"):
+        if "directory" not in info:
+            return response
+        if Path(filename).suffix not in (".js", ".css"):
+            await _keep_named(request, response, info["directory"], filename)
             return response
         vary_encoding(response)
         if not accepts_gzip(request) or any(name in request.headers for name in FILE_CONDITIONS):
+            await _keep_named(request, response, info["directory"], filename)
             return response
         try:
             asset = await workers.io.run(_asset, info["directory"], filename)
@@ -103,10 +110,15 @@ async def middleware(request, handler):
             # Preserve FileResponse's missing-file, permission and path errors.
             return response
         if asset is None:
+            await _keep_named(request, response, info["directory"], filename)
             return response
-        body, content_type = asset
+        body, content_type, digest = asset
         headers = response.headers.copy()
         headers["Content-Encoding"] = "gzip"
+        # The digest of the very bytes this answer carries, so an address can
+        # never be kept with another file's contents behind it.
+        if request.query.get("v") == digest:
+            headers["Cache-Control"] = assets.CACHE_CONTROL
         headers.setdefault("Content-Type", content_type)
         return web.Response(body=body, headers=headers)
 

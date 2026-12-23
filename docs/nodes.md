@@ -36,6 +36,11 @@ subscriptions. The UI stops recurring session/node/engine, upgrade-readiness,
 and browser/terminal-catalog reads only after the corresponding negotiated
 stream is live, and retains timer-driven HTTP while streams are disconnected.
 
+A viewer may send `{"type":"ping"}` on `/api/ws/updates` and gets
+`{"type":"pong"}`, in order with what is already on its way to it; anything else
+it sends is passed over. The console asks after a sleep
+([coming back](console.md#coming-back-to-an-open-page)).
+
 Keep HTTP for bootstrap, explicit commands/queries, uploads/downloads,
 search/history pagination, and other byte/request-response work. Active-turn
 ask/steer handoffs may share `/api/ws/session/{id}` only behind

@@ -80,7 +80,8 @@ const context = vm.createContext({
   CSS: { supports: () => true }, Event: FakeEvent, console, Int32Array, Number, Math, Date, Set, Map,
   URL: { createObjectURL: () => "blob:fake", revokeObjectURL: () => {} },
   AbortController, setTimeout, clearTimeout, getComputedStyle: () => ({}),
-  fetch: (url, init) => dictionaryReply(url, init),
+  fetch: (url, init) => { calls.fetched = url; return dictionaryReply(url, init); },
+  consoleAssetUrl: file => "https://example.test/static/" + file + "?v=digest",
   api: async (bid, route, options = {}) => {
     calls.requests.push({ bid, route, method: options.method || "GET", body: options.body });
     const reply = replies.length ? replies.shift() : spellingPayload([]);
@@ -150,6 +151,8 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => 
   assert.equal(spellWordKnown("teh"), true);
   await loadSpellDictionary();
   assert.ok(spellDictionary.data, "the bundled dictionary loaded");
+  assert.equal(calls.fetched, "https://example.test/static/dict/en.txt?v=digest",
+    "asked for by its content, so a browser that has it keeps it");
   assert.deepEqual(calls.toasts, []);
   assert.equal(spellPersonal.words, null);
   assert.deepEqual(marks("teh recieve"), [], "no marks until the added words are known");

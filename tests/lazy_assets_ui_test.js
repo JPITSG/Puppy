@@ -14,12 +14,17 @@ const between = (from, to) => {
 };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function harness() {
+function harness(named = null) {
   const document = new FakeDocument();
   document.head = document.createElement("head");
   document.body.appendChild(document.head);
   document.head.innerHTML = '<link id="console-styles"><link id="app-styles">';
   document.currentScript = { src: "https://example.test/console/static/app.js?v=17" };
+  if (named) {
+    const data = document.createElement("script");
+    data.id = "console-assets"; data.textContent = JSON.stringify(named);
+    document.body.appendChild(data);
+  }
   const timers = new Map(), notices = [], sockets = [], terminals = [];
   let timerId = 0;
   class Terminal {
@@ -46,12 +51,15 @@ function harness() {
     saveTabs() {}, syncSessionBrowserChips() {},
     wsUrl: (_bid, name) => name,
     WebSocket: class {
+      static get OPEN() { return 1; }
       constructor(url) { this.url = url; this.readyState = 0; sockets.push(this); }
+      close() { this.readyState = 3; }
     },
     ResizeObserver: class { observe() {} disconnect() {} },
   });
   vm.runInContext(between("/* ================= optional libraries", "/* ================= helpers") +
     between("const MD_URI_PATTERN", "/* Engine output sometimes") +
+    between("/* Its connection takes several round trips", "/* ================= auth =") +
     between("class SessionView {", "/* ================= BrowserView") +
     "\nglobalThis.Chat = SessionView; globalThis.Term = TermView;", context);
   const nodes = () => document.head.children.filter(node => node.src || node.href);
@@ -137,6 +145,34 @@ function harness() {
   const reopened = c.chat(); await reopened.connect();
   assert.equal(c.sockets.length, 1); assert.equal(c.nodes().length, 2);
   await reopened.connect(); assert.equal(c.sockets.length, 1);
+  // The connection opened beside the state request is the first view's: what
+  // it brought meanwhile arrives in order, before anything newer.
+  const e = harness(), opened = e.chat();
+  opened.handle = message => { (opened.got = opened.got || []).push(message.n); };
+  e.context.noteRemoteSocketReachable = () => {};
+  e.context.openConversationEarly({bid: 0, sid: 7});
+  const [ahead] = e.sockets, says = n => ahead.onmessage({data: JSON.stringify({type: "status", n})});
+  says(1);
+  ahead.readyState = 1;
+  const joining = opened.connect();
+  says(2);
+  e.finish("marked.min.js"); e.finish("purify.min.js");
+  await joining;
+  says(3);
+  assert.equal(e.sockets.length, 1, "no second connection");
+  assert.equal(opened.ws, ahead);
+  assert.deepEqual(opened.got, [1, 2, 3]);
+  const later = e.chat(); await later.connect();
+  assert.equal(e.sockets.length, 2, "a later view makes its own");
+  e.context.openConversationEarly({bid: 0, sid: 8});
+  [...e.timers.values()].filter(timer => timer.ms === 10000).forEach(timer => timer.fn());
+  assert.deepEqual(e.sockets.map(ws => ws.readyState), [1, 0, 3], "one no view takes is closed");
+
+  const v = harness({ "vendor/marked.min.js": "aa11" });
+  v.context.loadMarkdownLibraries().catch(() => {});
+  assert.deepEqual(v.nodes().map(node => new URL(node.src).search), ["?v=aa11", "?v=17"],
+    "a file goes by the digest its page named, any other by the script's own");
+
   const f = harness(), plain = f.chat();
   const fallback = plain.connect();
   f.finish("marked.min.js", false); f.finish("purify.min.js", false);

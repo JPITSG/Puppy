@@ -1676,8 +1676,17 @@ generated session titles and theirs in [Session titles](docs/session-titles.md).
 
 Signed-in console startup uses one authenticated state request. Startup scripts,
 styles, HTML and the initial state use gzip when supported. Compressed scripts
-and styles are reused in server memory until their source changes; authentication
-and the browser's `no-store` policy still apply to every load.
+and styles are reused in server memory until their source changes. The browser
+keeps scripts, styles and the spelling dictionary until their content changes, so
+coming back downloads none of them again; the page itself and its state are asked
+for, behind sign-in, on every visit. (Browsers keep nothing from an address with a
+certificate warning.) A conversation shows its newest messages first and fills in
+the ones above them.
+
+A console left open while the computer or phone slept checks its connection when
+it wakes and replaces a dead one within seconds. Conversations then continue from
+what is on the page, and a terminal whose shell still runs reconnects by itself.
+
 Long work never takes the threads the pages need: task copies, moves, backups,
 workspace sync, Git checks and searches run in threads of their own. If
 Puppy's event loop or the pages' threads stop answering for ten seconds, it
@@ -1778,6 +1787,8 @@ python3 tests/compression_test.py    # startup gzip, cache invalidation and stat
 python3 tests/auth_surface_test.py   # public sign-in isolation and authenticated assets
 node tests/auth_ui_test.js           # sign-in/setup, direct state startup, session windows and expired logins
 node tests/lazy_assets_ui_test.js     # optional libraries, retries and closed-view guards
+node tests/opening_ui_test.js        # where a conversation's first drawing may be cut
+node tests/wake_ui_test.js           # connections checked and replaced after sleep
 node tests/sidebar_ui_test.js        # sidebar ordering, pins, reorders, filtering
 python3 tests/session_directories_test.py # directory events, recovery and fallback on both runtimes
 node tests/tab_drag_ui_test.js       # task discovery, saved visibility and tab dragging

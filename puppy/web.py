@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import re
 import secrets
 import shutil
 import tempfile
@@ -14,7 +15,7 @@ import time
 
 from aiohttp import WSMsgType, web
 
-from puppy import (__version__, agent_notes, auth, backends, backup_schedule, bind_verify, browser, compression,
+from puppy import (__version__, agent_notes, assets, auth, backends, backup_schedule, bind_verify, browser, compression,
                    cli_auto_upgrade, cli_releases,
                    cli_upgrade, config, db, engine_defaults, host_metrics, listener_handoff, notices, notify, operations,
                    places, project_move, prompt_index, spelling, token_usage,
@@ -31,6 +32,8 @@ log = logging.getLogger("puppy.web")
 
 _index_cache = None
 _auth_cache = None
+# an asset in the console's page, addressed by what it holds
+ASSET_ADDRESS = re.compile(r"(/static/([\w./-]+))\?v=__V__")
 
 FAVICON_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
                "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
@@ -85,9 +88,15 @@ async def h_index(request: web.Request):
     if _index_cache is None:
         path = os.path.join(config.STATIC_DIR, "index.html")
         with open(path, "r", encoding="utf-8") as f:
-            html = f.read()
-        _index_cache = html.replace("__V__", __version__)
-    return web.Response(text=_index_cache, content_type="text/html")
+            _index_cache = f.read()
+    # Every asset is named by its current content, so the browser keeps the
+    # ones that did not change (assets.py). The page itself is never kept.
+    named = await workers.io.run(assets.versions, config.STATIC_DIR)
+    html = ASSET_ADDRESS.sub(
+        lambda match: "{}?v={}".format(
+            match.group(1), named.get(match.group(2), __version__)), _index_cache)
+    html = html.replace("__ASSETS__", json.dumps(named, separators=(",", ":")))
+    return web.Response(text=html, content_type="text/html")
 
 
 async def h_favicon(request: web.Request):
@@ -2010,8 +2019,18 @@ async def ws_session(request: web.Request):
     return ws
 
 
+def _is_ping(text: str) -> bool:
+    """A console asking whether its connection still leads here. A device that
+    slept finds its own end open long after this end gave it up."""
+    try:
+        message = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(message, dict) and message.get("type") == "ping"
+
+
 async def ws_updates(request: web.Request):
-    ws = web.WebSocketResponse(heartbeat=30)
+    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 16)
     await ws.prepare(request)
     live_websockets.track(request, ws)
     runner.updates_attach(ws)
@@ -2019,6 +2038,8 @@ async def ws_updates(request: web.Request):
         async for msg in ws:
             if msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
                 break
+            if msg.type == WSMsgType.TEXT and _is_ping(msg.data):
+                runner.updates_reply(ws, {"type": "pong"})
     finally:
         runner.updates_detach(ws)
     return ws

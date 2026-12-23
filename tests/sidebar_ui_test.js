@@ -439,6 +439,67 @@ const bare = consoleFor([session(1, 40, { git: { repo: true, checked_at: 1 } })]
 bare.render();
 assert.equal(bare.document.querySelectorAll(".si-git").length, 0);
 
+// Many reasons to redraw between two frames are one drawing, from the state
+// they leave behind; a page given no frames is drawn by the timer instead.
+{
+  const frames = [], timers = [], drawn = [];
+  const queue = vm.createContext({ console: { warn: (...args) => drawn.push(args[0]) },
+    requestAnimationFrame: fn => { frames.push(fn); return frames.length; },
+    cancelAnimationFrame: id => { frames[id - 1] = null; },
+    setTimeout: (fn, ms) => { timers.push(fn); return timers.length; },
+    clearTimeout: id => { timers[id - 1] = null; },
+    renderSidebar: () => { drawn.push("sidebar"); }, drawRemoteStateViews: () => { drawn.push("views"); } });
+  vm.runInContext(between("const UNSEEN_REDRAW_MS", "function renderSidebar("), queue);
+  const run = list => { const due = list.splice(0); due.forEach(fn => fn && fn()); };
+  queue.queueSidebar(); queue.queueSidebar(); queue.queueSidebar();
+  assert.deepEqual(drawn, [], "nothing is drawn while messages still arrive");
+  run(frames);
+  assert.deepEqual(drawn.splice(0), ["sidebar"]);
+  run(timers);
+  assert.deepEqual(drawn, [], "the frame leaves the timer nothing to do");
+  queue.queueSidebar(); queue.queueStateViews(true); queue.queueSidebar();
+  run(timers);
+  assert.deepEqual(drawn.splice(0), ["sidebar", "views"], "an unseen page is kept current as well");
+  run(frames);
+  assert.deepEqual(drawn, []);
+  queue.queueSidebar(); run(frames);
+  assert.deepEqual(drawn.splice(0), ["sidebar"], "the views are drawn only when they were asked for");
+  queue.renderSidebar = () => { throw new Error("broken row"); };
+  queue.queueStateViews(true); run(frames);
+  assert.deepEqual(drawn, ["sidebar update failed", "views"], "one failing part does not stop the rest");
+}
+
+// Rows are measured only when something can have moved: reading one place makes
+// the browser lay out the whole page.
+{
+  const document = new FakeDocument(), root = document.createElement("div");
+  let now = 1000, reads = 0;
+  const moved = [];
+  const context = vm.createContext({ performance: { now: () => now }, window: {},
+    REORDER_MOTION_MS: 200, REORDER_EASING: "ease" });
+  vm.runInContext(between("let sessionRowsMoveUntil", "/* The two places a session is listed"), context);
+  const draw = keys => context.animateSessionRows(root, () => {
+    root.innerHTML = "";
+    keys.forEach((key, index) => {
+      const row = document.createElement("div");
+      row.className = "sess-item"; row.dataset.sessionKey = key;
+      row.getBoundingClientRect = () => { reads++; return { top: index * 40, height: 40 }; };
+      row.animate = frames => { moved.push([key, frames[0].transform]); return {}; };
+      root.appendChild(row);
+    });
+  }, keys);
+  draw(["a", "b", "c"]); draw(["a", "b", "c"]); draw(["a", "b", "c"]);
+  assert.equal(reads, 0, "an unchanged order is never measured");
+  draw(["c", "a", "b"]);
+  assert.deepEqual(moved.splice(0), [["c", "translate(0,80px)"], ["a", "translate(0,-40px)"], ["b", "translate(0,-40px)"]]);
+  reads = 0; now += 50; draw(["c", "a", "b"]);
+  assert.equal(reads, 6, "a move under way is carried on from where its rows are");
+  now += 500; reads = 0; draw(["c", "a", "b"]);
+  assert.equal(reads, 0);
+  draw(["c", "a"]);
+  assert.ok(reads > 0, "a row that left moves the others");
+}
+
 // Focusing a session asks the node once per change of focus: the same session
 // again, however it is re-selected, sends nothing; a session on an unreachable
 // node sends nothing; and an answer lands on the row and redraws the list.

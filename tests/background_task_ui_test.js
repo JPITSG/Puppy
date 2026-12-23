@@ -426,7 +426,7 @@ function header(sid = 1, bid = 0) {
   v.steering = v.sideQuestion = {};
   v.scrollBottom = v.syncHeadOverflow = v.updateSteerControl = v.renderStatus =
     v.updateApprovalControl = v.setSteeringState = v.setSideQuestionState =
-    v.initializeDraft = v.rebuildTranscript = v.mergeSkipped = v.renderQueue =
+    v.initializeDraft = v.continueTranscript = v.openTranscript = v.mergeSkipped = v.renderQueue =
     v.updateHead = v.syncLiveStatus = v.hideApproval = v.clearLive =
     v.renderEvent = v.syncTailPill = v.syncFolderState = () => {};
   v.setStatus = text => { v.statusText = text; };

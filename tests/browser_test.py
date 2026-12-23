@@ -2971,7 +2971,8 @@ def check_transcript_batching(ui_source: str) -> None:
     snapshot = ui_source[
         ui_source.index('      case "snapshot":'):
         ui_source.index('      case "draft":')]
-    assert "this.rebuildTranscript(d.events" in snapshot
+    assert "this.continueTranscript(d.events)" in snapshot
+    assert "this.openTranscript(d.events, d.events.length >= 200)" in snapshot
     assert "this.renderEvent(ev, false)" not in snapshot
 
     def method(name):
@@ -4121,11 +4122,18 @@ def check_opencode_chat_models(ui_source: str, css_source: str) -> None:
     assert 'opencode: "OC"' in ui_source
     assert 'opencode: "OpenCode"' in ui_source
     assert '.prov-opencode{' in css_source
-    assert 'url("/static/vendor/opencode.svg") center/contain no-repeat' in css_source
+    assert 'var(--mark-opencode) center/contain no-repeat' in css_source
     assert "width:17px;height:11px" in css_source
     assert "width:22px;height:18px;color:var(--opencode)" in css_source
     assert ".engine-model-config{" not in css_source
 
+    # every engine's mark travels in the stylesheet, drawn from its vendored file
+    for name in ("anthropic", "openai", "opencode"):
+        vendored = (BASE / "puppy" / "static" / "vendor" / (name + ".svg")).read_text()
+        drawn = re.search(r'--mark-' + name + r':url\("data:image/svg\+xml,(.*?)"\);', css_source).group(1)
+        assert re.findall(r'(?:viewBox|d|fill-rule)="(.*?)"', vendored) == \
+            re.findall(r"(?:viewBox|d|fill-rule)='(.*?)'", drawn), name
+        assert 'url("/static/vendor/' not in css_source
     mark_source = (BASE / "puppy" / "static" / "vendor" / "opencode.svg").read_text()
     assert 'viewBox="0 0 31 20"' in mark_source
     assert 'M0 0h14v20H0zM4 4h6v12H4zM18 0h13v4h-9v12h9v4H18z' in mark_source
@@ -7925,8 +7933,8 @@ async def main() -> None:
             # A resumed/online phone wakes any session socket whose timer was
             # frozen in the background. Successful transport evidence clears
             # only the overlay; it never overwrites model activity again.
-            assert ui_source.count("wakeSessionConnections();") == 2
-            assert ui_source.count("wakeRemoteUpdateConnections();") == 2
+            assert 'addEventListener("online", () => wakeConnections("online"));' in ui_source
+            assert 'if (document.visibilityState === "visible") wakeConnections("resume");' in ui_source
             assert ui_source.count("this.setReconnecting(false);") == 2
             assert "this.setReconnecting(true);" in ui_source
             assert 'this.setStatus("Connection lost' not in ui_source

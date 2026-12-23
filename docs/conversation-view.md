@@ -3,6 +3,29 @@
 What a transcript's reader controls and what its cards show, beyond the messages
 themselves.
 
+## Opening and reconnecting
+
+A conversation opens at its foot, so its newest `OPENING_ROWS` are drawn first
+and the rest of the page follows above them in short steps, once those have been
+shown (`openTranscript`, `fillOpening`). `openingSplit()` picks the cut: never
+between a row and one folded into it (a call and its result, a question and its
+answer, a turn and the reports that read its prompt), so the finished page is
+the one a single drawing gives. A page with a message to jump to, or out of
+sight, is drawn whole, and anything that needs an older row
+(`findEventNode`, the load-older button) finishes the page first.
+
+A connection that comes back continues from the rows already there
+(`continueTranscript`): stored messages are only ever added to, so just the newer
+ones are drawn, opened cards stay open and older messages stay loaded. When the
+snapshot does not hold the newest message on the page, with the time it was
+written, the page is drawn again. The reader stays where they were in a
+conversation that stood still, and otherwise lands on the newest message, as a
+tab coming onto the screen does.
+
+A new row that folds into an earlier one, or reads one, joins `openingSplit()`
+and `REENTRY_PAGE` in `tests/console_browser_test.py`, whose `--reentry-only`
+lane compares both paths with a page drawn whole.
+
 ## The prompt gutter
 
 The prompt gutter is `PromptGutter` (its own section before `SessionView` in

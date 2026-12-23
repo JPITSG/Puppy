@@ -76,6 +76,8 @@ const context = vm.createContext({
   esc: text => String(text), layoutSwatchRow() {},
   linkifyInto: (node, text) => { node.textContent = text; },
   window: { addEventListener() {}, removeEventListener() {} }, wireDirectoryPicker() {},
+  // the next frame, at once: every sync below is read straight afterwards
+  requestAnimationFrame: draw => { draw(); return 1; }, cancelAnimationFrame() {},
   renderSidebar: () => { sidebarUpdates++; }, syncTabsWithSessions: () => { tabUpdates++; },
   acceptStateSnapshot: () => true, noteLocalStateStreamTopic() {}, ingestSessionActivity() {},
   toast: (...args) => notices.push(args), TOAST_LONG: 7000, ENGINE_POLL_TIMEOUT: 10000,
@@ -96,6 +98,7 @@ vm.runInContext([
   between("function isScratchWorkspace(", "/* Whether a session shows its head strip"),
   between("function applyNodeStateSnapshot(", "function applyRemoteStreamState("),
   between("function syncRemoteStateViews()", "function remoteStoppingMessage("),
+  between("const UNSEEN_REDRAW_MS", "function renderSidebar("),
   between("const SESSION_TOOLS =", "function sessionToolLabel("),
   between("/* ================= questions the engine asks", "function toolCardNode("),
   between("class SessionView {", "/* ================= TermView"),

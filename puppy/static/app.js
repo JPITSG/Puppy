@@ -3,15 +3,26 @@
 
 /* ================= optional libraries ================= */
 /* Optional libraries share one load per page, including concurrent panes.
-   Keep the console script's version and URL prefix, even across a restart.
-   A failed asset is evicted so reopening a view can retry just that asset. */
+   Keep the console script's URL prefix and the versions its page named, even
+   across a restart. A failed asset is evicted so reopening a view can retry
+   just that asset. */
 const CONSOLE_SCRIPT_URL = new URL(document.currentScript.src);
+/* Each file under its content's own digest, which is what lets the browser
+   keep it. One the page did not name takes the script's, and is not kept. */
+const CONSOLE_ASSET_VERSIONS = (() => {
+  try { return JSON.parse(document.getElementById("console-assets").textContent) || {}; }
+  catch (error) { return {}; }
+})();
+function consoleAssetUrl(file) {
+  const url = new URL(file, CONSOLE_SCRIPT_URL);
+  const version = CONSOLE_ASSET_VERSIONS[file];
+  url.search = version ? `?v=${encodeURIComponent(version)}` : CONSOLE_SCRIPT_URL.search;
+  return url.href;
+}
 const CONSOLE_ASSET_TIMEOUT_MS = 15000;
 const consoleAssets = new Map();
 function loadConsoleAsset(file, { stylesheet = false, ready = () => true } = {}) {
-  const url = new URL(file, CONSOLE_SCRIPT_URL);
-  url.search = CONSOLE_SCRIPT_URL.search;
-  const key = url.href;
+  const key = consoleAssetUrl(file);
   if (consoleAssets.has(key)) return consoleAssets.get(key);
   const pending = new Promise((resolve, reject) => {
     const node = document.createElement(stylesheet ? "link" : "script");
@@ -1680,6 +1691,9 @@ const QUEUE_ROWS = 5;     // queued messages listed before collapsing to "+N mor
    before the top of the transcript that countdown begins. */
 const LOAD_OLDER_DELAY = 550;
 const LOAD_OLDER_MARGIN = 140;
+/* How many of the newest rows a conversation shows first, and how many more
+   each following step adds until its opening page is complete. */
+const OPENING_ROWS = 48;
 /* Nearby jump targets extend the live tail; farther targets load a bounded
    history window. */
 const JUMP_PAGE_REACH = 2;
@@ -3078,6 +3092,7 @@ async function api(bid, path, opts = {}) {
   const o = { headers: {}, ...opts };
   const noAuthRedirect = o.noAuthRedirect === true;
   delete o.noAuthRedirect;
+  delete o.answer;
   const timeoutMs = Math.max(0, Number(o.timeoutMs) || 0);
   delete o.timeoutMs;
   let timeout = null;
@@ -3104,7 +3119,10 @@ async function api(bid, path, opts = {}) {
   try {
     let r;
     try {
-      r = await fetch(apiPath(bid, path), o);
+      // `answer`: a request for the same thing that is already on its way; any
+      // answer but the thing itself is asked for again, in the ordinary way
+      if (opts.answer) r = await opts.answer.catch(() => null);
+      if (!r || !r.ok) r = await fetch(apiPath(bid, path), o);
     } catch (e) {
       if (opts.signal && opts.signal.aborted) throw Object.assign(new Error("Request cancelled"), { cancelled: true });
       if (controller && controller.signal.aborted) throw new Error("request timed out");
@@ -4718,6 +4736,43 @@ function loadTabs() {
   } catch (e) {}
 }
 
+/* The conversation this page is about to put back on screen, or null. */
+function openingConversation() {
+  if (POPOUT) return POPOUT;
+  try {
+    const saved = JSON.parse(lsGet("puppy.tabs") || "null");
+    if (!saved || saved.version !== 2) return null;
+    return storedTabs(saved.tabs).find(tab =>
+      tab.type === "session" && tab.id === saved.active) || null;
+  } catch (e) { return null; }
+}
+
+/* Its connection takes several round trips of its own, so one to this node
+   starts beside the state request rather than after it. Whatever arrives is
+   held until the conversation's view takes the connection over (connect()),
+   which then sees every message from the first. One nobody takes - its tab is
+   gone, or the page went elsewhere - is closed. */
+const OPENING_SOCKET_MS = 10000;
+let openingSocket = null;
+function openConversationEarly(tab) {
+  if (tab.bid || !(tab.sid > 0)) return;
+  const early = { sid: tab.sid, held: [], ws: new WebSocket(wsUrl(0, `ws/session/${tab.sid}`)) };
+  early.ws.onmessage = event => early.held.push(event);
+  openingSocket = early;
+  setTimeout(() => {
+    if (openingSocket !== early) return;
+    openingSocket = null;
+    early.held.length = 0;
+    try { early.ws.close(); } catch (error) {}
+  }, OPENING_SOCKET_MS);
+}
+function takeOpeningSocket(bid, sid) {
+  const early = openingSocket;
+  if (!early || bid || early.sid !== sid) return null;
+  openingSocket = null;
+  return early.ws.readyState <= WebSocket.OPEN ? early : null;
+}
+
 /* ================= auth ================= */
 function showAuth() {
   if (state.leavingForAuth) return;
@@ -4740,6 +4795,14 @@ async function enterApp() {
   state.authed = true;
   $("app").classList.remove("hidden");
   syncSideMinimum();
+  /* A restored conversation needs its connection and the formatting
+     libraries: both start beside the state. A failure is the view's to
+     report, and it asks again. */
+  const opening = openingConversation();
+  if (opening) {
+    loadMarkdownLibraries().catch(() => {});
+    openConversationEarly(opening);
+  }
   await refreshState();
   if (POPOUT) {
     /* A session's own window holds its one tab, never the saved layout. A
@@ -4781,8 +4844,16 @@ async function enterApp() {
   navigation.start(route && (!POPOUT || route.tab === POPOUT.id) ? route : null);
 }
 
+/* The page asked for the state before this script had arrived. That answer
+   serves the first read only; every later one asks again. */
+function takeOpeningState() {
+  const answer = window.puppyOpeningState;
+  window.puppyOpeningState = null;
+  return answer && typeof answer.then === "function" ? answer : null;
+}
+
 async function refreshState() {
-  const s = await api(0, "state");
+  const s = await api(0, "state", { answer: takeOpeningState() });
   state.nodeCapabilities = Array.isArray(s.capabilities) ? s.capabilities : [];
   state.instance = s.instance_name;
   if (typeof s.version === "string") state.version = s.version;
@@ -4810,7 +4881,7 @@ async function refreshState() {
   ingestSessionActivity(0, state.sessions, s.server_time);
   reconcileRemoteState();
   state.defaultCwd = s.default_cwd || "/";
-  renderSidebar();
+  queueSidebar();
   return s;
 }
 
@@ -5083,7 +5154,7 @@ function handleUpdatesMessage(d) {
   } else if (d.type === "browser") {
     state.browser = { ...state.browser, enabled: !!d.enabled };
     if (d.enabled === false) closeBrowserTabsForBackend(0);
-    renderSidebar();
+    queueSidebar();
   } else if (d.type === "browser_activity") {
     handleBrowserActivity(0, d.session_id, d.turn_id, d.browser_id);
   } else if (d.type === "terminal_activity") {
@@ -5094,7 +5165,7 @@ function handleUpdatesMessage(d) {
     handlePreviewActivity(0, d.session_id, d.preview_id, d.event, d.closed === true, d.name);
   } else if (d.type === "workspace_links" && Array.isArray(d.links)) {
     state.workspaceLinks = d.links;
-    renderSidebar();
+    queueSidebar();
     refreshWorkspaceChips();
   }
 }
@@ -5120,9 +5191,87 @@ async function refreshAfterUpdatesReconnect(sequence, ws) {
   renderFootEngines();
 }
 
+/* ---- coming back to a page that stayed open ----
+   A device that slept, or moved to another network, wakes with connections
+   that still read as open but lead nowhere: the node gave them up long ago and
+   the browser can take a minute to notice. So waking asks the node for a word.
+   When it stays silent, or the state connection turns out to have ended, every
+   connection from before is replaced at once instead of being waited for. */
+const WAKE_ANSWER_MS = 2500;   // this long without a word: the connection is dead
+const WAKE_SPAN_MS = 10000;    // a retry this soon after waking does not wait
+const WAKE_PAUSE_MS = 10000;   // the page's clock stood still this long: it slept
+let wake = { at: -Infinity, retried: new Set() };
+let wakeCheck = null;          // { ws, timer } while an answer is awaited
+let lostWithUpdates = [];      // the other connections open when that one was lost
+
+/* How long a lost connection waits before its next try. The first one after
+   waking goes at once, and only the first: a node that takes a connection and
+   drops it again must not be called in a loop. */
+function reconnectWait(owner, retry) {
+  if (Date.now() - wake.at < WAKE_SPAN_MS && !wake.retried.has(owner)) {
+    wake.retried.add(owner);
+    return 0;
+  }
+  return Math.round(retry * (.85 + Math.random() * .3));
+}
+
+function connectionOwners() {
+  return [...liveViews(), ...remoteUpdateConnections.values()]
+    .filter(owner => owner && owner.ws);
+}
+
+/* Its own close handler says what losing it means. The real close event, which
+   a dead connection can hold back for a minute, then finds it replaced. */
+function giveUpConnection(ws) {
+  if (typeof ws.onclose === "function") ws.onclose();
+  try { ws.close(); } catch (error) {}
+}
+
+function replaceLostConnections() {
+  const lost = new Set(lostWithUpdates);
+  lostWithUpdates = [];
+  for (const owner of connectionOwners())
+    if (lost.has(owner.ws)) giveUpConnection(owner.ws);
+  wakeSessionConnections();
+}
+
+function awaitWakeAnswer() {
+  const check = wakeCheck;
+  clearTimeout(check.timer);
+  check.timer = setTimeout(() => {
+    giveUpConnection(check.ws);
+    if (wakeCheck === check) endWakeCheck();
+  }, WAKE_ANSWER_MS);
+}
+
+function endWakeCheck() {
+  if (wakeCheck) clearTimeout(wakeCheck.timer);
+  wakeCheck = null;
+}
+
+function checkUpdatesConnection() {
+  if (wakeCheck || !updatesWs || updatesWs.readyState !== WebSocket.OPEN) return;
+  wakeCheck = { ws: updatesWs, timer: null };
+  awaitWakeAnswer();
+  try { updatesWs.send(JSON.stringify({ type: "ping" })); } catch (error) {}
+}
+
+function wakeConnections(reason) {
+  if (!state.authed) return;
+  wake = { at: Date.now(), retried: new Set() };
+  checkUpdatesConnection();
+  replaceLostConnections();
+  if (!wakeCheck) updatesRetry = 800;
+  connectUpdates();
+  wakeRemoteUpdateConnections();
+  pollRemotes({ forceEngines: true })
+    .catch(error => console.warn(`${reason} remote poll failed`, error));
+}
+
 function connectUpdates() {
   if (!state.authed) return;
   if (updatesWs && (updatesWs.readyState === 0 || updatesWs.readyState === 1)) return;
+  if (updatesWs) giveUpConnection(updatesWs);   // closed, but its event is still to come
   if (updatesReconnectTimer !== null) {
     clearTimeout(updatesReconnectTimer);
     updatesReconnectTimer = null;
@@ -5141,6 +5290,7 @@ function connectUpdates() {
     setLocalConnection(true);
     flushNotices();          // whatever was shown while the link was down
     if (reconnect) {
+      wakeSessionConnections();   // the node answers again: no view waits out its own delay
       if (updatesReconnectRefreshTimer !== null) clearTimeout(updatesReconnectRefreshTimer);
       updatesReconnectRefreshTimer = setTimeout(() => {
         updatesReconnectRefreshTimer = null;
@@ -5152,12 +5302,21 @@ function connectUpdates() {
     if (sequence !== updatesConnectionSequence || updatesWs !== ws) return;
     try {
       const d = JSON.parse(ev.data);
+      if (wakeCheck && wakeCheck.ws === ws) {
+        /* Messages from before the sleep can still be waiting to be read, so
+           they only buy time; the answer to the question is what settles it. */
+        if (d.type === "pong") endWakeCheck();
+        else awaitWakeAnswer();
+      }
       handleUpdatesMessage(d);
     } catch (e) {}
   };
   ws.onclose = () => {
     if (sequence !== updatesConnectionSequence || updatesWs !== ws) return;
     updatesWs = null;
+    const asked = !!wakeCheck && wakeCheck.ws === ws;
+    if (asked) endWakeCheck();
+    lostWithUpdates = connectionOwners().map(owner => owner.ws);
     state.stateStreamReady[0] = false;
     localStateStreamTopics = new Set();
     if (updatesReconnectRefreshTimer !== null) {
@@ -5167,12 +5326,13 @@ function connectUpdates() {
     setLocalConnection(false);
     if (!state.authed) return;
     startRemotePolling();
-    const delay = Math.round(updatesRetry * (.85 + Math.random() * .3));
+    const delay = reconnectWait(connectUpdates, updatesRetry);
     updatesRetry = Math.min(updatesRetry * 1.6, 15000);
     updatesReconnectTimer = setTimeout(() => {
       updatesReconnectTimer = null;
       connectUpdates();
     }, delay);
+    if (asked) replaceLostConnections();
   };
   ws.onerror = () => { try { ws.close(); } catch (e) {} };
 }
@@ -5208,8 +5368,11 @@ function remotePollIsCurrent(bid, sequence) {
     state.backends.some(backend => backend.id === bid);
 }
 
-function syncRemoteStateViews() {
-  try { renderSidebar(); } catch (error) { console.warn("remote sidebar update failed", error); }
+/* Everything that shows node state: the sidebar, every open view, and
+   whoever listens. Drawn together in the next frame (queueStateViews). */
+function syncRemoteStateViews() { queueStateViews(true); }
+
+function drawRemoteStateViews() {
   for (const view of liveViews()) {
     if (!view || typeof view.syncRemoteState !== "function") continue;
     try { view.syncRemoteState(); } catch (error) { console.warn("remote state view update failed", error); }
@@ -5332,7 +5495,7 @@ function connectRemoteUpdates(backend) {
     if (!state.authed || !backendSupportsShutdownNotice(live) ||
         backendSupportsStateStream(live) ||
         !backendConnectionAllowed(bid)) return;
-    const delay = Math.round(entry.retry * (.85 + Math.random() * .3));
+    const delay = reconnectWait(entry, entry.retry);
     entry.retry = Math.min(entry.retry * 1.7, 15000);
     entry.timer = setTimeout(() => {
       entry.timer = null;
@@ -5589,29 +5752,15 @@ function noteRemoteSocketReachable(bid, recoveredFromStopping = false) {
 
 /* Mobile browsers freeze timers while the page is backgrounded. If a socket
    closed during that freeze, do not leave its accumulated backoff sitting
-   between the user and a fresh snapshot after the page becomes usable again. */
+   between the user and a fresh view after the page becomes usable again. */
 function wakeSessionConnections() {
   for (const view of liveViews())
     if (view && typeof view.resumeConnection === "function") view.resumeConnection();
 }
 
-window.addEventListener("online", () => {
-  if (state.authed) {
-    connectUpdates();
-    wakeSessionConnections();
-    wakeRemoteUpdateConnections();
-    pollRemotes({ forceEngines: true })
-      .catch(error => console.warn("online remote poll failed", error));
-  }
-});
+window.addEventListener("online", () => wakeConnections("online"));
 document.addEventListener("visibilitychange", () => {
-  if (state.authed && document.visibilityState === "visible") {
-    connectUpdates();
-    wakeSessionConnections();
-    wakeRemoteUpdateConnections();
-    pollRemotes({ forceEngines: true })
-      .catch(error => console.warn("resume remote poll failed", error));
-  }
+  if (document.visibilityState === "visible") wakeConnections("resume");
 });
 
 /* ================= sidebar ================= */
@@ -6147,11 +6296,15 @@ function noteSessionActivity(bid, sid, running, activeSince, serverTime,
   const sessions = sessionsFor(bid);
   const session = sessions.find(item => String(item.id) === String(sid));
   const sample = session || { id: sid };
+  const drawn = [sample.status, sample.active_since, sample.completion_status];
   sample.status = running ? "running" : "idle";
   sample.active_since = running ? (activeSince == null ? sample.active_since : activeSince) : null;
   sample.completion_status = running ? "" : completionStatus;
   ingestOneSessionActivity(bid, sample, serverTime, Date.now());
-  renderSidebar();
+  /* A conversation that connects mostly repeats what its row already shows. */
+  if (session && drawn[0] === sample.status && drawn[1] === sample.active_since &&
+      drawn[2] === sample.completion_status) return;
+  queueSidebar();
   renderTabs();
 }
 
@@ -6174,7 +6327,19 @@ function refreshTurnStamps() {
   }
 }
 
+/* A computer that sleeps with the page on its screen says nothing when it
+   wakes; the gap in this clock does. A page out of sight is slowed down by the
+   browser and has its own signal when it returns. */
+let clockTickedAt = Date.now();
+function noticeSleep(now = Date.now()) {
+  const pause = now - clockTickedAt;
+  clockTickedAt = now;
+  if (pause > WAKE_PAUSE_MS && now - wake.at > WAKE_PAUSE_MS &&
+      document.visibilityState === "visible") wakeConnections("wake");
+}
+
 setInterval(() => {
+  noticeSleep();
   updateSessionActivityLabels();
   updateUptimeLabels();
   refreshTurnStamps();
@@ -6710,9 +6875,19 @@ function selectSidebarSession(bid, sid) {
    travelling further than its own height rides above the others and arrives
    out of a light fade, so the crossing reads as one moving card rather than
    colliding text. */
-function animateSessionRows(root, rebuild) {
+let sessionRowsMoveUntil = 0;
+function animateSessionRows(root, rebuild, order = null) {
+  const shown = [...root.querySelectorAll(".sess-item[data-session-key]")];
+  /* Reading a row's place makes the browser lay the whole page out, twice per
+     drawing. The same rows in the same order have not moved, unless an earlier
+     move is still under way and has to be carried on from where it is. */
+  if (order && performance.now() >= sessionRowsMoveUntil && shown.length === order.length &&
+      shown.every((node, index) => node.dataset.sessionKey === order[index])) {
+    rebuild();
+    return;
+  }
   const before = new Map();
-  for (const node of root.querySelectorAll(".sess-item[data-session-key]"))
+  for (const node of shown)
     before.set(node.dataset.sessionKey, node.getBoundingClientRect());
   rebuild();
   const reduced = window.matchMedia &&
@@ -6730,6 +6905,7 @@ function animateSessionRows(root, rebuild) {
       { transform: `translate(0,${dy}px)`, opacity: travelling ? .55 : 1 },
       { transform: "translate(0,0)", opacity: 1 },
     ], { duration: REORDER_MOTION_MS, easing: REORDER_EASING });
+    sessionRowsMoveUntil = performance.now() + REORDER_MOTION_MS;
     const clear = () => { if (travelling) node.style.zIndex = ""; };
     animation.onfinish = clear;
     animation.oncancel = clear;
@@ -6799,6 +6975,33 @@ function mergeSidebarRows(groups) {
 function sessionOrderRecency(session) {
   const value = session.order_at;
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/* The state stream brings several messages between two drawn frames - most of
+   all while the console opens or reconnects - and each of them is a reason to
+   redraw what shows it. That is done once, in the next frame, from the state
+   they leave behind. A page nobody is looking at is given no frames; the
+   timer keeps it current there. */
+const UNSEEN_REDRAW_MS = 250;
+let stateViewsFrame = 0, stateViewsTimer = null, stateViewsAll = false;
+
+function queueStateViews(all) {
+  stateViewsAll = stateViewsAll || all;
+  if (stateViewsTimer !== null) return;
+  stateViewsTimer = setTimeout(drawStateViews, UNSEEN_REDRAW_MS);
+  stateViewsFrame = requestAnimationFrame(drawStateViews);
+}
+function queueSidebar() { queueStateViews(false); }
+
+function drawStateViews() {
+  cancelAnimationFrame(stateViewsFrame);
+  clearTimeout(stateViewsTimer);
+  stateViewsTimer = null;
+  const all = stateViewsAll;
+  stateViewsAll = false;
+  try { renderSidebar(); }
+  catch (error) { console.warn("sidebar update failed", error); }
+  if (all) drawRemoteStateViews();
 }
 
 function renderSidebar() {
@@ -6920,7 +7123,7 @@ function renderSidebar() {
       wireSessionDrag(item, bid, s.id);
       root.appendChild(item);
     }
-  });
+  }, list.map(row => sidebarSessionKey(row.bid, row.s.id)));
   const archTotal = rows.filter(row => row.s.archived).length;
   const tog = $("toggle-archived");
   tog.textContent = (state.showArchived ? "Hide archived" : "Show archived") + ` (${archTotal})`;
@@ -15400,7 +15603,7 @@ function spawnEffortOptionsFor(engine, modelOption) {
    dictionary would, with a notice saying so and Remove from dictionary as
    the way back. */
 
-const SPELL_DICTIONARY_URL = "/static/dict/en.txt";
+const SPELL_DICTIONARY_FILE = "dict/en.txt";
 const SPELL_DICTIONARY_HEAD = "#puppy-dictionary 1 en";
 const SPELL_PREF_CHECK = "puppy.spellcheck";
 const SPELL_PREF_CORRECT = "puppy.autocorrect";
@@ -15525,7 +15728,7 @@ function loadSpellDictionary() {
     return null;
   spellDictionary.loading = (async () => {
     try {
-      const response = await fetch(SPELL_DICTIONARY_URL, { credentials: "same-origin" });
+      const response = await fetch(consoleAssetUrl(SPELL_DICTIONARY_FILE), { credentials: "same-origin" });
       if (!response.ok) throw new Error("HTTP " + response.status);
       const parsed = parseSpellDictionary(await response.text());
       if (!parsed) throw new Error("Unreadable dictionary file");
@@ -23657,6 +23860,7 @@ class PromptGutter {
     const centre = view.inner.getBoundingClientRect().left - box.left - PROMPT_PIN_REACH + 20;
     const tops = bubbles.map(node => node.getBoundingClientRect().top - box.top + scroll.scrollTop);
     const seen = new Set();
+    let last = null;
     this.layout = bubbles.map((node, at) => {
       const seq = Number(node.dataset.seq);
       const prompt = this.index.get(seq);
@@ -23670,8 +23874,10 @@ class PromptGutter {
         pin._time = pin.appendChild(el("span", "prompt-pin-time"));
         pin.onclick = () => this.view.jumpToPrompt(seq);
         this.pins.set(seq, pin);
-        this.layer.appendChild(pin);
+        // in the page's order, also for prompts that arrive above the ones there
+        this.layer.insertBefore(pin, last ? last.nextSibling : this.layer.firstChild);
       }
+      last = pin;
       const number = numbers.get(seq) || 0;
       pin.classList.toggle("steer", prompt.steering);
       pin._dot.textContent = prompt.steering ? "" : String(number);
@@ -24071,6 +24277,39 @@ class PromptGutter {
   }
 }
 
+/* Where a run of events can be cut so that the part after the cut draws exactly
+   as it would behind the rest: at least `rows` from the end, with nothing in it
+   that is folded into a row before it - a result into its call, an answer into
+   its question, a wait's or a compaction's end into its start. 0 when there is
+   no such place, or when everything fits. */
+function openingSplit(events, rows) {
+  if (events.length <= rows) return 0;
+  const rowOf = ev => {
+    const d = ev.data || {};
+    if (ev.kind === "tool_use" && d.tool_use_id) return "call:" + d.tool_use_id;
+    if (ev.kind === "side_question" && d.request_id) return "question:" + d.request_id;
+    return "";
+  };
+  const here = new Set();
+  for (const ev of events) here.add(rowOf(ev)).add("row:" + ev.seq);
+  const before = new Set();       // rows the part so far still points back at
+  const needs = key => { if (here.has(key)) before.add(key); };
+  let prompt = false;             // it reports on a compaction its turn may have started
+  for (let i = events.length - 1; i > 0; i--) {
+    const ev = events[i], d = ev.data || {};
+    if (d.tool_use_id && ev.kind !== "tool_use") needs("call:" + d.tool_use_id);
+    if (ev.kind === "side_question_result") needs("question:" + d.request_id);
+    if (d.wait_seq) needs("row:" + d.wait_seq);
+    if (d.compaction_seq) needs("row:" + d.compaction_seq);
+    before.delete(rowOf(ev));
+    before.delete("row:" + ev.seq);
+    if (ev.kind === "user" && !d.steering) prompt = false;
+    else if (ev.kind === "error" || d.tool === "compact" ||
+        /^(compact|context_reset|interrupted)/.test(d.subtype || "")) prompt = true;
+    if (events.length - i >= rows && !before.size && !prompt) return i;
+  }
+  return 0;
+}
 class SessionView {
   constructor(tab) {
     this.tab = tab;
@@ -24134,6 +24373,8 @@ class SessionView {
     this.queueOpen = false;   // whether the tail past QUEUE_ROWS is showing
     this.oldestSeq = null;
     this.newestSeq = 0;       // highest seq rendered; 0 until the transcript lands
+    this.newestTs = null;     // and when that one was written
+    this.openingRows = null;  // the opening page's rows still to be drawn above the newest
     this.detached = false;    // showing a window of history rather than the live tail
     this.skippedEvents = [];  // live events held while detached
     this.newSinceDetach = 0;
@@ -24367,7 +24608,8 @@ class SessionView {
       this.reconnectTimer = null;
     }
     const sequence = ++this.connectionSequence;
-    const ws = new WebSocket(wsUrl(this.tab.bid, `ws/session/${this.tab.sid}`));
+    const early = takeOpeningSocket(this.tab.bid, this.tab.sid);
+    const ws = early ? early.ws : new WebSocket(wsUrl(this.tab.bid, `ws/session/${this.tab.sid}`));
     this.ws = ws;
     this.draftReady = false;
     this.draftLatestSeq = 0;
@@ -24411,7 +24653,7 @@ class SessionView {
       if (this.closed) return;
       this.setReconnecting(true);
       if (this.tab.bid && !backendConnectionAllowed(this.tab.bid)) return;
-      const delay = Math.round(this.retry * (.85 + Math.random() * .3));
+      const delay = reconnectWait(this, this.retry);
       this.retry = Math.min(this.retry * 1.7, 15000);
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
@@ -24419,6 +24661,10 @@ class SessionView {
       }, delay);
     };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    if (early) {
+      if (ws.readyState === WebSocket.OPEN) ws.onopen();
+      for (const event of early.held) ws.onmessage(event);
+    }
   }
 
   resumeConnection() {
@@ -24480,6 +24726,7 @@ class SessionView {
     this.cancelQueueEdit("", false);
     this.cancelQueueDrag(null, true);
     if (this._stopLoadOlder) this._stopLoadOlder();
+    this.openingRows = null;
     this.connectionSequence++;
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
@@ -24875,7 +25122,8 @@ class SessionView {
   /* ---- incoming ---- */
   handle(d) {
     switch (d.type) {
-      case "snapshot":
+      case "snapshot": {
+        let stay = false;
         this.session = d.session;
         this.promptGutter.refreshIndex();
         refreshRunningCatalogs(this.tab.bid);
@@ -24908,8 +25156,13 @@ class SessionView {
           this.syncTailPill();
           refreshToolStates(this);
         } else {
-          this.rebuildTranscript(d.events, {
-            attached: true, mayHaveOlder: d.events.length >= 200 });
+          /* back on a conversation that stood still: the reader's place too,
+             by the rule a tab's landing has */
+          const newest = this.newestSeq;
+          const reading = !this.atBottom();
+          if (this.continueTranscript(d.events))
+            stay = reading && this.status !== "running" && newest === this.newestSeq;
+          else this.openTranscript(d.events, d.events.length >= 200);
           this.mergeSkipped();
         }
         this.renderQueue(d.queued || [], d.held || [], d.paused || [],
@@ -24922,13 +25175,14 @@ class SessionView {
           this.setStatus(d.background_tasks.text);
         if (d.pending_approval) this.showApproval(d.pending_approval);
         else this.hideApproval();
-        if (!this.detached) this.scrollBottom(true);
+        if (!this.detached && !stay) this.scrollBottom(true);
         if (this._pendingJumpSeq != null) {
           const jump = this._pendingJumpSeq;
           this._pendingJumpSeq = null;
           this.jumpToSeq(jump);
         }
         break;
+      }
       case "draft":
       case "draft_conflict":
         this.receiveDraft(d);
@@ -26010,6 +26264,8 @@ class SessionView {
     const load = async () => {
       if (loading || !btn.isConnected) return;
       disarm();
+      /* the rest of the opening page is already here */
+      if (this.openingRows) { this.fillOpening(); return; }
       loading = true;
       btn.classList.add("busy");
       btn.textContent = "Loading older…";
@@ -26017,29 +26273,7 @@ class SessionView {
         const d = await api(this.tab.bid, `sessions/${this.tab.sid}/events?before_seq=${this.oldestSeq}&limit=200`);
         const evs = d.events || [];
         if (!evs.length) { stop(); btn.remove(); return; }
-        this.oldestSeq = evs[0].seq;
-        const frag = document.createDocumentFragment();
-        const beforeHeight = this.scroll.scrollHeight;
-        const top = this.scroll.scrollTop;
-        /* an older page's open compaction and last prompt are not the live ones */
-        const compactionOpen = this.compactionOpen;
-        const compactionPrompt = this.compactionPrompt;
-        this.compactionOpen = null;
-        this.compactionPrompt = null;
-        evs.forEach(ev => {
-          const node = this.buildEventNode(ev);
-          if (node) { node.dataset.seq = String(ev.seq); frag.appendChild(node); }
-        });
-        this.compactionOpen = compactionOpen;
-        this.compactionPrompt = compactionPrompt;
-        /* Anchor the reading position: everything inserted lands above what the
-           user is looking at, so without giving that height back the transcript
-           would jump - and, at scrollTop 0, the button would still be in view
-           and immediately load again. */
-        /* A newly loaded tool may have adopted the first visible task
-           update, so choose the insertion anchor after building the cards. */
-        this.inner.insertBefore(frag, btn.nextSibling);
-        this.scroll.scrollTop = top + (this.scroll.scrollHeight - beforeHeight);
+        this.insertOlder(evs, btn);
         if (evs.length < 200) { stop(); btn.remove(); return; }
       } catch (e) {
         toast(e.message, "bad");
@@ -26077,6 +26311,85 @@ class SessionView {
     this._stopLoadOlder = stop;
     this._loadOlderFn = load;   // jumpToSeq pages back through the same path
     this.inner.appendChild(btn);
+    return btn;
+  }
+
+  /* A run of events directly before the oldest one on the page, under the
+     load-older button. */
+  insertOlder(evs, btn) {
+    this.oldestSeq = evs[0].seq;
+    const frag = document.createDocumentFragment();
+    const beforeHeight = this.scroll.scrollHeight;
+    const top = this.scroll.scrollTop;
+    /* an older page's open compaction and last prompt are not the live ones */
+    const compactionOpen = this.compactionOpen;
+    const compactionPrompt = this.compactionPrompt;
+    this.compactionOpen = null;
+    this.compactionPrompt = null;
+    evs.forEach(ev => {
+      const node = this.buildEventNode(ev);
+      if (node) { node.dataset.seq = String(ev.seq); frag.appendChild(node); }
+    });
+    this.compactionOpen = compactionOpen;
+    this.compactionPrompt = compactionPrompt;
+    /* Anchor the reading position: everything inserted lands above what the
+       user is looking at, so without giving that height back the transcript
+       would jump - and, at scrollTop 0, the button would still be in view
+       and immediately load again. */
+    /* A newly loaded tool may have adopted the first visible task
+       update, so choose the insertion anchor after building the cards. */
+    this.inner.insertBefore(frag, btn.nextSibling);
+    this.scroll.scrollTop = top + (this.scroll.scrollHeight - beforeHeight);
+  }
+
+  /* A connection that comes back finds the rows of the one before it. Stored
+     messages are only ever added to, so the ones written since go below and
+     nothing on the page is drawn again: opened cards stay open, older messages
+     stay loaded. Says no, with nothing touched, when the two do not meet: too
+     much was written meanwhile, or the history is another one, as after a
+     restore. */
+  continueTranscript(events) {
+    if (!this.newestSeq || this.detached || this.openingRows) return false;
+    const at = events.findIndex(ev => Number(ev.seq) === this.newestSeq);
+    if (at < 0 || events[at].ts !== this.newestTs || events[0].seq < this.oldestSeq) return false;
+    this.clearLive();
+    for (const ev of events.slice(at + 1)) this.renderEvent(ev, false, false);
+    this.syncSwitchLines();
+    refreshToolStates(this);
+    return true;
+  }
+
+  /* The first drawing of a conversation. Building and laying out the whole
+     opening page takes a phone most of a second, and only its foot is on
+     screen: the newest rows are drawn at once and the ones above them follow
+     in short steps, as an older page would, once those have been shown. A
+     page that has to be complete at once - a message to jump to, a view that
+     is not on screen - is drawn whole. */
+  openTranscript(events, mayHaveOlder) {
+    const from = this._pendingJumpSeq != null || !this.scroll.clientHeight ||
+      document.visibilityState === "hidden" ? 0 : openingSplit(events, OPENING_ROWS);
+    if (!from) { this.rebuildTranscript(events, { attached: true, mayHaveOlder }); return; }
+    this.rebuildTranscript(events.slice(from), { attached: true, mayHaveOlder: true });
+    const opening = this.openingRows = { events: events.slice(0, from), mayHaveOlder };
+    const step = () => {
+      if (this.openingRows !== opening) return;
+      this.fillOpening(OPENING_ROWS);
+      setTimeout(step, 0);
+    };
+    /* after the frame that shows the first rows, or without one */
+    const later = setTimeout(step, UNSEEN_REDRAW_MS);
+    requestAnimationFrame(() => { clearTimeout(later); setTimeout(step, 0); });
+  }
+
+  /* The next `rows` of the opening page above what is drawn, or all of it. */
+  fillOpening(rows = Infinity) {
+    const opening = this.openingRows;
+    const btn = this.inner.querySelector(":scope > .load-older");
+    const from = openingSplit(opening.events, rows);
+    const page = opening.events.splice(from);
+    if (!from) this.openingRows = null;
+    this.insertOlder(page, btn);
+    if (!from && !opening.mayHaveOlder) { this._stopLoadOlder(); btn.remove(); }
   }
 
   /* Bring one persisted event on screen and flash it. Close above what is
@@ -26243,6 +26556,7 @@ class SessionView {
   rebuildTranscript(events, { attached, mayHaveOlder = false, mayHaveNewer = false }) {
     if (this._stopLoadOlder) this._stopLoadOlder();
     if (this._stopLoadNewer) this._stopLoadNewer();
+    this.openingRows = null;
     this.clearLive();
     this.inner.innerHTML = "";
     /* the result lines just dropped leave the observer; new ones join it */
@@ -26259,7 +26573,8 @@ class SessionView {
     this.asideCards = {};
     this.switchLines = [];
     this.oldestSeq = events.length ? events[0].seq : null;
-    this.newestSeq = events.length ? events[events.length - 1].seq : 0;
+    this.newestSeq = 0;
+    if (events.length) this.noteNewest(events[events.length - 1]);
     this.detached = !attached;
     if (mayHaveOlder) this.addLoadOlder();
     const fragment = document.createDocumentFragment();
@@ -26297,7 +26612,7 @@ class SessionView {
         for (const ev of evs) {
           const node = this.buildEventNode(ev);
           if (node) { node.dataset.seq = String(ev.seq); frag.appendChild(node); }
-          if (ev.seq > this.newestSeq) this.newestSeq = ev.seq;
+          this.noteNewest(ev);
         }
         this.inner.insertBefore(frag, btn);
         if (evs.length < 200) { stop(); btn.remove(); this.attachToTail(); }
@@ -26374,6 +26689,7 @@ class SessionView {
   }
 
   findEventNode(seq) {
+    if (this.openingRows && seq < this.oldestSeq) this.fillOpening();
     let best = null;
     let bestSeq = -1;
     for (const node of this.inner.querySelectorAll("[data-seq]")) {
@@ -26385,8 +26701,14 @@ class SessionView {
     return best;
   }
 
+  noteNewest(ev) {
+    if (!(Number(ev.seq) > this.newestSeq)) return;
+    this.newestSeq = Number(ev.seq);
+    this.newestTs = ev.ts;
+  }
+
   renderEvent(ev, live, follow = null) {
-    if (Number(ev.seq) > this.newestSeq) this.newestSeq = Number(ev.seq);
+    this.noteNewest(ev);
     /* A decision sampled before the DOM moves beats re-measuring after it,
        which the new content's own height would skew. */
     if (follow === null) follow = live ? !this.detached && this.atBottom() : true;
@@ -28848,7 +29170,11 @@ class TermView {
       noteRemoteSocketReachable(this.tab.bid);
       this.deadReason = "";
       this.sendResize();
-      if (state.active === this.tab.id && isTabVisible(this.tab.id) && focusOnShow()) this.term.focus();
+      /* A shell that came back by itself leaves a caret in use where it is. */
+      const caret = document.activeElement;
+      const away = this.cameBack && caret && caret !== document.body && !this.root.contains(caret);
+      this.cameBack = false;
+      if (!away && state.active === this.tab.id && isTabVisible(this.tab.id) && focusOnShow()) this.term.focus();
       this.dataSub = this.term.onData(d => { if (ws.readyState === 1) ws.send(enc.encode(d)); });
     };
     ws.onmessage = (ev) => {
@@ -28949,6 +29275,22 @@ class TermView {
     }
   }
 
+  /* The node replays what the shell printed, so the screen starts empty. */
+  reattach(dead) {
+    dead.remove(); this.term.reset(); this.term.write("\x1b[?25h");
+    this.connect();
+  }
+  /* A shell still running on its node comes back by itself once the node
+     answers again. One that ended waits for the press that starts another. */
+  resumeConnection() {
+    const dead = this.root.querySelector(".term-dead");
+    if (this.closed || this.ws || !this.term || !dead || !this.tab.terminalId ||
+        this.tab.ended === true || this.nodeEnded ||
+        (this.tab.bid && !backendConnectionAllowed(this.tab.bid))) return;
+    this.cameBack = true;
+    this.reattach(dead);
+  }
+
   showDead(markEnded = true) {
     if (markEnded && this.tab.ended !== true) {
       this.tab.ended = true; saveTabs(); syncSessionBrowserChips(); this.renderBinding();
@@ -28971,10 +29313,7 @@ class TermView {
       if (this.tab.bid && !backendConnectionAllowed(this.tab.bid)) return;
       if (!this.term) { this.start(); return; }
       if (this.tab.ended === true || this.nodeEnded) this.replaceTerminal(d);
-      else {
-        d.remove(); this.term.reset(); this.term.write("\x1b[?25h");
-        this.connect(); this.term.focus();
-      }
+      else { this.reattach(d); this.term.focus(); }
     };
     const close = el("button", "btn term-dead-close", words.close);
     close.type = "button";
@@ -29774,6 +30113,12 @@ class BrowserView {
       this.connect();
     }, wait);
     if (delay === null) this.reconnectDelay = Math.min(15000, this.reconnectDelay * 2);
+  }
+  resumeConnection() {
+    if (!this.started || this.ws) return;
+    this.reconnectDelay = 1000;
+    this.clearReconnect();
+    this.scheduleReconnect(0);
   }
 
   connect() {
@@ -30822,6 +31167,11 @@ class VncView {
     this.reconnectAttempts = 0;
     this.reconnectDelay = 1000;
     this.clearReconnect();
+  }
+  resumeConnection() {
+    if (!this.started || this.ws) return;
+    this.resetReconnect();
+    this.scheduleReconnect(0);
   }
 
   connect() {

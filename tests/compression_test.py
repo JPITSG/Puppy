@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestServer
 
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
-from puppy import compression
+from puppy import assets, compression
 from tests.scratch import private_root
 
 
@@ -111,6 +111,28 @@ async def main():
                 status, headers, body = await get("/static/text.txt", "gzip")
                 assert status == 200 and gzip.decompress(body) == original
 
+                # Asked for by the digest of its bytes, a file may be kept;
+                # by anything else it is whatever it is today.
+                named = assets.versions(static)
+                assert sorted(named) == ["app.css", "app.js", "small.js", "text.txt"], named
+                keep = "private, max-age=31536000, immutable"
+                for name in named:
+                    for encoding in ("gzip", "identity"):
+                        for method in ("GET", "HEAD"):
+                            for version, kept in ((named[name], keep), ("1.0.0", None), (named[name][:-1], None),
+                                                  ("", None), (named["app.js" if name == "app.css" else "app.css"], None)):
+                                status, headers, _ = await get(
+                                    "/static/{}?v={}".format(name, version), encoding, method)
+                                assert status == 200 and headers.get("Cache-Control") == kept, (name, encoding, version)
+                    status, headers, _ = await get("/static/" + name, "gzip")
+                    assert "Cache-Control" not in headers
+                    status, headers, _ = await get("/static/{}?v={}".format(name, named[name]), "gzip", Range="bytes=0-3")
+                    assert status == 206 and "Cache-Control" not in headers, "a part is never kept as the whole"
+                assert (await get("/static/missing.js?v=" + named["app.js"], "gzip"))[0] == 404
+                assert (await get("/static/outside.js?v=" + named["app.js"], "gzip"))[0] == 404
+                assert "Cache-Control" not in (await get("/api/state?v=" + named["app.js"], "gzip"))[1]
+                assert "Cache-Control" not in (await get("/?v=" + named["app.js"], "gzip"))[1]
+
                 # Atomic replacement with the same length and mtime still
                 # invalidates the cache, even while old versions remain in it.
                 before = script.stat()
@@ -121,6 +143,12 @@ async def main():
                 replacement.replace(script)
                 status, _, body = await get("/static/app.js", "gzip")
                 assert status == 200 and gzip.decompress(body) == changed
+                # the old address no longer names what is there, so it is not kept
+                for encoding in ("gzip", "identity"):
+                    for version, kept in ((named["app.js"], None), (assets.version(static, "app.js"), keep)):
+                        _, headers, _ = await get("/static/app.js?v=" + version, encoding)
+                        assert headers.get("Cache-Control") == kept
+                assert assets.version(static, "app.js") == assets.digest(changed) != named["app.js"]
                 script.unlink()
                 assert (await get("/static/app.js", "gzip"))[0] == 404
                 assert (await get("/static/outside.js", "gzip"))[0] == 404
@@ -139,7 +167,7 @@ async def main():
                 assert status == 200 and gzip.decompress(body).decode() == page
                 assert all(tid != threading.get_ident() for tid in compressed_on), \
                     "compression must not block the event loop"
-        print("PASS: gzip negotiation, warm assets, source replacement, HEAD/ranges/304, "
+        print("PASS: gzip negotiation, warm assets, source replacement, content-named assets kept, HEAD/ranges/304, "
               "missing/escaped paths, gzip siblings, fresh state and off-loop compression")
     finally:
         await server.close()
