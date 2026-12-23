@@ -186,8 +186,27 @@ def turns():
     after = prompt("after the stall")
     rows = {r[0]: r for r in prompt_index.read(sid, stalled - 1)["prompts"]}
     assert rows[stalled][4:] == [left, ""] and rows[after][4:] == [0, ""]
+    # between two points, from either end: the same rows the whole index has,
+    # a prompt's turn read to its end though the range stops before it
+    whole = prompt_index.read(sid)["prompts"]
+    marks = [0] + [row[0] for row in whole] + [whole[-1][0] + 5]
+    for json1 in (None, False):
+        prompt_index._json1 = json1
+        try:
+            for low in marks:
+                for high in [mark for mark in marks if mark > low] + [None]:
+                    inside = [row for row in whole if row[0] > low and (high is None or row[0] < high)]
+                    for limit in (1, 3, 50):
+                        for newest in (False, True):
+                            got = prompt_index.read(sid, low, limit, before_seq=high, newest=newest)
+                            assert got["prompts"] == (inside[-limit:] if newest else inside[:limit]), \
+                                (low, high, limit, newest, got)
+                            assert got["more"] is (len(inside) > limit) and got["total"] == len(whole)
+        finally:
+            prompt_index._json1 = None
     print("turns: each prompt's final answer and outcome - answered, steered, compacted, failed, "
-          "stopped, retried, across a page - from SQLite or from Python alike")
+          "stopped, retried, across a page, in any range from either end - from SQLite or from "
+          "Python alike")
 
 
 async def exercise(builder, sid, other, expected):

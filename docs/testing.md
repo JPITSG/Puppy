@@ -166,7 +166,8 @@ and from the Python fallback alike (a payload that is not JSON, a text that is
 not a string), each turn's answer and outcome (answered, steered, compacted
 after, failed at its result or by an engine exit, stopped, retried, a background
 wait stopped, steers across a page boundary, still running, closed by a later
-prompt) from SQL and from Python alike, and the route on both runtimes - auth,
+prompt) from SQL and from Python alike, every range of a session from either end
+against the whole index, and the route on both runtimes - auth,
 refusals, pages after a cursor, the total, bounded lines, session isolation and
 a response a line per prompt.
 
@@ -583,7 +584,8 @@ proceeding once Main's last waiting prompt is paused, a busy Main
 holding the apply back and a parked wait letting it through while its return is
 held, three tasks contending in completion order, a task's own `sync_main` (from
 Main's last commit while Main works, refused while conflicts remain), `read`
-naming one task (its turns view, a folded task named as such), `wait` ending at
+naming one task (its turns view, its newest turn, a range, a folded task named as
+such), `wait` ending at
 once on a steer and within the engine's limit, the record's exact shape, both
 bridge roles through `_dispatch`, all three drivers' descriptors, the routes and
 the editable policy on both runtimes, and the stdio server per role.

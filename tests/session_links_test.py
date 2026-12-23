@@ -383,7 +383,8 @@ async def fleet_and_drivers():
     for app in (build_app(), backend_app()):
         paths = {route.resource.canonical for route in app.router.routes()}
         assert {"/api/session-links/node", "/api/session-links/action", "/api/ws/session-links"} <= paths
-        assert {"session-references", "session-turns-view", "session-communication",
+        assert {"session-references", "session-turns-view", "session-read-range",
+                "session-communication",
                 "session-coordination"} <= set(app["puppy_capabilities"])
     print("fleet routing/coverage, all engine bridges, MCP stdio, and both runtime registrations OK")
 
@@ -457,19 +458,68 @@ async def own_history():
         cut = (await links.dispatch(a, "own", "read", {"refs": ["this"], "view": "turns"}))["results"][0]
     assert [row["prompt"]["seq"] for row in cut["turns"]] == [p1, p2, p3, p4], cut
     assert cut["next_after_seq"] == p4
+    # the newest turns first, page after page back to the start, each page in order
+    async def read(turn="own", **args):
+        answer = await links.dispatch(a, turn, "read", dict({"refs": ["this"]}, **args))
+        assert not answer.get("unavailable"), answer
+        return answer["results"][0]
+
+    def prompts(page):
+        return [row["prompt"]["seq"] for row in page["turns"]]
+    newest = await read(order="newest", limit=2)
+    assert newest["view"] == "turns" and newest["order"] == "newest"
+    assert prompts(newest) == [p5, p6] and newest["turns"][1]["answer"]["seq"] == a6
+    assert newest["next_before_seq"] == p5 and newest["next_after_seq"] is None
+    back = await read(before_seq=newest["next_before_seq"], limit=2)
+    assert back["view"] == "turns" and back["order"] == "newest", "a cursor back reads back"
+    assert prompts(back) == [p3, p4] and back["turns"][1]["answer"]["seq"] == a4
+    first = await read(order="newest", before_seq=back["next_before_seq"], limit=2)
+    assert prompts(first) == [p1, p2] and first["turns"][1]["answer"]["seq"] == a2, \
+        "a turn is whole though the page before it began inside it"
+    assert first["next_before_seq"] is None and first["next_after_seq"] is None
+    # between two points, from either end, and the cursors left as they are to go on
+    ranged = await read(after_seq=p1, before_seq=p5, limit=2)
+    assert ranged["order"] == "oldest" and prompts(ranged) == [p2, p3]
+    assert prompts(await read(after_seq=ranged["next_after_seq"], before_seq=p5, limit=2)) == [p4]
+    ranged = await read(after_seq=p1, before_seq=p5, order="newest", limit=2)
+    assert prompts(ranged) == [p3, p4] and ranged["next_before_seq"] == p3
+    assert prompts(await read(before_seq=p3, order="oldest", limit=1)) == [p1]
+    assert (await read(after_seq=p6, before_seq=p6 + 1))["turns"] == []
+    # what does not fit is left out at the far end, not the one asked for
+    with patch.object(links, "TURNS_BUDGET", 5000):
+        cut = await read(order="newest")
+    assert prompts(cut) == [p6] and cut["next_before_seq"] == p6, cut
+    # messages: a range from either end, and a newest page that keeps the newest
+    span = await read(view="events", after_seq=p1, before_seq=a2, limit=3)
+    assert [event["seq"] for event in span["events"]] == [p1 + 1, p1 + 2, p1 + 3]
+    assert span["order"] == "oldest" and span["next_after_seq"] == p1 + 3
+    span = await read(view="events", after_seq=p1, before_seq=a2, limit=3, order="newest")
+    assert [event["seq"] for event in span["events"]] == [a2 - 3, a2 - 2, a2 - 1]
+    assert span["next_before_seq"] == a2 - 3 and span["next_after_seq"] is None
+    whole = await read(view="events", after_seq=p2, before_seq=p4, limit=50)
+    assert [event["seq"] for event in whole["events"]] == list(range(p2 + 1, p4))
+    assert whole["next_after_seq"] is None and whole["next_before_seq"] is None
+    start = await read(view="events", order="oldest", limit=2)
+    assert [event["seq"] for event in start["events"]] == [p1, p1 + 1]
+    assert (await read(view="events", after_seq=p6))["next_after_seq"] is None
+    with patch.object(links, "EVENTS_BUDGET", 8000):
+        tail = await read(view="events")
+    assert tail["events"][-1]["seq"] == a6 and tail["page_full"] is True, tail
+    assert tail["next_before_seq"] == tail["first_seq"] == a5, tail
     # a node's refusal is named per node, as for any read
-    refused = await links.dispatch(a, "own", "read", {"refs": ["this"], "view": "turns", "before_seq": 5})
-    assert "after_seq only" in json.dumps(refused["unavailable"]), refused
+    for asked, words in (({"after_seq": 5, "before_seq": 5}, "what lies between"),
+                         ({"order": "latest"}, "order is oldest or newest"),
+                         ({"view": "turns", "offset": 5}, "reads one message")):
+        refused = await links.dispatch(a, "own", "read", dict({"refs": ["this"]}, **asked))
+        assert words in json.dumps(refused["unavailable"]), refused
     await rejected(links.node_call("read", {"refs": [own], "view": "turns", "limit": 51}), "integer")
     await rejected(links.node_call("read", {"refs": [own], "view": "pages"}), "events or turns")
     # the events view and search reach it too, by ["this"] or its own reference
     events = (await links.dispatch(a, "own", "read", {"refs": [own], "view": "events",
                                                       "limit": 2}))["results"][0]
     assert [event["seq"] for event in events["events"]] == [p6, a6]
-    # the turns are the default view; events' own cursors still mean events
+    # the turns are the default view; opening a message means events
     assert (await links.dispatch(a, "own", "read", {"refs": [own]}))["results"][0]["view"] == "turns"
-    assert "events" in (await links.dispatch(a, "own", "read", {
-        "refs": [own], "before_seq": a6}))["results"][0]
     assert links.read_view({"offset": 40}) == "events" and links.read_view({}) == "turns"
     found = await links.dispatch(a, "own", "search", {"refs": ["this"], "query": "double-fires"})
     assert found["results"][0]["results"][0]["sid"] == a
@@ -510,10 +560,53 @@ async def own_history():
     with patch.object(links.backends, "node_channel",
                       lambda bid: {"name": "Old", "capabilities": ["session-references"]}):
         await rejected(links.remote_call(5, "read", {"refs": [rd], "view": "turns"}), "cannot read by turns")
+    # nor is one that knows no order or range: it gets what it always read, in
+    # its own terms, and the rest is refused instead of read from the wrong end
+    relayed = []
+
+    async def node(channel, verb, path, body):
+        relayed.append(body["params"])
+        return {"view": body["params"]["view"], "session": {}}
+    capabilities = ["session-references", "session-turns-view"]
+    with patch.object(links.backends, "node_channel",
+                      lambda bid: {"name": "Old", "capabilities": capabilities}), \
+            patch("puppy.workspace_links._request_json", node):
+        for asked, sent in (
+                ({}, {"view": "turns", "after_seq": 0}),
+                ({"order": "oldest", "after_seq": 7}, {"view": "turns", "after_seq": 7}),
+                ({"view": "events"}, {"view": "events"}),
+                ({"view": "events", "order": "newest", "before_seq": 9},
+                 {"view": "events", "before_seq": 9}),
+                ({"view": "events", "order": "oldest"}, {"view": "events", "after_seq": 0}),
+                ({"view": "events", "after_seq": 3, "limit": 1},
+                 {"view": "events", "after_seq": 3, "limit": 1})):
+            answer = await links.remote_call(5, "read", dict({"refs": [rd]}, **asked))
+            assert relayed.pop() == dict({"refs": [rd]}, **sent), (asked, sent)
+            assert answer["order"] == asked.get("order", links.read_order(asked, answer["view"]))
+        for asked in ({"order": "newest"}, {"before_seq": 9}, {"after_seq": 1, "before_seq": 9},
+                      {"view": "events", "after_seq": 1, "before_seq": 9},
+                      {"view": "events", "after_seq": 1, "order": "newest"},
+                      {"view": "events", "before_seq": 9, "order": "oldest"}):
+            await rejected(links.remote_call(5, "read", dict({"refs": [rd]}, **asked)),
+                           "neither a range nor its newest turns")
+        assert not relayed
+        capabilities.append("session-read-range")
+        await links.remote_call(5, "read", {"refs": [rd], "before_seq": 9})
+        assert relayed.pop() == {"refs": [rd], "view": "turns", "before_seq": 9, "order": "newest"}
+
+    # a console that knows no order answers from the start: never passed off as the end
+    async def old_console(sid, turn_id, controller, method, args, scope):
+        return {"results": [{"view": "turns", "turns": []}]}
+    with patch.object(links, "_controller_call", old_console):
+        await rejected(links.dispatch(a, "own", "read", {"refs": ["this"], "order": "newest"}),
+                       "upgrade it")
+        assert (await links.dispatch(a, "own", "read", {"refs": ["this"]}))["results"]
     tools = {tool["name"]: tool for tool in session_agent.TOOLS}
     assert tools["read"]["inputSchema"]["properties"]["view"]["enum"] == ["events", "turns"]
+    assert tools["read"]["inputSchema"]["properties"]["order"]["enum"] == ["oldest", "newest"]
     assert '[\\"this\\"]' in json.dumps(session_agent.TOOL_INSTRUCTIONS)
-    print("own history: sessions, the turns and events views, search, paging, budget, scope, all, "
+    print("own history: sessions, the turns and events views, search, paging from either end, "
+          "ranges, older nodes and consoles, budget, scope, all, "
           "and no requests to itself OK")
 
 

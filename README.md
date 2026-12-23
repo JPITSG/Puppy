@@ -1166,7 +1166,8 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   question, a task, a steering instruction or a stop. It may name a session by
   its stable reference, its four-character ID or the link itself. A read is
   one prompt per row with that turn's final answer unless it asks for the
-  messages, and every page is sized to fit one tool result: a long text keeps
+  messages, from the oldest, from the newest or between two points, and every
+  page is sized to fit one tool result: a long text keeps
   its start and its end and says how to read it whole. Read as messages, a
   tool call shows its tool and arguments and a turn's end says how it ended,
   and a search hit opens with the messages either side of it in one read;

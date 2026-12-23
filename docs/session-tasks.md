@@ -345,7 +345,8 @@ A task is named by its number (`#12`), its exact name, or a mention; `all`
 names every task, though `read` and `changes` take one task, and a task
 folded into Main is named as such, with the event of Main's history that
 holds its conversation. `read` takes `view: "turns"` for one row per prompt
-with that turn's final answer. Main's own turn reads Main's files for
+with that turn's final answer, and in either view the oldest or the newest page
+(`order`) and a range between two messages. Main's own turn reads Main's files for
 `new_task` and `refresh` while it waits on them.
 
 In a task, the agent sees its own changes, whether they would apply to Main
@@ -727,7 +728,8 @@ published session list (`runner.sessions_changed()`, resolved by
 publishes nothing, and returns at once when the user steers the waiting turn.
 
 `read` runs through `session_links._reads` in `workers.history` (never on the
-loop), takes `view` events or turns, and `read`/`changes` name one task
+loop), takes `view` events or turns with the session tools' cursors and `order`
+([cross-session](cross-session.md)), and `read`/`changes` name one task
 (`_one`); a folded task is named as such with its archive's seq (`_missing`).
 `create(..., caller)` and `refresh(..., caller)` exclude the blocked Main turn
 from the busy check because they only read Main. `new_task` refuses engine

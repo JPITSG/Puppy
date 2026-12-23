@@ -291,12 +291,18 @@ still contain a value written before that release.
   lists it first marked `this`, and `["all"]` never includes it.
   A session is never sent requests or workflow steps by itself; a send reusing
   mentions that name it goes to the others. `read` accepts `view: "turns"`
-  (`after_seq`, `limit` up to 50 turns): one row per prompt with that turn's
-  final answer and outcome, texts cut at a stated length, `next_after_seq`
-  until null. A controller asks a backend for it only behind the additive
+  (`limit` up to 50 turns): one row per prompt with that turn's
+  final answer and outcome, texts cut at a stated length.
+  A controller asks a backend for it only behind the additive
   `session-turns-view` capability. No stored format changes.
-- Since v1.0.657 a `read` without `view` is the turns view unless it pages
-  events by their own cursors (`before_seq`, a character `offset`), and the
+- `read` takes `order` (`oldest` or `newest`) and `after_seq`, `before_seq` or
+  both as a range, in either view, and answers with the `order` it read in,
+  `next_after_seq` and `next_before_seq` (the one that continues the page, or
+  both null). The additive `session-read-range` capability names it: a backend
+  without it is asked for one cursor and the turns from the oldest, and anything
+  else is refused with its name. No stored format changes.
+- Since v1.0.657 a `read` without `view` is the turns view unless it opens a
+  message (`around_seq`, a character `offset`), and the
   controller names the view it relays: a backend without
   `session-turns-view` is read by events when the call named none. Pages are
   bounded (`EVENTS_PAGE`, `EVENT_CHARS`, `EVENTS_BUDGET`; `TURN_PROMPT_CHARS`,

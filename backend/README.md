@@ -1603,7 +1603,9 @@ UUID. References remain valid across node/session renames.
 `GET /api/session-links/catalog` lists this runtime's available sessions and named
 coverage gaps. `POST /api/session-links/node` is the authenticated node-local
 read/search/request/status/cancel surface; a read or search waits up to 2.5 seconds
-for a place there, inside the 12 seconds the controller allows. `POST /api/session-links/action` exposes
+for a place there, inside the 12 seconds the controller allows. With the additive
+`session-read-range` capability a read takes `order` (`oldest` or `newest`) and
+`after_seq` with `before_seq` as a range, in its turns and its events. `POST /api/session-links/action` exposes
 source-owned operations to consoles. A controller opens
 `/api/ws/session-links?controller=<uuid>` on each online capable backend to relay
 its active turns' requests back through that controller. The channel reuses the

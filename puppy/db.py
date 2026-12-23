@@ -892,12 +892,14 @@ def add_event(session_id: int, kind: str, data: dict) -> dict:
 
 
 def get_events(session_id: int, before_seq=None, limit: int = 200,
-               after_seq=None, kind=None) -> list:
+               after_seq=None, kind=None, newest=None) -> list:
     """Return up to ``limit`` events in ascending seq order.
 
     Without a cursor these are the newest events; ``before_seq`` pages back
     from there, and ``after_seq`` pages forward, which lets a console load a
-    window of history around one event rather than paging back to it. An
+    window of history around one event rather than paging back to it. Both
+    together bound a range, and ``newest`` names the end of it a page is taken
+    from: true its last events, false its first. An
     optional kind filter - one kind, or several - applies before the limit,
     so prompt recall can page through a whole session's prompts and asked
     questions without transferring its tool output.
@@ -914,14 +916,16 @@ def get_events(session_id: int, before_seq=None, limit: int = 200,
     if after_seq is not None:
         where.append("seq>?")
         args.append(after_seq)
-    elif before_seq is not None:
+    if before_seq is not None:
         where.append("seq<?")
         args.append(before_seq)
-    direction = "ASC" if after_seq is not None else "DESC"
+    if newest is None:
+        newest = after_seq is None
+    direction = "DESC" if newest else "ASC"
     rows = query("SELECT seq,kind,payload,created_at FROM events WHERE " +
                  " AND ".join(where) + " ORDER BY seq " + direction + " LIMIT ?",
                  tuple(args + [limit]))
-    ordered = rows if after_seq is not None else reversed(rows)
+    ordered = reversed(rows) if newest else rows
     out = []
     for r in ordered:
         try:

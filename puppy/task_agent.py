@@ -162,6 +162,10 @@ _WAIT_S = {"type": "integer", "minimum": 1, "maximum": WAIT_MAX,
                            "allows one tool call, up to {} s); call wait again while tasks "
                            "are pending.").format(WAIT_MAX)}
 _PAGE = {
+    "order": {"type": "string", "enum": ["oldest", "newest"],
+              "description": ("The end a page is taken from. Default: newest for events, "
+                              "oldest for turns; with one cursor, on from after_seq or "
+                              "back from before_seq.")},
     "after_seq": {"type": "integer", "minimum": 0},
     "before_seq": {"type": "integer", "minimum": 1},
     "offset": {"type": "integer", "minimum": 0},
@@ -173,10 +177,12 @@ _LIST = _tool(
     "(working, resolving conflicts, finished, applied, ...), engine and latest "
     "answer, plus the tasks recently folded into Main.", read_only=True)
 _READ = _tool(
-    "read", "Read one task's conversation: the newest page by default, paged "
-    "with after_seq/before_seq. For a cut-off event use limit=1, after_seq=seq-1 "
-    "and its next_offset. view turns pages through it oldest first, one row per "
-    "prompt with that turn's final answer.",
+    "read", "Read one task's conversation: the newest page of its messages by "
+    "default. view turns gives one row per prompt with that turn's final answer, "
+    "from the oldest or with order newest from the latest. after_seq and "
+    "before_seq bound a page - together a range - and next_after_seq or "
+    "next_before_seq continues it. For a cut-off event use limit=1, "
+    "after_seq=seq-1 and its next_offset.",
     dict(_PAGE, task=_TASK, view={"type": "string", "enum": ["events", "turns"],
                                   "default": "events"}),
     required=["task"], read_only=True)
@@ -1001,7 +1007,7 @@ async def _read(main_id, sid, params):
     """One page of a task's conversation, read off the event loop through the
     same lane as every agent's conversation reads (session_links)."""
     from puppy import db, session_links, workers
-    args = {key: params[key] for key in ("after_seq", "before_seq", "offset", "limit")
+    args = {key: params[key] for key in ("after_seq", "before_seq", "order", "offset", "limit")
             if key in params}
     view = params.get("view", "events")
     if view not in ("events", "turns"):

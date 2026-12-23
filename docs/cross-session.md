@@ -41,12 +41,27 @@ or its ref), and a workflow step naming it is refused.
 
 `read`'s `view: "turns"` (`session_links._turns`, off the loop, behind the
 additive `session-turns-view` capability a controller checks before asking a
-backend) pages a conversation oldest first after `after_seq`, one row per prompt
+backend) pages a conversation in one row per prompt
 with its turn's final answer from `prompt_index.read` (its answer seq and
 outcome - `unfinished` while it runs, a steered prompt with none), texts cut at
 `TURN_PROMPT_CHARS`/`TURN_ANSWER_CHARS` naming their length,
-`TURNS_PAGE`/`TURNS_MAX` turns and `TURNS_BUDGET` characters a page,
-`next_after_seq` until null; `_turn_text` reads a failed result's `error`.
+`TURNS_PAGE`/`TURNS_MAX` turns and `TURNS_BUDGET` characters a page;
+`_turn_text` reads a failed result's `error`.
+
+Both views page the same way (`_cursors`, `read_order`). `after_seq` and
+`before_seq` bound a page and together are a range, neither message in it; a
+turn belongs where its prompt is, and its answer is given though it came after
+the range. `order` names the end a page is taken from, `oldest` or `newest`.
+Without it one cursor says so itself - on from `after_seq`, back from
+`before_seq` - and with none the turns start from the oldest and the messages
+from the newest. Every page runs in time order, what does not fit is left out at
+its far end, and `next_after_seq` or `next_before_seq` continues it with the
+other arguments unchanged, both null at the end.
+
+The answer names its `order`. A backend without `session-read-range` is asked in
+the terms it knows (`_older_read`) and refused what it would read from the wrong
+end; `dispatch` refuses an answer whose order is not the one asked for, which is
+what a controller without it gives.
 
 `TOOL_INSTRUCTIONS` explain how to page a long history and keep running
 notes against compaction. The default Session guidance asks agents to check
@@ -60,7 +75,7 @@ See the own-history section of `tests/session_links_test.py`,
 What a turn's session tools answer is `session_links.for_agent`'s shape, applied
 in `dispatch` alone - the console's `h_action`/catalog routes keep the full
 records. `read` without `view` is the turns view (`read_view`: events only when
-the call pages by `before_seq` or a character `offset`), and `remote_call` names
+the call opens a message, by `around_seq` or a character `offset`), and `remote_call` names
 the view it relays (a backend without `session-turns-view` is read by events
 when none was named). Pages are bounded - `EVENTS_PAGE` 20, `EVENT_CHARS` 8000 a
 message among others (a message read alone, limit 1, takes the whole

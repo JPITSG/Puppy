@@ -333,17 +333,39 @@ def event_text(kind, payload) -> str:
     return _fields(payload, quiet=True)
 
 
+def _cursors(args):
+    """read's bounds: what lies after ``after_seq``, before ``before_seq``, or
+    between the two. Neither message itself is in the page."""
+    after, before = args.get("after_seq"), args.get("before_seq")
+    if after is not None:
+        integer(after, "after_seq", 0, 10 ** 16)
+    if before is not None:
+        integer(before, "before_seq", 1, 10 ** 16)
+    if after is not None and before is not None and before <= after:
+        raise SessionLinkError("before_seq must be past after_seq: together they read "
+                               "what lies between them")
+    return after, before
+
+
+def read_order(args, view):
+    """The end a page is taken from: as named, else where its cursor points -
+    on from ``after_seq``, back from ``before_seq`` - and without one a
+    conversation's turns from its start, its messages from its end."""
+    order = args.get("order")
+    if order is None:
+        return "newest" if args.get("after_seq") is None and (
+            view == "events" or args.get("before_seq") is not None) else "oldest"
+    if order not in ("oldest", "newest"):
+        raise SessionLinkError("order is oldest or newest")
+    return order
+
+
 def _events(sid, args):
     limit = integer(args.get("limit", EVENTS_PAGE), "limit", 1, 100)
-    after = args.get("after_seq")
-    before = args.get("before_seq")
-    if after is not None:
-        integer(after, "after_seq")
-    if before is not None:
-        integer(before, "before_seq", 1)
-    if after is not None and before is not None:
-        raise SessionLinkError("use either after_seq or before_seq")
-    rows = db.get_events(sid, after_seq=after, before_seq=before, limit=limit)
+    after, before = _cursors(args)
+    order = read_order(args, "events")
+    newest = order == "newest"
+    rows = db.get_events(sid, after_seq=after, before_seq=before, limit=limit, newest=newest)
     # One huge tool result must remain readable through an explicit character
     # cursor; never silently cut a result and claim to have returned it all.
     offset = integer(args.get("offset", 0), "offset", 0, 100000000)
@@ -353,7 +375,8 @@ def _events(sid, args):
     # one message read alone takes the whole page; among others, its share
     share = EVENTS_BUDGET if limit == 1 else EVENT_CHARS
     result = []
-    for row in rows:
+    # a page that runs out of room keeps the end it was asked from
+    for row in reversed(rows) if newest else rows:
         payload = row["data"]
         if row["kind"] == "info" and payload.get("subtype") == "session_task_archive":
             # the folded task reads in full through the character cursor
@@ -371,8 +394,18 @@ def _events(sid, args):
         offset = 0
         if budget <= 0:
             break
-    return {"events": result, "first_seq": result[0]["seq"] if result else None,
-            "last_seq": result[-1]["seq"] if result else None,
+    if newest:
+        result.reverse()
+    first, last = (result[0]["seq"], result[-1]["seq"]) if result else (None, None)
+    # a session's seqs have no gaps, so what is left shows in the numbers
+    earlier = newest and first is not None and first > (after or 0) + 1
+    later = not newest and last is not None and last + 1 < (
+        before if before is not None else
+        db.query_one("SELECT MAX(seq) FROM events WHERE session_id=?", (sid,))[0] + 1)
+    return {"view": "events", "order": order, "events": result,
+            "first_seq": first, "last_seq": last,
+            "next_after_seq": last if later else None,
+            "next_before_seq": first if earlier else None,
             "read_at": time.time(), "page_full": len(rows) == limit or len(result) < len(rows)}
 
 
@@ -389,18 +422,21 @@ def _turn_text(kind, payload):
 
 
 def _turns(sid, args):
-    """read's view "turns": one row per prompt, oldest first after the
-    ``after_seq`` prompt, with its turn's final answer (the prompt index's
-    answer and outcome) - the conversation's story without its tool output
-    or thinking. A steered prompt joined the turn before it and has no
+    """read's view "turns": one row per prompt, oldest first, with its turn's
+    final answer (the prompt index's answer and outcome) - the conversation's
+    story without its tool output or thinking. A page holds the first prompts
+    between the cursors or, with the order newest, the last. A steered prompt
+    joined the turn before it and has no
     answer of its own; a turn still running answers with its latest message.
     Long texts are cut and name their length: the events view reads a whole
     message (limit=1, after_seq=seq-1, offset)."""
-    if args.get("before_seq") is not None or args.get("offset"):
-        raise SessionLinkError("the turns view pages forward with after_seq only")
-    after = integer(args.get("after_seq", 0), "after_seq", 0, 10 ** 16)
+    if args.get("offset"):
+        raise SessionLinkError("a character offset reads one message: view \"events\", limit=1")
+    after, before = _cursors(args)
     limit = integer(args.get("limit", TURNS_PAGE), "limit", 1, TURNS_MAX)
-    index = prompt_index.read(sid, after, limit)
+    order = read_order(args, "turns")
+    newest = order == "newest"
+    index = prompt_index.read(sid, after or 0, limit, before_seq=before, newest=newest)
     wanted = sorted({row[0] for row in index["prompts"]} |
                     {row[4] for row in index["prompts"] if row[4]})
     messages = {}
@@ -425,8 +461,9 @@ def _turns(sid, args):
             item["whole"] = {"view": "events", "after_seq": seq - 1, "limit": 1}
         return item
 
-    turns, budget, last = [], TURNS_BUDGET, after
-    for seq, _ts, steered, _excerpt, answer_seq, outcome in index["prompts"]:
+    turns, budget, last = [], TURNS_BUDGET, None
+    for seq, _ts, steered, _excerpt, answer_seq, outcome in \
+            reversed(index["prompts"]) if newest else index["prompts"]:
         prompt = piece(seq, TURN_PROMPT_CHARS)
         row = {"prompt": prompt, "steered": bool(steered)}
         if not steered:
@@ -441,9 +478,12 @@ def _turns(sid, args):
         turns.append(row)
         budget -= size
         last = seq
+    if newest:
+        turns.reverse()
     more = index["more"] or len(turns) < len(index["prompts"])
-    return {"view": "turns", "turns": turns, "total_prompts": index["total"],
-            "next_after_seq": last if more else None, "read_at": time.time()}
+    return {"view": "turns", "order": order, "turns": turns, "total_prompts": index["total"],
+            "next_after_seq": last if more and not newest else None,
+            "next_before_seq": last if more and newest else None, "read_at": time.time()}
 
 
 async def node_call(method, args, source="", relayed=False):
@@ -520,13 +560,25 @@ async def node_call(method, args, source="", relayed=False):
 
 def read_view(args):
     """read's view: as named, else the turns - the conversation's story -
-    unless the call pages events by their own cursors (before_seq, a
-    character offset)."""
+    unless the call opens a message (around_seq, a character offset)."""
     view = args.get("view")
     if view is None:
-        return "events" if args.get("before_seq") is not None or args.get("offset") or \
-            args.get("around_seq") is not None else "turns"
+        return "events" if args.get("offset") or args.get("around_seq") is not None else "turns"
     return view
+
+
+def _older_read(args, view, order, name):
+    """The same read as a node without ``session-read-range`` takes it: one
+    cursor, the turns from their start alone. What it would silently read
+    otherwise is refused."""
+    after, before = args.get("after_seq"), args.get("before_seq")
+    asked = {key: value for key, value in args.items() if key != "order"}
+    if before is None and order == "oldest":
+        return dict(asked, after_seq=after or 0)
+    if view == "events" and after is None and order == "newest":
+        return asked
+    raise SessionLinkError("node '{}' reads neither a range nor its newest turns yet - upgrade its "
+                           "Puppy backend, or read its events with after_seq or before_seq".format(name))
 
 
 async def remote_call(bid, method, args, source=""):
@@ -545,11 +597,19 @@ async def remote_call(bid, method, args, source=""):
                 raise SessionLinkError("node '{}' cannot read by turns yet - upgrade its Puppy "
                                        "backend, or read its events".format(channel.get("name") or bid))
             view = "events"
+        order = read_order(args, view)
         args = dict(args, view=view)
+        if protocol.SESSION_READ_RANGE_CAPABILITY in channel["capabilities"]:
+            args["order"] = order
+        else:
+            args = _older_read(args, view, order, channel.get("name") or bid)
     from puppy.workspace_links import _request_json
     try:
-        return await asyncio.wait_for(_request_json(
+        value = await asyncio.wait_for(_request_json(
             channel, "POST", "session-links/node", {"method": method, "params": args}), 12)
+        if method == "read" and isinstance(value, dict):
+            value.setdefault("order", order)
+        return value
     except asyncio.TimeoutError:
         raise SessionLinkError("node '{}' did not answer within 12 seconds".format(
             channel.get("name") or bid))
@@ -738,7 +798,7 @@ async def broker(source, method, args, scope=None):
         # node, an older one too, reads it
         around = integer(args["around_seq"], "around_seq", 1)
         if read_view(args) != "events" or any(args.get(key) is not None for key in
-                                               ("after_seq", "before_seq", "offset")):
+                                               ("after_seq", "before_seq", "offset", "order")):
             raise SessionLinkError("around_seq reads events on its own, without other cursors")
         limit = integer(args.get("limit", AROUND_PAGE), "limit", 1, 100)
         args = {key: value for key, value in args.items() if key != "around_seq"}
@@ -767,7 +827,14 @@ async def broker(source, method, args, scope=None):
 async def dispatch(sid, turn_id, method, args):
     scope = _scopes.get((sid, turn_id))
     controller = (scope or {}).get("controller", db.node_uuid())
-    return for_agent(method, await _controller_call(sid, turn_id, controller, method, args, scope))
+    answer = await _controller_call(sid, turn_id, controller, method, args, scope)
+    if method == "read" and args.get("order") is not None and any(
+            isinstance(value, dict) and value.get("order") != args["order"]
+            for value in answer.get("results") or []):
+        # a controller that knows no order would pass the other end off as it
+        raise SessionLinkError("the Puppy console this session was selected from reads turns from "
+                               "the oldest only - upgrade it, or leave order out")
+    return for_agent(method, answer)
 
 
 _SESSION_NOISE = ("id", "node", "bid", "side_question", "steering")

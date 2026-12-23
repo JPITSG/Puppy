@@ -308,6 +308,11 @@ SESSION_REFERENCES_CAPABILITY = "session-references"
 # agent can go through a long conversation - its own included - without its
 # tool output. A controller asks a node without this marker for events only.
 SESSION_TURNS_VIEW_CAPABILITY = "session-turns-view"
+# That read takes ``order`` (oldest or newest: the end a page is taken from)
+# and after_seq with before_seq as a range, in either view, and answers with
+# the order it read in. A controller refuses what a node without this marker
+# would leave out, in words, and asks it only for what it always read.
+SESSION_READ_RANGE_CAPABILITY = "session-read-range"
 # POST /api/sessions/{sid}/background-tasks/{task_id}/stop stops one engine
 # background task the running turn holds, through the driver's own control
 # channel, and answers once the engine has let it go; the live
@@ -382,6 +387,7 @@ BASE_CAPABILITIES = (
     SESSION_TASK_AGENT_CAPABILITY,
     SESSION_REFERENCES_CAPABILITY,
     SESSION_TURNS_VIEW_CAPABILITY,
+    SESSION_READ_RANGE_CAPABILITY,
     SESSION_BACKGROUND_TASK_STOP_CAPABILITY,
     SESSION_TOOL_CALL_STOP_CAPABILITY,
     "session-short-references",

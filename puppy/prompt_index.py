@@ -74,19 +74,30 @@ def excerpt(text) -> str:
     return _bounded(", ".join(names))
 
 
-def _rows(session_id: int, after_seq: int, limit: int) -> list:
-    """(seq, created_at, steering, text) for the prompts after ``after_seq``,
-    each text cut to SCAN_LIMIT inside SQLite where it can be."""
+def _rows(session_id: int, after_seq: int, limit: int, before_seq=None,
+          newest: bool = False) -> list:
+    """(seq, created_at, steering, text) for the first prompts after
+    ``after_seq`` (and before ``before_seq``), or with ``newest`` for the last
+    of them, oldest first either way, each text cut to SCAN_LIMIT inside
+    SQLite where it can be."""
+    rows = _page_rows(session_id, after_seq, limit, before_seq, newest)
+    return rows[::-1] if newest else rows
+
+
+def _page_rows(session_id, after_seq, limit, before_seq, newest) -> list:
     global _json1
+    bound, args = ("", (session_id, after_seq)) if before_seq is None else \
+        (" AND seq<?", (session_id, after_seq, before_seq))
+    tail = "FROM events WHERE session_id=? AND kind='user' AND seq>?{} ORDER BY seq{} LIMIT ?".format(
+        bound, " DESC" if newest else "")
     if _json1 is not False:
         try:
             rows = db.query(
                 "SELECT seq, created_at, "
                 "CASE WHEN json_valid(payload) THEN json_extract(payload, '$.steering') END, "
                 "CASE WHEN json_valid(payload) AND json_type(payload, '$.text') = 'text' "
-                "THEN substr(json_extract(payload, '$.text'), 1, ?) END "
-                "FROM events WHERE session_id=? AND kind='user' AND seq>? ORDER BY seq LIMIT ?",
-                (SCAN_LIMIT, session_id, after_seq, limit))
+                "THEN substr(json_extract(payload, '$.text'), 1, ?) END " + tail,
+                (SCAN_LIMIT,) + args + (limit,))
             _json1 = True
             return [(r[0], r[1], bool(r[2]), r[3] if isinstance(r[3], str) else "") for r in rows]
         except sqlite3.OperationalError as error:
@@ -94,9 +105,7 @@ def _rows(session_id: int, after_seq: int, limit: int) -> list:
                 raise
             _json1 = False
     out = []
-    for r in db.query("SELECT seq, created_at, payload FROM events "
-                      "WHERE session_id=? AND kind='user' AND seq>? ORDER BY seq LIMIT ?",
-                      (session_id, after_seq, limit)):
+    for r in db.query("SELECT seq, created_at, payload " + tail, args + (limit,)):
         try:
             data = json.loads(r[2])
         except Exception:
@@ -183,15 +192,14 @@ def _turns(session_id: int, rows: list, high) -> dict:
     return out
 
 
-def _turn_end(session_id: int, rows: list, more: bool):
-    """Where the last prompt of a page's turn can end at the latest: the next
-    prompt that was not steered after the page, or None for the session's end."""
-    if not more:
-        return None
+def _turn_end(session_id: int, after: int, rows: list):
+    """Where the turn of a page's last prompt, at ``after``, can end at the
+    latest: the next prompt that was not steered, looked for in ``rows`` (what
+    was read past the page) and then past them, or None for the session's end."""
     for seq, _ts, steering, _text in rows:
         if not steering:
             return seq
-    after = rows[-1][0]
+        after = seq
     while True:
         later = _rows(session_id, after, 64)
         if not later:
@@ -202,15 +210,24 @@ def _turn_end(session_id: int, rows: list, more: bool):
         after = later[-1][0]
 
 
-def read(session_id: int, after_seq: int = 0, limit: int = PAGE_LIMIT) -> dict:
+def read(session_id: int, after_seq: int = 0, limit: int = PAGE_LIMIT,
+         before_seq=None, newest: bool = False) -> dict:
     """One page of the index: ``prompts`` as [seq, ts, steered (0/1),
     excerpt, answer seq, outcome] rows oldest first - a steered prompt has
     no turn of its own and says 0 and "" - ``more`` when the page did not
-    reach the newest prompt, and ``total``, every prompt the session holds."""
-    rows = _rows(session_id, after_seq, limit + 1)
+    reach the newest prompt, and ``total``, every prompt the session holds.
+    ``before_seq`` ends the prompts read before that seq (a turn belongs where
+    its prompt is, however late it ended), and ``newest`` takes the page from
+    their end: ``more`` then says that earlier ones are left."""
+    rows = _rows(session_id, after_seq, limit + 1, before_seq, newest)
     more = len(rows) > limit
-    page = rows[:limit]
-    turns = _turns(session_id, page, _turn_end(session_id, rows[limit:], more))
+    page = rows[-limit:] if newest else rows[:limit]
+    beyond = [] if newest else rows[limit:]
+    # nothing follows the session's newest prompt; past any other the next
+    # one is looked for, outside the range read too
+    high = _turn_end(session_id, page[-1][0], beyond) \
+        if page and (beyond or before_seq is not None) else None
+    turns = _turns(session_id, page, high)
     total = db.query_one("SELECT count(*) FROM events WHERE session_id=? AND kind='user'",
                          (session_id,))[0]
     return {

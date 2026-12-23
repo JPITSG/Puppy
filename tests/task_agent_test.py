@@ -512,6 +512,15 @@ async def bridge_main():
     turns = json.loads(await call("read", task=str(one), view="turns"))
     assert turns["view"] == "turns" and turns["task"].startswith("#{} ".format(one)), turns
     await rejected(call("read", task=str(one), view="pages"), "view is events or turns")
+    # from either end, and between two points
+    said = [db.add_event(one, "user" if n % 2 == 0 else "assistant", {"text": "line {}".format(n)})["seq"]
+            for n in range(6)]
+    latest = json.loads(await call("read", task=str(one), view="turns", order="newest", limit=1))
+    assert [row["prompt"]["text"] for row in latest["turns"]] == ["line 4"], latest
+    assert latest["turns"][0]["answer"]["text"] == "line 5" and latest["next_before_seq"] == said[4]
+    between = json.loads(await call("read", task=str(one), after_seq=said[0], before_seq=said[4]))
+    assert [event["text"] for event in between["events"]] == ["line 1", "line 2", "line 3"], between
+    await rejected(call("read", task=str(one), order="last"), "order is oldest or newest")
     # a wait ends at once when the user steers Main, and within the engine's limit
     assert (task_agent._wait_limit(355), task_agent._wait_limit(62), task_agent._wait_limit(10)) == \
         (300, 20, 1)
