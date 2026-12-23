@@ -3480,14 +3480,28 @@ async def image_original_checks(instance, sid):
             vw: innerWidth}; })()"""
     chip = "demoView.composer.attachStrip.querySelector('.attach-view')"
 
-    async def staged(path=None):
+    async def stage_upload():
         await evaluate(instance, "if (typeof closeDrawer === 'function') closeDrawer(); "
                                  "lsDel('puppy.markColor'); demoView.composer.replace(''); true")
+        # Hold just the first response so a fast local node cannot win the race.
+        await evaluate(instance, """(() => {
+            const post = window.postUpload;
+            window.postUpload = async (...args) => {
+                window.postUpload = post;
+                const answer = await post(...args);
+                return new Promise(resolve => {
+                    window.finishOriginal = () => { resolve(answer); return answer.result.path; };
+                });
+            };
+            return true; })()""")
         handle = await instance.call("Runtime.evaluate", {"expression": "demoView.composer.fileInput"}, session=page)
         await instance.call("DOM.setFileInputFiles", {
             "files": [str(source)], "objectId": handle["result"]["objectId"]}, session=page)
-        await until(instance, "demoView.composer.attachments.length === 1 && !!demoView.composer.attachments[0].path")
-        return await evaluate(instance, "demoView.composer.attachments[0].path")
+        await until(instance, "!!window.finishOriginal && !!demoView.composer.sendBlocker()")
+
+    async def finish_original():
+        return await evaluate(instance, "(() => { const path = finishOriginal(); "
+                                        "delete window.finishOriginal; return path; })()")
 
     async def landed():
         await until(instance, "demoView.composer.attachments.length === 1 && !demoView.composer.sendBlocker()")
@@ -3508,11 +3522,17 @@ async def image_original_checks(instance, sid):
                 "width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile}, session=page)
             await evaluate(instance, "applyTheme(" + json.dumps(theme) + "); true")
             where = (width, theme)
-            first = await staged()
+            await stage_upload()
             await opened(chip)
+            # Cover both timings on each device.
+            close_before_upload = theme == "light"
+            if not close_before_upload:
+                first = await finish_original()
+                assert await landed() == first
             g = await evaluate(instance, state)
+            assert g["tools"], ("opening during upload must allow drawing without reopening", where, g)
             assert g["button"] and g["disabled"] and g["text"] == "Original" and g["pressed"] == "false", (where, g)
-            assert g["tools"] and not g["revert"] and g["name"] == "shelf photo.png", (where, g)
+            assert not g["revert"] and g["name"] == "shelf photo.png", (where, g)
             check_head(g, where)
             # a real drag draws a box; the switch comes alive
             await click("imageViewerOpen.boxButton")
@@ -3558,6 +3578,9 @@ async def image_original_checks(instance, sid):
             await click("imageViewerOpen.undoButton")
             assert is_red(await pixel(0.5, 0.3)), ("the undo of a revert", where)
             await escape()
+            if close_before_upload:
+                assert await evaluate(instance, "!!demoView.composer.sendBlocker() && !demoView.composer.value()"), where
+                first = await finish_original()
             marked = await landed()
             assert marked.endswith("/shelf photo-marked.png") and marked != first, (where, marked)
             note = Path(marked).parent.parent / ("o" + Path(marked).parent.name)

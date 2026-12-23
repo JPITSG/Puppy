@@ -625,8 +625,8 @@ it simply closes); Forward opens it again. On a touch screen
 the arrows give way to swiping, a tap on the picture hides the controls, and
 pulling it up or down puts it away.
 
-A picture still waiting in a prompt box can be marked up for the agent before
-it is sent. The bar then starts with a **box** (a rectangle with rounded
+You can mark up a picture in the prompt box as soon as it opens, even while
+it uploads. The bar starts with a **box** (a rectangle with rounded
 corners), an **arrow** and a **line** tool, a colour button and an undo
 button. With the box on, drag across what you mean (hold Shift for a square)
 or click to box a spot. With the arrow on, press on what you mean and let go in
@@ -641,7 +641,8 @@ last mark, and a second finger still zooms. On a phone the bar's − and +
 buttons give their room to the marking tools; a pinch, a double tap or the
 zoom level still zoom. Marks are sized for the picture, whatever the zoom, and closing the
 viewer puts a marked PNG copy (`<name>-marked.png`) in the picture's place;
-the message waits while it uploads. The prompt box keeps the unmarked picture,
+the message waits for both the original and the marked copy to finish
+uploading. The prompt box keeps the unmarked picture,
 so opening the copy again shows the marks to change, and undoing them all
 brings the original back.
 

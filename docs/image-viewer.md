@@ -57,7 +57,8 @@ width to the picture.
 
 ### Marking a waiting picture
 
-A picture still waiting in a prompt box takes red marks for the agent:
+A picture in a prompt box takes marks as soon as the viewer loads its local
+preview, even while the original or a marked copy is uploading.
 `Composer.renderAttachments` gives a `markable` chip's thumbnail a `_marking`
 hook (`{composer, attachment, marks, source, name}`), so the viewer's bar leads
 with box, arrow, line and undo (`markToolIcon`, `toolButtons`, in
@@ -88,15 +89,20 @@ copy's pixels). Marks live in the picture's own pixels, sized by
 the picture's transform (`followPicture`) and through `imageArrowShape` on both
 it and the canvas, so the copy matches the screen.
 
-`teardown` hands changed marks to `Composer.applyMarks`, which puts an uploading
-marked copy (`imageWithMarks`, a PNG named by `markedImageName`) in the
-picture's place at once (a send waits for it), keeps the unmarked `original` to
-reopen with its marks editable, releases an earlier copy (`previous`) only once
-the new one lands, restores the original when every mark is undone, leaves the
-box as it was on any failure, and lets the kept original go on remove and
-destroy (`releaseUnder`: every copy's discard before its picture's, because the
-node keeps a picture while a copy of it is stored) - a send lets go of it here
-only (`discard: false`).
+`teardown` hands changed marks to `Composer.applyMarks`, which puts a marked
+copy in the picture's place at once. Sending stays blocked throughout. The
+browser draws the PNG (`imageWithMarks`, named by `markedImageName`) while the
+original uploads, waiting for AVIF conversion if needed. The copy's POST waits
+for the original's upload id. Only the marked copy enters the draft.
+
+Reopening uses the unmarked `original` and the editable marks. A new edit
+supersedes an unfinished copy and keeps the last stored copy (`previous`)
+until its replacement lands. Undoing all marks restores the original, even
+mid-upload. A failed drawing or copy upload restores the last version. If the
+original upload fails, both go. Removal and destruction release the kept
+picture too (`releaseUnder` discards every copy before its picture because
+the node keeps a picture while a copy of it is stored). Sending leaves it on
+the node (`discard: false`).
 
 ### The picture under a marked copy
 

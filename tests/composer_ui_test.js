@@ -1896,7 +1896,9 @@ const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE")
     const from = calls.fetch.length, apiFrom = calls.api.length;
     paste(b.ta);
     const base = b.composer.attachments[0];
-    assert.equal(b.composer.markable(base), false, "a picture still uploading takes no marks");
+    assert.equal(b.box.querySelector(".attach-view")._marking.attachment, base,
+      "the first thumbnail offers the drawing tools before any upload response");
+    assert.equal(b.composer.markable(base), true);
     const baseId = completeUpload(calls.fetch[from]);
     await settle();
     assert.equal(b.composer.markable(base), true);
@@ -2098,6 +2100,101 @@ const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE")
     await settle();
     assert.deepEqual(deletes(apiFrom).slice(at),
       [`sessions/10/upload/${cancelledCopy}`, `sessions/10/upload/${cancelledId}`]);
+
+    // Close the viewer with marks before the node answers for the picture.
+    const early = makeBox(), prompt = early.composer;
+    const staged = () => prompt.attachments[0];
+    const figure = () => early.box.querySelector(".attach-percent").textContent;
+    paste(early.ta);
+    const initial = staged(), sending = calls.fetch.at(-1), count = calls.fetch.length;
+    sending.progress(1, 4);
+    assert.ok(prompt.applyMarks(initial, [boxMark]));
+    await settle();
+    assert.equal(figure(), "25%");
+    sending.progress(3, 4);
+    assert.equal(figure(), "75%", "the chip still counts the original's upload");
+    assert.ok(staged().ownsUrl && staged().url !== initial.url, "the marked preview is already drawn");
+    const editing = early.box.querySelector(".attach-view")._marking;
+    assert.equal(editing.source, initial.url);
+    assert.deepEqual(JSON.parse(JSON.stringify(editing.marks)), [boxMark]);
+    assert.ok(prompt.applyMarks(editing.attachment, [boxMark, arrow]));
+    await settle();
+    assert.ok(editing.attachment.removed && !initial.removed && !sending.init.signal.aborted);
+    assert.equal(calls.fetch.length, count, "no copy goes before the original has an id");
+    assert.ok(prompt.sendBlocker() && !prompt.value());
+    const initialId = completeUpload(sending);
+    await settle();
+    assert.equal(calls.fetch.length, count + 1, "only the latest drawing goes");
+    const drawing = calls.fetch.at(-1);
+    assert.equal(drawing.init.headers["X-Puppy-Original"], initialId);
+    assert.deepEqual(rendered.at(-1), { url: initial.url, marks: [boxMark, arrow] });
+    assert.ok(prompt.sendBlocker() && !prompt.value(), "no unmarked draft between the two uploads");
+    drawing.progress(1, 3);
+    assert.equal(figure(), "33%");
+    const drawingId = completeUpload(drawing);
+    await settle();
+    assert.ok(!prompt.sendBlocker() && prompt.message().includes(drawingId) && !prompt.message().includes(initialId));
+
+    // Editing again while a replacement is on the wire keeps the last saved copy for recovery.
+    const saved = staged();
+    prompt.applyMarks(saved, [boxMark]);
+    await settle();
+    const superseded = calls.fetch.at(-1);
+    prompt.applyMarks(staged(), [arrow]);
+    await settle();
+    assert.ok(superseded.init.signal.aborted && !saved.removed && !initial.removed);
+    calls.fetch.at(-1).fail();
+    await settle();
+    assert.equal(staged(), saved);
+    assert.ok(!prompt.sendBlocker());
+    prompt.removeAttachment(saved);
+    await settle();
+
+    // A reply can arrive while prompt history has the draft put aside.
+    storedEvents = [promptEvent(1, "an older prompt")];
+    for (const failOriginal of [true, false]) {
+      paste(early.ta);
+      const picture = staged(), request = calls.fetch.at(-1);
+      prompt.applyMarks(picture, [boxMark]);
+      up(early);
+      await settle();
+      assert.equal(prompt.value(), "an older prompt");
+      if (failOriginal) request.fail();
+      else {
+        completeUpload(request);
+        await settle();
+        calls.fetch.at(-1).fail();
+      }
+      await settle();
+      down(early);
+      assert.equal(prompt.sendBlocker(), "");
+      if (failOriginal) assert.ok(prompt.isEmpty());
+      else assert.ok(prompt.take().includes(picture.path));
+    }
+
+    for (const end of ["undo", "remove", "failure", "draw failure", "destroy"]) {
+      paste(early.ta);
+      const picture = staged(), request = calls.fetch.at(-1);
+      const before = calls.fetch.length, notices = calls.toasts.length;
+      if (end === "draw failure") renderFail = new Error("could not draw");
+      prompt.applyMarks(picture, [boxMark]);
+      await settle();
+      renderFail = null;
+      if (end === "failure") request.fail();
+      else if (end === "remove") prompt.removeAttachment(staged());
+      else if (end === "destroy") prompt.destroy({ discardUploads: true });
+      else {
+        if (end === "undo") prompt.applyMarks(staged(), []);
+        assert.ok(staged() === picture && !request.init.signal.aborted && prompt.sendBlocker());
+        completeUpload(request);
+      }
+      await settle();
+      assert.equal(calls.fetch.length, before, end + " leaves no copy to upload");
+      assert.equal(calls.toasts.length - notices, end.includes("failure") ? 1 : 0, end);
+      assert.equal(prompt.sendBlocker(), "", end);
+      if (end === "undo" || end === "draw failure") assert.ok(prompt.take().includes(picture.path));
+      else assert.ok(picture.removed && prompt.isEmpty(), end);
+    }
     delete context.imageWithMarks;
   }
   console.log("PASS: marks on a waiting picture: a marked PNG takes its place at once and a send waits for it, the " +
@@ -2175,6 +2272,24 @@ const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE")
     assert.equal(box.composer.markable(staged), true, "it takes marks like any staged picture");
     box.composer.take();
 
+    // Marks made during conversion must use the converted pixels and upload id.
+    const savedMarks = context.imageWithMarks;
+    let markedFrom = "";
+    context.imageWithMarks = async url => { markedFrom = url; return { size: 12, type: "image/png" }; };
+    paste(box.ta, avif("map.avif"));
+    const converting = box.composer.attachments[0], avifUrl = converting.url;
+    assert.ok(box.composer.applyMarks(converting, [{ kind: "box" }]));
+    assert.equal(markedFrom, "");
+    await settle();
+    assert.ok(markedFrom === converting.url && markedFrom !== avifUrl);
+    id = completeUpload(calls.fetch.at(-1));
+    await settle();
+    assert.equal(calls.fetch.at(-1).init.headers["X-Puppy-Original"], id);
+    completeUpload(calls.fetch.at(-1));
+    await settle();
+    assert.ok(box.composer.take().includes("/map-marked.png"));
+    context.imageWithMarks = savedMarks;
+
     // a file with no type is known by its name; any other unknown type is a file
     drawn.length = 0;
     paste(box.ta, avif("render.AVIF", ""));
@@ -2210,6 +2325,7 @@ const deletes = from => calls.api.slice(from).filter(c => c.method === "DELETE")
     sizes["image/jpeg"] = 700;
     let toasts = calls.toasts.length;
     paste(box.ta, avif("huge.avif"));
+    assert.ok(box.composer.applyMarks(box.composer.attachments[0], [{ kind: "box" }]));
     await settle();
     upload = calls.fetch.at(-1);
     assert.equal(decodeURIComponent(upload.init.headers["X-Puppy-Filename"]), "huge.avif");

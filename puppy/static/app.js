@@ -18453,11 +18453,20 @@ class Composer {
     };
     this.attachments.push(attachment);
     this.renderAttachments();
-    const body = converts ? await this.convertForEngines(attachment, file) : file;
+    if (converts) {
+      attachment.conversion = this.convertForEngines(attachment, file);
+      file = await attachment.conversion;
+      attachment.conversion = null;
+    }
     if (attachment.removed) return;
-    const failure = await this.sendUpload(attachment, body);
+    attachment.upload = this.sendUpload(attachment, file);
+    const failure = await attachment.upload;
+    attachment.upload = null;
     if (failure && !attachment.removed) {
-      this.removeAttachment(attachment, true);
+      // The visible chip may already be a marked copy waiting for this upload.
+      const copy = this.attachments.find(a => a.original === attachment) ||
+        this.histAttach?.find(a => a.original === attachment);
+      this.removeAttachment(copy || attachment, true);
       if (!failure.aborted)
         toast(`Could not upload ${attachment.name || "the file"} · ${failure.error.message}`,
           "bad", TOAST_LONG);
@@ -18549,7 +18558,8 @@ class Composer {
     const percent = Math.max(0, Math.min(99, Math.floor(sent / total * 100)));
     if (percent === attachment.percent) return;
     attachment.percent = percent;
-    const chip = [...this.attachStrip.children].find(node => node._attachment === attachment);
+    const chip = [...this.attachStrip.children].find(node =>
+      node._attachment === attachment || node._attachment?.original === attachment);
     const figure = chip && chip.querySelector(".attach-percent");
     if (figure) figure.textContent = percent + "%";
   }
@@ -18569,6 +18579,7 @@ class Composer {
   removeAttachment(attachment, quiet = false) {
     if (!attachment || attachment.removed) return;
     this.attachments = this.attachments.filter(item => item !== attachment);
+    if (this.histAttach) this.histAttach = this.histAttach.filter(item => item !== attachment);
     this.releaseAttachment(attachment, { quiet });
     this.renderAttachments();
   }
@@ -18604,10 +18615,10 @@ class Composer {
   }
 
   /* ---- marks on a waiting picture ---- */
-  /* Whether a staged picture can take marks: one this box still waits to
-     send, uploaded, with uploads open to replace it. */
+  /* Drawing needs only the local picture. The marked copy's upload needs
+     the node's answer for the original. */
   markable(attachment) {
-    if (this.closed || this.busy || !attachment || attachment.removed || attachment.uploading ||
+    if (this.closed || this.busy || !attachment || attachment.removed ||
         !attachment.preview || !this.attachments.includes(attachment)) return false;
     if (this.host.uploadsBlocked && this.host.uploadsBlocked()) return false;
     if (!backendSupportsFileUploads(this.host.bid)) return false;
@@ -18641,9 +18652,17 @@ class Composer {
       this.renderAttachments();
       return true;
     }
+    // Editing again while a copy is being drawn or sent supersedes only
+    // that copy. Keep the last stored version in case the new one fails.
+    if (attachment.uploading && attachment.original) {
+      const pending = attachment;
+      attachment = pending.previous || pending.original;
+      pending.previous = pending.original = null;
+      this.releaseAttachment(pending);
+    }
     const marked = {
       name: markedImageName(base.name), size: 0, contentType: "image/png",
-      path: "", uploadId: "", url: attachment.url, ownsUrl: false, sizeText: "", line: "",
+      path: "", uploadId: "", url: "", ownsUrl: false, sizeText: "", line: "",
       preview: true, uploading: true, removed: false,
       controller: typeof AbortController !== "undefined" ? new AbortController() : null,
       original: base, marks: marks.map(mark => ({ ...mark })),
@@ -18654,20 +18673,31 @@ class Composer {
     this.renderAttachments();
     const restore = reason => {
       if (marked.removed) return;
-      const place = this.attachments.indexOf(marked);
+      const list = this.histAttach?.includes(marked) ? this.histAttach : this.attachments;
+      const place = list.indexOf(marked);
       marked.original = marked.previous = null;   // what is under it stays with the box's own copy
-      if (place >= 0) this.attachments.splice(place, 1, attachment);
+      if (place >= 0) list.splice(place, 1, attachment);
       this.releaseAttachment(marked);
       this.renderAttachments();
-      toast(`Could not mark ${base.name || "the image"} · ${reason}`, "bad", TOAST_LONG);
+      if (reason) toast(`Could not mark ${base.name || "the image"} · ${reason}`, "bad", TOAST_LONG);
     };
-    imageWithMarks(this.attachmentPreview(base), marks).then(async blob => {
+    const save = async () => {
+      // Draw on the converted picture for AVIF, otherwise draw immediately
+      // while the original is still travelling to the node.
+      if (base.conversion) await base.conversion;
+      if (marked.removed) return;
+      if (!base.preview) { restore(); return; }   // convertForEngines already reported the fallback
+      const blob = await imageWithMarks(this.attachmentPreview(base), marked.marks);
       if (marked.removed) return;
       const file = typeof File === "function" ? new File([blob], marked.name, { type: "image/png" }) : blob;
       marked.size = blob.size;
       marked.url = URL.createObjectURL(blob);
       marked.ownsUrl = true;
       this.renderAttachments();
+      // The original's stored id must accompany the copy. A failed upload
+      // removes both, and undo or a newer edit can retire this copy too.
+      const originalFailure = base.upload && await base.upload;
+      if (originalFailure || marked.removed) return;
       const failure = await this.sendUpload(marked, file);
       if (failure) {
         if (!failure.aborted) restore(failure.error.message);
@@ -18677,7 +18707,8 @@ class Composer {
       const spent = marked.previous;
       marked.previous = null;
       this.releaseAttachment(spent, { keep: base });
-    }, error => restore((error && error.message) || "the image could not be drawn"));
+    };
+    save().catch(error => restore((error && error.message) || "the image could not be drawn"));
     return true;
   }
 
@@ -18685,9 +18716,9 @@ class Composer {
     this.attachStrip.innerHTML = "";
     this.attachStrip.classList.toggle("hidden", !this.attachments.length);
     for (const a of this.attachments) {
-      // the local blob while this page still holds it, else the node's copy
-      const chip = attachmentChipNode(a, a.preview
-        ? (a.url || uploadPreviewUrl(this.host.bid, a.path)) : "", a.uploading,
+      // While a new copy is being drawn, borrow the previous preview.
+      const preview = (a.url || a.path) ? a : a.previous || a.original || a;
+      const chip = attachmentChipNode(a, a.preview ? this.attachmentPreview(preview) : "", a.uploading,
         {checkUrl: a.path ? uploadPreviewUrl(this.host.bid, a.path) : ""});
       chip._attachment = a;
       const view = chip.querySelector(".attach-view");
@@ -20067,7 +20098,8 @@ function postUpload(url, { headers, body, signal, progress }) {
 function attachmentChipNode(a, url, uploading = false, { lazy = false, unavailable = null, checkUrl = url } = {}) {
   const chip = el("span", "attach-chip");
   // how much of an upload has gone; Composer.showUploadProgress keeps it current
-  const percent = () => el("span", "attach-percent", (a.percent || 0) + "%");
+  const progress = a.original?.uploading ? a.original : a;
+  const percent = () => el("span", "attach-percent", (progress.percent || 0) + "%");
   const asFile = () => {
     chip.className = "attach-chip file" + (uploading ? " uploading" : "");
     const icon = el("span", "attach-file-icon");

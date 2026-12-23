@@ -23,6 +23,11 @@ says, the node's answer is the rest. `.attach-state` is a layer sized to the
 chip so its container query can drop the word on a picture too narrow for both;
 nothing moves while it counts.
 
+The [drawing tools](image-viewer.md#marking-a-waiting-picture) work during
+upload. If the viewer closes with marks before the original reaches the node,
+the same chip shows the original's progress and then the marked copy's.
+`sendBlocker()` covers both uploads without a gap.
+
 Loopback sockets hold ~6 MB, so a test that wants a real climb reads slowly (the
 console browser suite's `--upload-progress-only` lane, `UPLOAD_SHOT=<dir>`).
 

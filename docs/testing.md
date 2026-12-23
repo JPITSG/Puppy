@@ -65,7 +65,8 @@ lane checks the sidebar mark, tooltip and editor on desktop and phone.
 `node tests/composer_ui_test.js` and `node tests/task_config_ui_test.js` run the
 shared prompt box and the New task dialog against a small in-process DOM
 (`tests/fake_dom.js`): the key contract, the "@" list, pasted/dropped/attached
-files becoming marker lines, discard-on-cancel, and the dialog's choices,
+files becoming marker lines, marking during upload and AVIF conversion,
+repeat edits, undo, upload failures, discard-on-cancel, and the dialog's choices,
 catalog refresh and retry lifecycle. No browser, engine, network, or quota.
 
 ## Shared drafts and the console browser suite
@@ -133,10 +134,11 @@ drafted, queued and held prompts, a spoiled note keeping everything, one read of
 the prompts), discards, a task's adoption with its failures, both runtimes'
 routes, and a controller relaying to a backend. `python3
 tests/console_browser_test.py --image-original-only` (also part of
-`--image-viewer-only`) uploads, marks, flips, reverts, reloads and opens from
-the transcript in real Chromium on a desktop and phones in both themes, reading
-the screen's own pixels (`ORIGINAL_SHOT=<dir>` saves what each looks like). No
-engine, network or quota.
+`--image-viewer-only`) holds the first upload response until the viewer is
+open or until it closes with marks. It checks the stored original, flips,
+reverts, reloads and opens from the transcript in real Chromium on a desktop
+and phones in both themes, reading the screen's own pixels
+(`ORIGINAL_SHOT=<dir>` saves what each looks like). No engine, network or quota.
 
 ## The prompt gutter
 
