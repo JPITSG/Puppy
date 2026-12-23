@@ -23,6 +23,7 @@ import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+import urllib.parse
 
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
@@ -12327,6 +12328,150 @@ async def browser_drag_checks(console):
         await browser.manager().close(page.browser_id, "Drag test finished")
 
 
+async def browser_size_checks(console, capture=False):
+    """A size an agent holds the page at, through every real layer: a real page
+    in another Chromium turns into a phone's, keeps that while the pane changes
+    its size, takes the pane's mouse as a finger - also where a page made for
+    wide screens is shown smaller - and the pill beside the statistics says so
+    and hands the page back to the pane."""
+    page = await browser.manager().create()
+    tab_id = ""
+    try:
+        await evaluate(console, "openBrowserTab(0, %s); true" % json.dumps(page.browser_id))
+        await until(console, "Object.values(state.views).some(v => v instanceof BrowserView && v.tab.browserId === %s && v.screen.classList.contains('live'))"
+                    % json.dumps(page.browser_id))
+        await evaluate(console, "window.sizeView=Object.values(state.views).find(v => v instanceof BrowserView && v.tab.browserId === %s); true"
+                       % json.dumps(page.browser_id))
+        tab_id = await evaluate(console, "sizeView.tab.id")
+        await until(console, "sizeView.screen.naturalWidth === Math.floor(sizeView.stage.clientWidth)")
+        assert await evaluate(console, "sizeView.heldPill.classList.contains('hidden')"), \
+            "a page that follows the pane says nothing about it"
+
+        def document(head):
+            return "data:text/html," + urllib.parse.quote(head + """<style>
+              body {margin:0;height:4000px;font:16px sans-serif}
+              button {position:absolute;left:100px;top:300px;width:120px;height:40px}
+            </style><title>Sizes</title><button onclick="seen.push('click')">Press</button>
+            <script>window.seen=[];for(const t of ['touchstart','touchmove','touchend'])
+              addEventListener(t,()=>{if(seen[seen.length-1]!==t)seen.push(t)});</script>""")
+
+        async def place(x, y):
+            """A place on the shown screen, in the page's own pixels from it."""
+            return await evaluate(console, """(() => {const r=sizeView.screen.getBoundingClientRect();
+                return {x:r.left+r.width*%s, y:r.top+r.height*%s};})()""" %
+                (x * page.page_scale / page.viewport["width"],
+                 y * page.page_scale / page.viewport["height"]))
+
+        async def real(kind, point, buttons=0):
+            await console.call("Input.dispatchMouseEvent", {
+                "type": kind, "x": point["x"], "y": point["y"],
+                "button": "none" if kind == "mouseMoved" and not buttons else "left",
+                "buttons": buttons, "clickCount": 0 if kind == "mouseMoved" else 1},
+                session=console.page_session)
+
+        async def shown_at(scale):
+            """The page's own picture has come: a frame says how large it is."""
+            for _attempt in range(100):
+                if abs(page.page_scale - scale) < .01:
+                    return
+                await asyncio.sleep(.05)
+            raise AssertionError("the page is shown at %r" % page.page_scale)
+
+        async def press_button():
+            point = await place(160, 320)
+            await evaluate(page, "seen.length=0; true")
+            await real("mouseMoved", point)
+            await real("mousePressed", point, 1)
+            await asyncio.sleep(.06)
+            await real("mouseReleased", point)
+            await until(page, "seen.includes('click')")
+            return await evaluate(page, "seen")
+
+        # a size of its own: the pane's changes wait for later
+        asked = await page.agent_command("resize", {"width": 700, "height": 420})
+        assert "Viewport: 700x420, held by resize" in asked["text"], asked
+        await until(console, "sizeView.screen.naturalWidth === 700 && !sizeView.heldPill.classList.contains('hidden')")
+        assert await evaluate(console, "[sizeView.heldPill.innerText.replace(/\\s+/g,' ').trim(), sizeView.sizeText.textContent]") == \
+            ["Fixed size Fit to tab", "700 × 420"]
+        await page.agent_command("navigate", {"url": document("")})
+        assert "touchstart" not in await press_button(), "a size alone is no phone"
+
+        phone = await page.agent_command("resize", {"phone": True})
+        assert "Viewport: 390x844, a phone's screen" in phone["text"] and "reload it" in phone["text"], phone
+        await page.agent_command("navigate", {"url": document(
+            "<meta name=viewport content='width=device-width,initial-scale=1'>")})
+        await until(console, "sizeView.screen.naturalWidth === 390 && sizeView.heldPill.classList.contains('phone')")
+        assert await evaluate(page, "[innerWidth, matchMedia('(pointer:coarse)').matches, 'ontouchstart' in window, navigator.userAgentData ? navigator.userAgentData.mobile : /Mobile/.test(navigator.userAgent)]") == \
+            [390, True, True, True]
+        await shown_at(1)
+        assert await press_button() == ["touchstart", "touchend", "click"]
+        # a drag is a swipe, and the page follows the finger
+        await evaluate(page, "seen.length=0; true")
+        await real("mousePressed", await place(200, 700), 1)
+        for y in range(660, 300, -40):
+            await real("mouseMoved", await place(200, y), 1)
+            await asyncio.sleep(.03)
+        await real("mouseReleased", await place(200, 300))
+        await until(page, "scrollY > 200 && seen.includes('touchend')")
+        assert "click" not in await evaluate(page, "seen")
+
+        # made for wide screens: shown whole, and every press still lands
+        await page.agent_command("navigate", {"url": document("")})
+        shot = await page.agent_command("snapshot", {})
+        assert "390x844, a phone's screen; the page is 980 px wide, so it is shown at 40% to fit" in shot["text"], shot
+        await until(page, "innerWidth === 980")
+        await shown_at(390 / 980)
+        assert await press_button() == ["touchstart", "touchend", "click"]
+        ref = re.search(r"\[(b\d+)\] button", shot["text"]).group(1)
+        for target in ({"ref": ref}, {"x": 160 * page.page_scale, "y": 320 * page.page_scale}):
+            await evaluate(page, "seen.length=0; true")
+            sent = await page.agent_command("click", target)
+            assert "Dispatched a tap to" in sent["text"], sent
+            await until(page, "seen.includes('click')")
+        # the way back is in sight on a phone too, where the strip is short
+        await console.call("Emulation.setDeviceMetricsOverride", {
+            "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": False},
+            session=console.page_session)
+        assert await evaluate(console, "(() => {const r=sizeView.root.querySelector('.br-held-fit').getBoundingClientRect(),s=sizeView.meta.getBoundingClientRect();return r.width>0&&r.left>=s.left&&r.right<=s.right;})()")
+        await console.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+            session=console.page_session)
+        if capture:
+            await page.agent_command("navigate", {"url": document(
+                "<meta name=viewport content='width=device-width,initial-scale=1'>")})
+            for name, width, height in (("desktop", 1440, 900), ("phone", 390, 844)):
+                for theme in ("dark", "light"):
+                    await console.call("Emulation.setDeviceMetricsOverride", {
+                        "width": width, "height": height, "deviceScaleFactor": 1,
+                        "mobile": False}, session=console.page_session)
+                    await evaluate(console, "applyTheme('%s'); sizeView.meta.querySelector('.br-meta-scroll').scrollLeft=0; true" % theme)
+                    await asyncio.sleep(.5)
+                    shot = await console.call("Page.captureScreenshot", {"format": "png"},
+                                              session=console.page_session)
+                    (BASE / "data" / ("browser-size-%s-%s.png" % (name, theme))).write_bytes(
+                        base64.b64decode(shot["data"]))
+            await console.call("Emulation.setDeviceMetricsOverride", {
+                "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+                session=console.page_session)
+
+        # the pane changed meanwhile; its button gives the page back at once
+        room = await evaluate(console, "[Math.floor(sizeView.stage.clientWidth), Math.floor(sizeView.stage.clientHeight)]")
+        assert await evaluate(console, "(() => {const r=sizeView.screen.getBoundingClientRect(),s=sizeView.stage.getBoundingClientRect();return r.top>=s.top-1&&r.bottom<=s.bottom+1&&Math.abs(r.width/r.height-390/844)<.02;})()"), \
+            "a held page is shown whole, in its own shape"
+        await evaluate(console, "sizeView.root.querySelector('.br-held-fit').click(); true")
+        await until(console, "sizeView.heldPill.classList.contains('hidden') && sizeView.screen.naturalWidth === %d" % room[0])
+        assert [page.viewport["width"], page.viewport["height"]] == room and page.held_view is None
+        await page.agent_command("reload", {})
+        assert await evaluate(page, "[matchMedia('(pointer:coarse)').matches, 'ontouchstart' in window, /Mobile/.test(navigator.userAgent), innerWidth]") == \
+            [False, False, False, room[0]]
+        assert "touchstart" not in await press_button()
+        print("PASS: an agent holds a real page at a size or on a phone's screen, the pane's mouse is a finger there, and Fit to tab gives the page back", flush=True)
+    finally:
+        if tab_id:
+            await evaluate(console, "closeTab(%s); true" % json.dumps(tab_id))
+        await browser.manager().close(page.browser_id, "Size test finished")
+
+
 async def host_section_checks(instance, capture=False):
     # Add an invented reachable peer to exercise Latency as well as the two
     # sections a standalone instance has. Pause polling while using this data.
@@ -14317,6 +14462,9 @@ async def main(args):
             if args.browser_drag_only:
                 await browser_drag_checks(instances[0])
                 return
+            if args.browser_size_only:
+                await browser_size_checks(instances[0], args.screenshots or bool(os.environ.get("SIZE_SHOT")))
+                return
             if args.browser_webgl_only:
                 await browser_webgl_checks(instances[0])
                 return
@@ -14498,6 +14646,7 @@ if __name__ == "__main__":
     parser.add_argument("--notices-only", action="store_true")
     parser.add_argument("--host-panel-only", action="store_true")
     parser.add_argument("--browser-drag-only", action="store_true")
+    parser.add_argument("--browser-size-only", action="store_true")
     parser.add_argument("--browser-webgl-only", action="store_true")
     parser.add_argument("--backend-columns-only", action="store_true")
     parser.add_argument("--agent-notes-only", action="store_true")

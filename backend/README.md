@@ -598,6 +598,11 @@ but receive no frames, and Chromium's screencast pauses when no viewer is
 active. Reactivation starts the stream and sends an explicit fresh frame. A
 newly attached viewer defaults to active.
 
+A viewer's `{type:"viewport", width, height}` sizes the page unless an agent
+holds it at a size of its own. `frame_meta` then carries the additive `held`
+(`"size"` or `"phone"`), and `{type:"viewport_follow"}` gives the page the
+viewer's size again. The held size is transient, like the page itself.
+
 The additive `browser-cursor` capability supplies best-effort standard CSS
 cursor hints. The initial viewer status includes `cursor_supported: true`;
 only then does the console send `{type:"cursor", id, nx, ny}` on that socket

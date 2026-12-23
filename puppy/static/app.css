@@ -2682,6 +2682,22 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .br-id{font:600 var(--fs-xs)/1 var(--mono);letter-spacing:.08em;color:var(--txt)}
 .br-ident .br-copy-id{width:27px;height:100%;margin-left:3px;border:0;border-left:1px solid var(--line);
   border-radius:0 var(--r-md) var(--r-md) 0;flex:0 0 auto}
+/* While an agent holds the page at a size of its own: what it is, and the way
+   back to this tab's size. The size itself stands in the pill beside it. */
+.br-held{gap:7px;color:var(--txt2)}
+.br-held:not(.phone) .br-held-phone,.br-held.phone .br-held-size{display:none}
+.br-held-fit{
+  height:100%;margin-left:2px;padding:0 9px;border:0;border-left:1px solid var(--line);
+  border-radius:0 var(--r-md) var(--r-md) 0;background:none;color:var(--txt);
+  font:inherit;cursor:pointer;transition:background var(--t-base) var(--ease);
+}
+@media (hover:hover){.br-held-fit:hover{background:var(--hov)}}
+.br-held-fit:active{background:var(--hov)}
+/* last, where it moves nothing - but a phone's strip would hide it there */
+@media (max-width:560px){
+  .br-held{order:1}
+  .br-meta-scroll:has(.br-held) :is(.br-owner,.br-stats){order:2}
+}
 /* The one linking control: a pill twin of .br-ident carrying the linked
    session's own dot and name (or the invitation to link), with a chevron
    promising the session picker. Sized like the ident pill so the strip reads

@@ -984,8 +984,14 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   with subsequent events coalesced each display frame. The agent gets a high-level
   toolset for the same browser: navigate, snapshot the accessibility tree,
   click, type, hover, press, scroll, select, check, screenshot, switch pages,
-  read console messages and network failures, upload one of the session's own
-  attachments into a file input, and inspect downloads. An element keeps its
+  set the screen size, read console messages and network failures, upload one of
+  the session's own attachments into a file input, and inspect downloads. A page
+  normally takes the size of its tab. The agent can hold it at another size, or
+  put it on a phone's screen (390 × 844 unless it asks for another), where
+  sites see a phone's browser and touch: its clicks are taps, your mouse is a
+  finger that taps and swipes, and a page made for wide screens is shown whole,
+  as a phone does. A pill then reads **Fixed size** or **Phone screen**, and its
+  **Fit to tab** gives the page your tab's size again. An element keeps its
   ref from one snapshot to the next until the page loads a new document, a
   printable key types its character, text waits ignore case and spacing, and
   each action can return a screenshot of its result. A condition an action

@@ -73,6 +73,11 @@ STORE_INPUT_SYNC_DELAY = 4.0   # after raw viewer/agent interaction
 # Chromium needs a usable size before the first viewer arrives. Once one does,
 # its visible pane replaces this default with a bounded, same-aspect viewport.
 DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H = 1280, 800
+# A phone's screen, as resize gives it: its size unless the agent names one, and
+# what the site is told. Chromium freezes the rest of Android's own string.
+PHONE_VIEWPORT = {"width": 390, "height": 844}
+PHONE_USER_AGENT = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/{}.0.0.0 Mobile Safari/537.36")
 MIN_VIEWPORT_W, MIN_VIEWPORT_H = 160, 120
 MAX_VIEWPORT_W, MAX_VIEWPORT_H = 3840, 2160
 SCREENCAST_QUALITY = 70
@@ -221,9 +226,12 @@ _AGENT_CHECK_JS = r"""function puppySetChecked(wanted) {
 _AGENT_SCROLL_STATE_JS = r"""(async function puppyScrollState(x,y,settle) {
  if (settle) await new Promise(resolve=>setTimeout(resolve,35));
  const root=document.scrollingElement||document.documentElement||document.body;
- const documentX=Number(root&&root.scrollLeft)||Number(scrollX)||0;
- const documentY=Number(root&&root.scrollTop)||Number(scrollY)||0;
- let element=document.elementFromPoint(Number(x)||0,Number(y)||0);
+ // a phone first moves its screen over a page wider than itself, then the page
+ const screenX=window.visualViewport?Number(visualViewport.offsetLeft)||0:0;
+ const screenY=window.visualViewport?Number(visualViewport.offsetTop)||0:0;
+ const documentX=(Number(root&&root.scrollLeft)||Number(scrollX)||0)+screenX;
+ const documentY=(Number(root&&root.scrollTop)||Number(scrollY)||0)+screenY;
+ let element=document.elementFromPoint((Number(x)||0)+screenX,(Number(y)||0)+screenY);
  while (element&&element!==document.body&&element!==document.documentElement) {
   const style=getComputedStyle(element);
   const horizontal=element.scrollWidth>element.clientWidth&&
@@ -1182,8 +1190,8 @@ class Manager:
             "dropped_inactive": 0, "dropped_backpressure": 0,
         }
         self.started_at = 0.0
-        self.viewport = {"width": DEFAULT_VIEWPORT_W, "height": DEFAULT_VIEWPORT_H}
-        self.frame_meta = dict(self.viewport)
+        self._reset_viewport()
+        self.chromium_major = ""
         self.nav = {"url": "about:blank", "title": "", "can_back": False,
                     "can_forward": False, "loading": False}
         self.main_frame = ""
@@ -1213,6 +1221,19 @@ class Manager:
         self.agent_tools_active = False
         self.agent_domain_session = ""
         self.idle_task = None
+
+    def _reset_viewport(self) -> None:
+        self.viewport = {"width": DEFAULT_VIEWPORT_W, "height": DEFAULT_VIEWPORT_H}
+        self.frame_meta = dict(self.viewport)
+        self.pane_size = dict(self.viewport)    # what the latest viewer has room for
+        self.held_view = None    # {"width", "height", "phone"} while an agent holds a size
+        self.phone_session = ""  # the attached page that was told it is on a phone
+        self.page_scale = 1.0    # below 1 while a phone shows a wider page whole
+        self.touching = False    # a viewer's press is a finger on a phone's screen
+
+    @property
+    def phone(self) -> bool:
+        return self.held_view is not None and self.held_view["phone"]
 
     def viewer_count(self) -> int:
         return len(self.viewers)
@@ -1349,8 +1370,7 @@ class Manager:
             self.screencasting = False
             self.frame_sequence = 0
             self._reset_frame_flow()
-            self.viewport = {"width": DEFAULT_VIEWPORT_W, "height": DEFAULT_VIEWPORT_H}
-            self.frame_meta = dict(self.viewport)
+            self._reset_viewport()
             self.nav = {"url": "about:blank", "title": "", "can_back": False,
                         "can_forward": False, "loading": False}
             self.main_frame = ""
@@ -1377,6 +1397,8 @@ class Manager:
                     asyncio.Protocol, os.fdopen(cmd_write, "wb", buffering=0))
                 self.running = True
                 version = await self.call("Browser.getVersion", timeout=START_TIMEOUT)
+                major = re.search(r"/(\d+)", str(version.get("product") or ""))
+                self.chromium_major = major.group(1) if major else ""
                 await self.call("Target.setDiscoverTargets", {"discover": True})
                 try:
                     await self.call("Browser.setDownloadBehavior", {
@@ -1810,10 +1832,11 @@ class Manager:
                 self._record_frame_flow(received=1, dropped_surface=1)
                 self._schedule_viewport_repair(width, height)
                 return
+            self._note_page_scale(metadata.get("pageScaleFactor"))
             if width > 0 and height > 0 and \
                     (width != self.frame_meta["width"] or height != self.frame_meta["height"]):
                 self.frame_meta = {"width": width, "height": height}
-                self._broadcast_json({"type": "frame_meta", **self.frame_meta})
+                self._broadcast_json(self._frame_meta_message())
             try:
                 frame = base64.b64decode(params.get("data") or "")
             except Exception:
@@ -1918,6 +1941,8 @@ class Manager:
             self.page_session = session
             self.cursor_epoch += 1
             self.applied_color_scheme = None
+            self.page_scale = 1.0
+            self.touching = False
             self.agent_domain_session = ""
             self._agent_forget_refs()
             self.agent_document = ""
@@ -1935,7 +1960,7 @@ class Manager:
                 await self._enable_agent_domains()
             try:
                 async with self.viewport_lock:
-                    await self._apply_viewport(session, self.viewport)
+                    await self._apply_viewport(session, self.viewport, self.phone)
             except BrowserError:
                 pass   # keep streaming even if an unusual Chromium rejects emulation
             try:
@@ -1984,34 +2009,110 @@ class Manager:
         if self.page_session == marker[0]:
             self.applied_color_scheme = marker
 
-    async def _apply_viewport(self, session: str, size: dict,
+    async def _apply_viewport(self, session: str, size: dict, phone: bool,
                               timeout: float = CALL_TIMEOUT) -> None:
-        await self.call("Emulation.setDeviceMetricsOverride", {
+        """Give the attached page a screen: its size, and whether it is a
+        phone's. A page is told which of the two it is on once, since the
+        identity stays with the attached session."""
+        if phone != (self.phone_session == session):
+            # remembered first: a phone half applied is undone like a whole one
+            self.phone_session = session
+            await self.call("Emulation.setTouchEmulationEnabled", dict(
+                {"enabled": phone}, **({"maxTouchPoints": 5} if phone else {})),
+                session=session, timeout=timeout)
+            await self.call("Emulation.setUserAgentOverride",
+                            self._phone_identity() if phone else {"userAgent": ""},
+                            session=session, timeout=timeout)
+            if not phone:
+                self.phone_session = ""
+        metrics = {
             "width": size["width"], "height": size["height"],
-            "deviceScaleFactor": 1, "mobile": False,
+            "deviceScaleFactor": 1, "mobile": phone,
             "screenWidth": size["width"], "screenHeight": size["height"],
-        }, session=session, timeout=timeout)
+        }
+        if phone:
+            upright = size["height"] >= size["width"]
+            metrics["screenOrientation"] = {
+                "type": "portraitPrimary" if upright else "landscapePrimary",
+                "angle": 0 if upright else 90}
+        await self.call("Emulation.setDeviceMetricsOverride", metrics,
+                        session=session, timeout=timeout)
+
+    def _phone_identity(self) -> dict:
+        if not self.chromium_major:
+            raise BrowserError("this browser does not say its version, so it cannot "
+                               "present itself as a phone's")
+        return {
+            "userAgent": PHONE_USER_AGENT.format(self.chromium_major),
+            "platform": "Linux armv81",
+            "userAgentMetadata": {
+                "platform": "Android", "platformVersion": "10", "architecture": "",
+                "model": "K", "mobile": True},
+        }
+
+    def _frame_meta_message(self) -> dict:
+        message = {"type": "frame_meta", **self.frame_meta}
+        if self.held_view is not None:
+            message["held"] = "phone" if self.phone else "size"
+        return message
+
+    def _note_page_scale(self, value) -> None:
+        """How large a phone's screen shows the page: Chromium takes input in
+        the page's own pixels, which are smaller than the screen's while a page
+        too wide for a phone is shown whole."""
+        scale = float(value) if type(value) in (int, float) and self.phone else 1.0
+        self.page_scale = scale if math.isfinite(scale) and scale > 0 else 1.0
 
     async def resize_viewport(self, size: dict) -> None:
-        """Make the page's real CSS viewport follow the latest viewer pane."""
+        """Make the page's real CSS viewport follow the latest viewer pane,
+        unless an agent holds it at a size of its own."""
+        self.pane_size = dict(size)
+        try:
+            await self._change_viewport(lambda: self.held_view)
+        except BrowserError as exc:
+            log.debug("Browser %s viewport resize skipped: %s", self.browser_id, exc)
+
+    async def hold_view(self, view) -> None:
+        """Hold the page at ``view`` ({"width", "height", "phone"}), or with
+        None let it follow the viewer's pane again."""
+        await self._change_viewport(lambda: view)
+
+    async def _change_viewport(self, wanted) -> None:
         async with self.attach_lock:
             async with self.viewport_lock:
-                if size == self.viewport:
+                view = wanted()
+                shown = view or self.pane_size
+                size = {"width": shown["width"], "height": shown["height"]}
+                phone = view is not None and view["phone"]
+                if size == self.viewport and view == self.held_view:
                     return
                 session = self.page_session
                 if not session or not self.running:
-                    return
-                try:
-                    await self._apply_viewport(session, size)
-                except BrowserError as exc:
-                    log.debug("Browser %s viewport resize skipped: %s", self.browser_id, exc)
-                    return
-                self.viewport = dict(size)
+                    raise BrowserError("the browser has no page to resize")
+                if phone != self.phone:
+                    self._lift_finger()
+                if size != self.viewport or phone != self.phone:
+                    try:
+                        await self._apply_viewport(session, size, phone)
+                    except BrowserError:
+                        if phone != self.phone:
+                            await self._restore_viewport(session)
+                        raise
+                self.viewport = size
+                self.held_view = view
+                self.page_scale = 1.0
                 # A damage frame normally follows the emulation change. Update
                 # the mapping immediately, so input never uses the old size.
                 self.frame_meta = dict(size)
-        self._broadcast_json({"type": "frame_meta", **self.frame_meta})
+        self._broadcast_json(self._frame_meta_message())
         await self._send_fresh_frame()
+
+    async def _restore_viewport(self, session: str) -> None:
+        """Take back a change the browser refused halfway."""
+        try:
+            await self._apply_viewport(session, self.viewport, self.phone)
+        except BrowserError as exc:
+            log.debug("Browser %s viewport restore skipped: %s", self.browser_id, exc)
 
     def _schedule_viewport_repair(self, width: int, height: int) -> None:
         if self.viewport_repair_task is not None and \
@@ -2037,7 +2138,7 @@ class Manager:
                         # likely to reject emulation: during a navigation. The
                         # restart still happens below even if this call fails.
                         await self._apply_viewport(
-                            session, size, timeout=SCREENCAST_CALL_TIMEOUT)
+                            session, size, self.phone, timeout=SCREENCAST_CALL_TIMEOUT)
                         self.frame_meta = dict(size)
                     except BrowserError as exc:
                         log.debug("Browser %s viewport reapply skipped: %s",
@@ -2051,7 +2152,7 @@ class Manager:
                         except BrowserError as exc:
                             log.debug("Browser %s screencast restart deferred: %s",
                                       self.browser_id, exc)
-            self._broadcast_json({"type": "frame_meta", **self.frame_meta})
+            self._broadcast_json(self._frame_meta_message())
             if not await self._send_fresh_frame() or not self.screencasting:
                 self._schedule_visual_refresh()
         except asyncio.CancelledError:
@@ -2292,7 +2393,7 @@ class Manager:
         viewer.send_json({"type": "status", "running": True,
                           "cursor_supported": True, **self.nav})
         viewer.send_json(_binding_payload(self))
-        viewer.send_json({"type": "frame_meta", **self.frame_meta})
+        viewer.send_json(self._frame_meta_message())
         await self._resume_screencast()
         await self._send_fresh_frame(viewer)
 
@@ -2377,6 +2478,11 @@ class Manager:
             size = _normalize_viewport(data.get("width"), data.get("height"))
             if size is not None:
                 await self.resize_viewport(size)
+        elif kind == "viewport_follow":
+            try:
+                await self.hold_view(None)
+            except BrowserError as exc:
+                log.debug("Browser %s keeps its size: %s", self.browser_id, exc)
         elif kind == "color_scheme":
             await set_color_scheme(data.get("value"))
         visual_delay = None
@@ -2400,8 +2506,8 @@ class Manager:
     def _point(self, data: dict) -> tuple:
         nx = min(1.0, max(0.0, float(data.get("nx") or 0.0)))
         ny = min(1.0, max(0.0, float(data.get("ny") or 0.0)))
-        return (round(nx * self.viewport["width"], 2),
-                round(ny * self.viewport["height"], 2))
+        return (round(nx * self.viewport["width"] / self.page_scale, 2),
+                round(ny * self.viewport["height"] / self.page_scale, 2))
 
     def _request_cursor(self, data: dict, viewer_ws) -> None:
         """Cursor reads never wait inside the input loop or fan out on moves."""
@@ -2466,6 +2572,8 @@ class Manager:
         except (TypeError, ValueError):
             clicks = 0
         x, y = self._point(data)
+        if self._dispatch_finger(event_type, button, x, y, self._modifiers(data)):
+            return
         event = {"type": event_type, "x": x, "y": y, "button": button,
                  "clickCount": clicks, "modifiers": self._modifiers(data)}
         # What the page sees as event.buttons while it holds a press; a viewer
@@ -2474,6 +2582,39 @@ class Manager:
         if type(buttons) is int and 0 <= buttons <= 31:
             event["buttons"] = buttons
         self._fire("Input.dispatchMouseEvent", event, session=self.page_session)
+
+    def _dispatch_finger(self, event_type: str, button: str, x: float, y: float,
+                         modifiers: int) -> bool:
+        """The left button is a finger on a phone's screen: a click taps, a drag
+        swipes, and a finger that is not down is nowhere. False leaves the
+        event to the mouse."""
+        if event_type == "mousePressed":
+            if not self.phone or button != "left":
+                return False
+            self._lift_finger()
+            self.touching = True
+            kind, points = "touchStart", [{"x": x, "y": y}]
+        elif not self.touching:
+            return self.phone and event_type == "mouseMoved" and button == "none"
+        elif event_type == "mouseMoved":
+            kind, points = "touchMove", [{"x": x, "y": y}]
+        elif button == "left":
+            self.touching = False
+            kind, points = "touchEnd", []
+        else:
+            return False
+        self._fire("Input.dispatchTouchEvent", {
+            "type": kind, "touchPoints": points, "modifiers": modifiers,
+        }, session=self.page_session)
+        return True
+
+    def _lift_finger(self) -> None:
+        """Chromium takes one touch at a time: drop one that never ended."""
+        if self.touching:
+            self.touching = False
+            self._fire("Input.dispatchTouchEvent",
+                       {"type": "touchCancel", "touchPoints": []},
+                       session=self.page_session)
 
     def _dispatch_wheel(self, data: dict) -> None:
         if not self.page_session:
@@ -2801,6 +2942,8 @@ class Manager:
                     return await self._agent_inspect_element(params)
                 if method == "navigate":
                     return await self._agent_navigate(params)
+                if method == "resize":
+                    return await self._agent_resize(params)
                 if method == "click":
                     return await self._agent_click(params)
                 if method == "type":
@@ -3416,7 +3559,7 @@ class Manager:
         lines = [
             "Page: {}".format(self.nav.get("title") or "(untitled)"),
             "URL: {}".format(self.nav.get("url") or "about:blank"),
-            "Viewport: {}x{}".format(self.viewport["width"], self.viewport["height"]),
+            "Viewport: " + await self._agent_viewport_text(),
             "Accessibility snapshot{}{}:".format(
                 " scoped to " + scope_ref if scope_ref else "",
                 " matching " + json.dumps(query, ensure_ascii=False) if query else ""),
@@ -3636,6 +3779,76 @@ class Manager:
             "Navigation requested for {}.\nOutcome: {}".format(url, outcome))}, params,
             downloads)
 
+    async def _agent_page_fit(self) -> tuple:
+        """How large the screen shows the page, how wide the part of the page
+        it shows is, and how wide the page is (0 for not known)."""
+        try:
+            metrics = await self.call("Page.getLayoutMetrics", session=self.page_session,
+                                      timeout=IDENTITY_TIMEOUT)
+            shown = metrics.get("cssVisualViewport") or {}
+            page = metrics.get("cssContentSize") or {}
+            self._note_page_scale(shown.get("scale"))
+            return (self.page_scale, int(round(float(shown.get("clientWidth") or 0))),
+                    int(round(float(page.get("width") or 0))))
+        except (BrowserError, TypeError, ValueError):
+            return self.page_scale, 0, 0
+
+    async def _agent_page_scale(self) -> float:
+        """Only a phone's screen shows a page at another size than its own."""
+        return (await self._agent_page_fit())[0] if self.phone else 1.0
+
+    async def _agent_viewport_text(self) -> str:
+        text = "{}x{}".format(self.viewport["width"], self.viewport["height"])
+        if self.held_view is None:
+            return text
+        text += ", a phone's screen" if self.phone else ", held by resize"
+        scale, shown, page = await self._agent_page_fit()
+        if shown and scale < 0.995:
+            text += "; the page is {} px wide, so it is shown at {}% to fit".format(
+                shown, int(round(scale * 100)))
+        elif shown and page > shown + 1:
+            text += "; the page is {} px wide and scrolls sideways".format(page)
+        return text
+
+    async def _agent_resize(self, params: dict) -> dict:
+        phone = params.get("phone", False)
+        if not isinstance(phone, bool):
+            raise BrowserError("phone must be true or false")
+        given = [key for key in ("width", "height") if params.get(key) is not None]
+        if len(given) == 1:
+            raise BrowserError("resize needs both width and height, or neither")
+        view = None
+        if given:
+            view = {"width": int(self._bounded_number(
+                        params["width"], MIN_VIEWPORT_W, MAX_VIEWPORT_W, "width")),
+                    "height": int(self._bounded_number(
+                        params["height"], MIN_VIEWPORT_H, MAX_VIEWPORT_H, "height")),
+                    "phone": phone}
+        elif phone:
+            view = dict(PHONE_VIEWPORT, phone=True)
+        before = await self._agent_before()
+        lifecycle = dict(self.agent_lifecycle)
+        downloads = self.agent_download_events
+        was_phone = self.phone
+        await self.hold_view(view)
+        text = "Viewport: " + await self._agent_viewport_text() + "."
+        if view is None:
+            text += " It follows the user's Browser tab."
+        else:
+            text += (" The user sees the page at this size too, until resize is "
+                     "called without one.")
+        if phone != was_phone and before.get("url") not in ("", "about:blank"):
+            text += (" The open page is what the site served a {}: reload it for "
+                     "what it serves a {}.".format(
+                         *(("desktop browser", "phone") if phone else
+                           ("phone", "desktop browser"))))
+        if params.get("wait_for") is not None:
+            text += "\nOutcome: " + await self._agent_awaited(
+                params["wait_for"], lifecycle, before.get("url", ""))
+        await self._refresh_nav()
+        return await self._agent_extras({"text": self._agent_page_text(text)}, params,
+                                        downloads)
+
     async def _agent_point(self, params: dict) -> tuple:
         ref = str(params.get("ref") or "").strip().lower()
         if ref:
@@ -3660,7 +3873,23 @@ class Manager:
             raise BrowserError("the action requires an element ref or both x and y")
         x = self._bounded_number(params.get("x"), 0, self.viewport["width"], "x")
         y = self._bounded_number(params.get("y"), 0, self.viewport["height"], "y")
-        return x, y
+        scale = await self._agent_page_scale()
+        return (x, y) if scale == 1 else (round(x / scale, 2), round(y / scale, 2))
+
+    @staticmethod
+    def _agent_target(params: dict) -> str:
+        ref = str(params.get("ref") or "").strip().lower()
+        return ref or "({}, {})".format(float(params["x"]), float(params["y"]))
+
+    async def _agent_tap(self, x: float, y: float, taps: int) -> None:
+        self._lift_finger()
+        for _tap in range(taps):
+            await self.call("Input.dispatchTouchEvent", {
+                "type": "touchStart", "touchPoints": [{"x": x, "y": y}],
+            }, session=self.page_session)
+            await self.call("Input.dispatchTouchEvent", {
+                "type": "touchEnd", "touchPoints": [],
+            }, session=self.page_session)
 
     async def _agent_click(self, params: dict) -> dict:
         before = await self._agent_before()
@@ -3671,17 +3900,20 @@ class Manager:
             raise BrowserError("button must be left, middle, or right")
         clicks = int(self._bounded_number(params.get("click_count", 1),
                                           1, 3, "click_count"))
-        base = {"x": x, "y": y, "button": button, "clickCount": clicks,
-                "modifiers": 0}
-        await self.call("Input.dispatchMouseEvent", {"type": "mousePressed", **base},
-                        session=self.page_session)
-        await self.call("Input.dispatchMouseEvent", {"type": "mouseReleased", **base},
-                        session=self.page_session)
-        ref = str(params.get("ref") or "").strip().lower()
-        target = ref if ref else "({}, {})".format(x, y)
+        if self.phone and button == "left":
+            await self._agent_tap(x, y, clicks)
+            sent = "a tap" if clicks == 1 else "{} taps".format(clicks)
+        else:
+            base = {"x": x, "y": y, "button": button, "clickCount": clicks,
+                    "modifiers": 0}
+            await self.call("Input.dispatchMouseEvent", {"type": "mousePressed", **base},
+                            session=self.page_session)
+            await self.call("Input.dispatchMouseEvent", {"type": "mouseReleased", **base},
+                            session=self.page_session)
+            sent = "a {} click".format(button)
         return await self._agent_finish_action(
-            "Dispatched a {} click to {}.".format(button, target), params,
-            before, lifecycle)
+            "Dispatched {} to {}.".format(sent, self._agent_target(params)),
+            params, before, lifecycle)
 
     async def _agent_key_call(self, kind: str, key: str, modifiers: int = 0,
                               text: str = "") -> None:
@@ -3827,10 +4059,9 @@ class Manager:
             "type": "mouseMoved", "x": x, "y": y, "button": "none",
             "buttons": 0, "modifiers": 0,
         }, session=self.page_session)
-        ref = str(params.get("ref") or "").strip().lower()
-        target = ref if ref else "({}, {})".format(x, y)
         return await self._agent_finish_action(
-            "Moved the pointer over {}.".format(target), params, before, lifecycle,
+            "Moved the pointer over {}.".format(self._agent_target(params)),
+            params, before, lifecycle,
             observe_ms=0)
 
     async def _agent_select(self, params: dict) -> dict:
@@ -3882,8 +4113,9 @@ class Manager:
         dy = self._bounded_number(params.get("delta_y"), -2000, 2000, "delta_y")
         if dx == 0 and dy == 0:
             raise BrowserError("scroll requires a non-zero delta_x or delta_y")
-        x = self.viewport["width"] / 2
-        y = self.viewport["height"] / 2
+        scale = await self._agent_page_scale()
+        x = self.viewport["width"] / 2 / scale
+        y = self.viewport["height"] / 2 / scale
         scroll_before = await self._agent_scroll_state(x, y)
         await self.call("Input.dispatchMouseEvent", {
             "type": "mouseWheel",

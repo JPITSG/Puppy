@@ -29461,6 +29461,18 @@ class BrowserView {
         <span class="br-stats br-frame-stats hidden" title="Stream width × height in pixels · frames presented per second, updated once a second">
           <span class="br-size"></span><span aria-hidden="true">·</span><span class="br-fps"></span>
         </span>
+        <div class="br-ident br-held hidden"
+          title="An agent holds the page at this size. Fit to tab lets it follow this tab again.">
+          <svg class="br-owner-glyph" viewBox="0 0 16 16" width="14" height="14" fill="none"
+            stroke="currentColor" stroke-width="1.35" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <rect class="br-held-phone" x="4.25" y="1.75" width="7.5" height="12.5" rx="1.6"/>
+            <path class="br-held-phone" d="M7.25 12h1.5"/>
+            <rect class="br-held-size" x="1.75" y="3.25" width="12.5" height="9.5" rx="1.4"/>
+          </svg>
+          <span class="br-held-text"></span>
+          <button class="br-held-fit" type="button">Fit to tab</button>
+        </div>
       </div></div>
       <div class="br-type hidden">
         <input class="br-ime" type="text" autocomplete="off" autocapitalize="none"
@@ -29489,6 +29501,8 @@ class BrowserView {
     this.fpsText = this.root.querySelector(".br-fps");
     this.frameStats = this.root.querySelector(".br-frame-stats");
     this.sizeText = this.root.querySelector(".br-size");
+    this.heldPill = this.root.querySelector(".br-held");
+    this.root.querySelector(".br-held-fit").onclick = () => this.followPane();
     this.idText = this.root.querySelector(".br-id");
     this.copyIdBtn = wireCopyButton(this.root.querySelector(".br-copy-id"),
       () => String(this.tab.browserId || "").toUpperCase(), "Copy Browser ID");
@@ -29871,6 +29885,21 @@ class BrowserView {
       this.sendViewport();
     }, 80);
   }
+  /* An agent can hold the page at a size of its own ("size") or on a phone's
+     screen ("phone"). The node then keeps this pane's size for later; the pill
+     says so and hands the page back to the pane. */
+  showHeld(held) {
+    const phone = held === "phone";
+    this.heldPill.classList.toggle("phone", phone);
+    this.heldPill.querySelector(".br-held-text").textContent =
+      phone ? "Phone screen" : "Fixed size";
+    this.heldPill.classList.toggle("hidden", !phone && held !== "size");
+  }
+  followPane() {
+    this.sendViewport(true);
+    this.send({ type: "viewport_follow" });
+    if (!this.isDead()) this.stage.focus({ preventScroll: true });
+  }
   showTyping(on) {
     this.typeRow.classList.toggle("hidden", !on);
     this.kbdBtn.classList.toggle("on", !!on);
@@ -30187,6 +30216,7 @@ class BrowserView {
         this.frameW = Number(d.width) || this.frameW;
         this.frameH = Number(d.height) || this.frameH;
         this.sizeText.textContent = `${this.frameW} × ${this.frameH}`;
+        this.showHeld(d.held);
       } else if (d.type === "binding") {
         this.applyBinding(d);
       } else if (d.type === "cursor") {

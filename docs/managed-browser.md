@@ -75,6 +75,47 @@ headless Chromium without wedging input (probed). See
 `tests/browser_input_ui_test.js` and the console suite's `--browser-drag-only`
 lane, whose real drags are the only thing that sees the frame swap.
 
+### Page size
+
+The page's CSS viewport follows the latest viewer's pane (`{type:"viewport",
+width, height}`, `pane_size`) until an agent holds it (`resize`, `held_view`:
+`{width, height, phone}`). A held page ignores pane changes, which are kept for
+the way back, and every attached page - a popup, a switched page - gets the held
+view as well. It lasts until `resize` is called without a size, a viewer sends
+`{type:"viewport_follow"}`, or the browser process ends; it is never persisted.
+`_change_viewport` is the one place that changes either.
+
+`frame_meta` carries the additive `held` (`"size"` or `"phone"`) while a view is
+held. The console then shows the `.br-held` pill, whose **Fit to tab** sends the
+pane's size and `viewport_follow`. It is last in the strip, where it moves
+nothing, and right after the identity pill on a phone, where the end of the strip
+is out of sight.
+
+A phone's screen is three overrides on the attached session, told once per
+session (`phone_session`) and undone together: `mobile` device metrics with a
+matching `screenOrientation`, touch emulation, and a phone's user agent with
+client hints that say mobile. The device scale stays 1, so a picture's pixels are
+the screen's. Probed on Chromium 159:
+
+- Media queries, `maxTouchPoints` and `navigator` change at once; request headers
+  and `ontouchstart in window` with the next document. The result of `resize`
+  therefore says to reload an open page; it never reloads by itself, which could
+  lose a form.
+- `Emulation.setEmitTouchEventsForMouse` leaves `Input.dispatchMouseEvent`
+  without an answer. Touch is sent with `Input.dispatchTouchEvent` instead:
+  `_agent_tap` for an agent's left click, `_dispatch_finger` for the viewer's
+  left button. Chromium takes one touch at a time, so a new one cancels a finger
+  that was never lifted. Other buttons and the wheel stay the mouse's.
+- A page without a phone's `viewport` meta is laid out 980 px wide and shown
+  smaller. Chromium takes input, and reports element boxes, in the page's own
+  pixels: a position read off a picture is divided by the scale (`page_scale`,
+  from the frames' `pageScaleFactor`; an agent's action asks
+  `Page.getLayoutMetrics`), a position from a ref is not.
+- A page wider than the screen moves the visual viewport before the document, so
+  the scroll state adds `visualViewport`'s offset.
+
+The console suite's `--browser-size-only` lane holds this against a real page.
+
 ### Appearance and settings
 
 A fresh instance paints an identifying "ready" card into its launch tab with
@@ -187,6 +228,12 @@ is a reference only (`_agent_before`: `BEFORE_STATE_TIMEOUT` 1.5 s, else the
 identity the node holds; identity reads `IDENTITY_TIMEOUT` 2 s; a wait's reads
 never outlast its deadline), so a busy page costs no ten seconds.
 
+`resize` answers with the viewport as a snapshot names it
+(`_agent_viewport_text`): its size, that it is held or a phone's screen, and
+where a held page is wider than the screen, how wide it is and whether it is
+shrunk to fit or scrolls sideways. In phone mode a left `click` says it was a
+tap.
+
 A `Page.navigate` without a `loaderId` is within the current document and
 answers at once. Downloads are reported as events (`Browser.setDownloadBehavior`
 with `eventsEnabled`, retried without it, `_agent_download_began`/`_moved`,
@@ -194,6 +241,6 @@ with `eventsEnabled`, retried without it, `_agent_download_began`/`_moved`,
 `DOWNLOAD_NOTICE_MS` is the navigation's result ("started a download instead of
 opening a page"), and any action names a download it started.
 
-The tool list is kept small (17 KB): the actions' `wait_for` names its keys and
+The tool list is kept small (18 KB): the actions' `wait_for` names its keys and
 points at the `wait_for` tool instead of repeating their schema, `browser_id` is
 one short line, and annotations leave MCP's defaults unsaid.

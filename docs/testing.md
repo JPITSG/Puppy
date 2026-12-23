@@ -981,8 +981,16 @@ disable-while-running, and crash reporting, and the agent's rules: refs kept
 across snapshots, a title change and a move within the page and started afresh
 by a new document, an action's missed wait as its outcome, folded text waits,
 unknown wait keys refused, printable keys typed, an action's screenshot, a busy
-page that answers no script, and a URL that downloads. It launches no real
-browser, reaches no network, and spends no quota.
+page that answers no script, a URL that downloads, and a size or a phone's
+screen an agent holds: what Chromium is told and when, the pane kept for later,
+taps and swipes, positions on a page shown smaller, a refusal halfway taken back
+and both ways to let go. It launches no real browser, reaches no network, and
+spends no quota.
+
+`python3 tests/console_browser_test.py --browser-size-only` holds a real page at
+a size and on a phone's screen through the console: what the page sees, the
+pane's mouse as a finger, a page made for wide screens, the pill on a desktop and
+a phone, and **Fit to tab**. `SIZE_SHOT=1` leaves pictures in `data/`.
 
 `node tests/browser_frames_ui_test.js` holds the console's frame loading and its
 answers to marks and frames; `tests/backend_test.py` the relay carrying both

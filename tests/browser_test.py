@@ -287,6 +287,9 @@ while True:
                     "textAbsent": None if absent is None else fold(absent) not in fold(PAGE_TEXT),
                 }
                 result = {"result": {"type": "object", "value": value}}
+        elif method in ("Emulation.setTouchEmulationEnabled",
+                        "Emulation.setUserAgentOverride"):
+            record("phone.jsonl", {"method": method, "params": params})
         elif method == "Emulation.setEmulatedMedia":
             record("media.jsonl", {"features": params.get("features")})
         elif method == "Emulation.setDeviceMetricsOverride":
@@ -549,6 +552,7 @@ def ax_manager(root, tree):
     manager.page_session = "ax-session"
     manager.nav = {"title": "Tree", "url": "https://example.test/"}
     manager.viewport = {"width": 800, "height": 600}
+    manager.held_view = None
     manager.agent_refs, manager.agent_ref_ids = {}, {}
     manager.agent_ref_next = 1
     manager.agent_document = manager.agent_ref_document = "document"
@@ -833,6 +837,197 @@ async def check_page_wakes_waits() -> None:
     started = time.monotonic()
     await manager._agent_pause(0.05)
     assert 0.04 < time.monotonic() - started < 1 and manager.agent_page_moved is None
+
+
+async def check_held_view() -> None:
+    """A size an agent holds: what Chromium is told and when, what the viewers
+    and the agent hear, whose input is a finger, and the way back."""
+    calls, fired, told = [], [], []
+    answers = {"Page.getLayoutMetrics": {
+        "cssVisualViewport": {"scale": 1, "clientWidth": 390},
+        "cssContentSize": {"width": 390, "height": 900}}}
+    refuse = set()
+
+    manager = object.__new__(browser.Manager)
+    manager.browser_id = "HELD"
+    manager.attach_lock, manager.viewport_lock = asyncio.Lock(), asyncio.Lock()
+    manager.running, manager.page_session = True, "page-1"
+    manager.chromium_major = "152"
+    manager.nav = {"url": "https://shop.example/", "title": "Shop"}
+    manager.agent_lifecycle, manager.agent_download_events = {}, 0
+    manager._reset_viewport()
+
+    async def call(method, params=None, session="", timeout=0):
+        assert session == manager.page_session
+        calls.append((method, params))
+        if method in refuse:
+            raise browser.BrowserError(method + " refused")
+        return answers.get(method) or {}
+
+    async def nothing(*_args, **_kwargs):
+        return True
+
+    async def before():
+        return dict(manager.nav)
+
+    async def extras(payload, _params, _downloads=None):
+        return payload
+
+    manager.call = call
+    manager._fire = lambda method, params=None, session="": fired.append((method, params))
+    manager._broadcast_json = told.append
+    manager._send_fresh_frame = manager._refresh_nav = nothing
+    manager._agent_before, manager._agent_extras = before, extras
+
+    async def resize(**params):
+        calls.clear()
+        told.clear()
+        return (await manager._agent_resize(params))["text"]
+
+    def metrics(width, height, phone=False, **orientation):
+        return ("Emulation.setDeviceMetricsOverride", dict({
+            "width": width, "height": height, "deviceScaleFactor": 1, "mobile": phone,
+            "screenWidth": width, "screenHeight": height}, **orientation))
+
+    measure = ("Page.getLayoutMetrics", None)
+    upright = {"screenOrientation": {"type": "portraitPrimary", "angle": 0}}
+
+    # the pane rules until an agent asks for a size, and is kept for later then
+    await manager.resize_viewport({"width": 1100, "height": 700})
+    assert calls == [metrics(1100, 700)] and manager.viewport == {"width": 1100, "height": 700}
+    assert told == [{"type": "frame_meta", "width": 1100, "height": 700}], told
+    text = await resize(width=768, height=1024)
+    assert calls == [metrics(768, 1024), measure], calls
+    assert told == [{"type": "frame_meta", "width": 768, "height": 1024, "held": "size"}], told
+    assert "Viewport: 768x1024, held by resize." in text and "user sees" in text and \
+        "reload" not in text and "URL: https://shop.example/" in text, text
+    calls.clear()
+    await manager.resize_viewport({"width": 1200, "height": 640})
+    assert calls == [] and manager.viewport == {"width": 768, "height": 1024}
+
+    # a phone is a size, a touch screen and an identity, told once per page
+    text = await resize(phone=True)
+    assert [name for name, _params in calls] == [
+        "Emulation.setTouchEmulationEnabled", "Emulation.setUserAgentOverride",
+        "Emulation.setDeviceMetricsOverride", "Page.getLayoutMetrics"], calls
+    assert calls[0][1] == {"enabled": True, "maxTouchPoints": 5}
+    identity = calls[1][1]
+    assert " Chrome/152.0.0.0 Mobile " in identity["userAgent"] and \
+        "Android" in identity["userAgent"] and \
+        identity["userAgentMetadata"]["mobile"] is True and \
+        identity["userAgentMetadata"]["platform"] == "Android", identity
+    assert calls[2] == metrics(390, 844, True, **upright), calls
+    assert told == [{"type": "frame_meta", "width": 390, "height": 844, "held": "phone"}], told
+    assert "Viewport: 390x844, a phone's screen." in text and \
+        "served a desktop browser: reload it for what it serves a phone." in text, text
+    text = await resize(phone=True, width=844, height=390)
+    assert calls == [metrics(844, 390, True, screenOrientation={
+        "type": "landscapePrimary", "angle": 90}), measure], calls
+    assert "reload" not in text, text
+    await resize(phone=True)
+    # another page is another session: it is told as well
+    manager.page_session = "page-2"
+    calls.clear()
+    await manager._apply_viewport("page-2", manager.viewport, manager.phone)
+    assert len(calls) == 3 and calls[0][1]["enabled"] is True
+    calls.clear()
+    await manager._apply_viewport("page-2", manager.viewport, manager.phone)
+    assert calls == [metrics(390, 844, True, **upright)], "a repair only says the size again"
+
+    # what the screen shows of a page too wide for it
+    answers["Page.getLayoutMetrics"] = {
+        "cssVisualViewport": {"scale": 0.39796, "clientWidth": 980},
+        "cssContentSize": {"width": 980, "height": 3000}}
+    assert await manager._agent_viewport_text() == (
+        "390x844, a phone's screen; the page is 980 px wide, so it is shown at 40% to fit")
+    # Chromium takes input in the page's own pixels, smaller here than the screen's
+    assert await manager._agent_point({"x": 78, "y": 156}) == (196.0, 392.0)
+    assert manager._agent_target({"x": 78, "y": 156}) == "(78.0, 156.0)"
+    assert manager._point({"nx": 0.2, "ny": 0.5}) == (196.0, 1060.41)
+    manager._note_page_scale(1)
+    assert manager._point({"nx": 0.2, "ny": 0.5}) == (78.0, 422.0)
+    for nonsense in (None, "1", 0, -1, float("nan"), float("inf"), True):
+        manager.page_scale = 0.5
+        manager._note_page_scale(nonsense)
+        assert manager.page_scale == 1.0, nonsense
+    answers["Page.getLayoutMetrics"] = {
+        "cssVisualViewport": {"scale": 1, "clientWidth": 390},
+        "cssContentSize": {"width": 612, "height": 3000}}
+    assert (await manager._agent_viewport_text()).endswith(
+        "; the page is 612 px wide and scrolls sideways")
+    answers["Page.getLayoutMetrics"] = {}
+    assert await manager._agent_viewport_text() == "390x844, a phone's screen"
+
+    # the left button is a finger, one at a time; nothing hovers, and the
+    # other buttons stay a mouse's
+    def mouse(kind, nx, button="left"):
+        fired.clear()
+        manager._dispatch_mouse({"kind": kind, "nx": nx, "ny": 0.5, "button": button})
+        return [(params["type"], params.get("touchPoints")) for _method, params in fired]
+
+    assert mouse("move", 0.1, "none") == []
+    assert mouse("down", 0.1) == [("touchStart", [{"x": 39.0, "y": 422.0}])]
+    assert mouse("move", 0.2) == [("touchMove", [{"x": 78.0, "y": 422.0}])]
+    assert mouse("up", 0.2) == [("touchEnd", [])]
+    assert mouse("up", 0.2) == [("mouseReleased", None)], "a release without a press is no touch"
+    assert mouse("down", 0.1, "right") == [("mousePressed", None)]
+    assert mouse("up", 0.1, "right") == [("mouseReleased", None)]
+    mouse("down", 0.1)
+    assert mouse("down", 0.3) == [("touchCancel", []),
+                                 ("touchStart", [{"x": 117.0, "y": 422.0}])]
+    calls.clear()
+    fired.clear()
+    await manager._agent_tap(10, 20, 2)
+    assert [params["type"] for _method, params in fired] == ["touchCancel"], \
+        "an agent's tap takes the screen from a finger still down"
+    assert [params["type"] for _method, params in calls] == [
+        "touchStart", "touchEnd", "touchStart", "touchEnd"], calls
+
+    # a phone the browser refuses halfway is taken back whole
+    await manager.hold_view(None)
+    refuse.add("Emulation.setUserAgentOverride")
+    refused = None
+    try:
+        await resize(phone=True)
+    except browser.BrowserError as exc:
+        refused = str(exc)
+    assert refused == "Emulation.setUserAgentOverride refused" and told == []
+    assert manager.held_view is None and manager.viewport == {"width": 1200, "height": 640}
+    refuse.clear()
+    calls.clear()
+    await manager.resize_viewport({"width": 1210, "height": 640})
+    assert calls == [("Emulation.setTouchEmulationEnabled", {"enabled": False}),
+                     ("Emulation.setUserAgentOverride", {"userAgent": ""}),
+                     metrics(1210, 640)], calls
+
+    # the viewer hands the page back; so does the agent, naming the pane's size
+    await resize(phone=True)
+    mouse("down", 0.1)
+    calls.clear()
+    told.clear()
+    fired.clear()
+    await manager.handle_client({"type": "viewport_follow"})
+    assert fired == [("Input.dispatchTouchEvent", {"type": "touchCancel", "touchPoints": []})]
+    assert calls[-1] == metrics(1210, 640) and calls[0][1] == {"enabled": False}
+    assert told == [{"type": "frame_meta", "width": 1210, "height": 640}], told
+    await resize(width=500, height=500)
+    text = await resize()
+    assert "Viewport: 1210x640. It follows the user's Browser tab." in text and \
+        manager.held_view is None, text
+
+    for params, complaint in (
+            ({"width": 500}, "both width and height"), ({"height": 500}, "both width and height"),
+            ({"width": 100, "height": 500}, "width must be between"),
+            ({"width": 500, "height": 9000}, "height must be between"),
+            ({"width": "wide", "height": 500}, "width must be a number"),
+            ({"phone": "yes"}, "phone must be true or false")):
+        try:
+            await resize(**params)
+        except browser.BrowserError as exc:
+            assert complaint in str(exc), exc
+        else:
+            raise AssertionError("resize took {}".format(params))
+        assert calls == [] and manager.held_view is None
 
 
 async def check_blocking_cleanup_offload() -> None:
@@ -2477,7 +2672,16 @@ view.queueViewport();
 const [queuedId,queued]=[...timers.entries()][0];
 timers.delete(queuedId);
 queued.fn();
-console.log(JSON.stringify({sent,cleared,timers:timers.size,delay:queued.delay}));
+const resized=sent.splice(0),label={textContent:""},classes=new Set(["hidden"]);
+let focused=0;
+view.heldPill={querySelector:()=>label,classList:{toggle:(name,on)=>{
+  if(on)classes.add(name);else classes.delete(name);}}};
+view.stage.focus=()=>focused++;view.isDead=()=>false;
+const held=["phone","size",undefined,"later"].map(value=>{
+  view.showHeld(value);return [label.textContent,[...classes].sort().join(" ")];});
+view.followPane();
+console.log(JSON.stringify({sent:resized,cleared,timers:timers.size,delay:queued.delay,
+  held,followed:sent,focused}));
 """ % browser_view
     proc = subprocess.run(["node", "-e", with_live_views(script)], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr[:700]
@@ -2489,6 +2693,13 @@ console.log(JSON.stringify({sent,cleared,timers:timers.size,delay:queued.delay})
             {"type": "viewport", "width": 1001, "height": 601},
         ],
         "cleared": 1, "timers": 0, "delay": 80,
+        # a size an agent holds is said, one this console does not know is not;
+        # the way back goes with the pane's newest size
+        "held": [["Phone screen", "phone"], ["Fixed size", ""],
+                 ["Fixed size", "hidden"], ["Fixed size", "hidden"]],
+        "followed": [{"type": "viewport", "width": 1001, "height": 601},
+                     {"type": "viewport_follow"}],
+        "focused": 1,
     }, result
 
 
@@ -6477,6 +6688,7 @@ async def main() -> None:
     check_frame_pace()
     await check_viewer_pace()
     await check_page_wakes_waits()
+    await check_held_view()
     await check_browser_reaping()
     await check_blocking_cleanup_offload()
     await check_shared_store_persistence_health()
@@ -7241,7 +7453,7 @@ async def main() -> None:
                 assert tool_names[-1] == "new_browser"
                 tools = {tool["name"]: tool for tool in listed_tools}
                 assert {"new_browser", "snapshot", "screenshot", "navigate",
-                        "inspect_element", "click", "type", "press", "hover",
+                        "resize", "inspect_element", "click", "type", "press", "hover",
                         "select", "check", "scroll", "wait_for", "back",
                         "forward", "reload", "pages", "switch_page",
                         "console_messages", "network_failures", "upload_file",
@@ -7543,6 +7755,35 @@ async def main() -> None:
                     fast_scroll["result"]["content"][0]["text"] and \
                     "Verified: the document scroll position changed" in \
                     fast_scroll["result"]["content"][0]["text"]
+
+                # a phone's screen, a tap on it, and back to the tab's own size
+                assert not tools["resize"]["annotations"]["readOnlyHint"], \
+                    "it changes what the user sees"
+                on_phone = (await mcp_request(mcp, 137, "tools/call", {
+                    "name": "resize", "arguments": {
+                        "phone": True, "include_snapshot": True}}))["result"]
+                assert on_phone["isError"] is False and \
+                    on_phone["content"][0]["text"].count(
+                        "Viewport: 390x844, a phone's screen") == 2, on_phone
+                assert [item["method"].rsplit(".", 1)[1] for item in read_lines("phone.jsonl")] \
+                    == ["setTouchEmulationEnabled", "setUserAgentOverride"]
+                mark = len(read_lines("input.jsonl"))
+                tapped = await mcp_request(mcp, 138, "tools/call", {
+                    "name": "click", "arguments": {"ref": "b1"}})
+                assert "Dispatched a tap to b1." in tapped["result"]["content"][0]["text"], tapped
+                assert [item["params"] for item in read_lines("input.jsonl")[mark:]] == [
+                    {"type": "touchStart", "touchPoints": [{"x": 200, "y": 60}]},
+                    {"type": "touchEnd", "touchPoints": []}]
+                followed = await mcp_request(mcp, 139, "tools/call", {
+                    "name": "resize", "arguments": {}})
+                assert "It follows the user's Browser tab." in \
+                    followed["result"]["content"][0]["text"], followed
+                assert read_lines("phone.jsonl")[-1]["params"] == {"userAgent": ""}
+                assert read_lines("viewport.jsonl")[-1]["mobile"] is False
+                half = await mcp_request(mcp, 140, "tools/call", {
+                    "name": "resize", "arguments": {"width": 800}})
+                assert half["result"]["isError"] is True and \
+                    "both width and height" in half["result"]["content"][0]["text"], half
 
                 navigated = await mcp_request(mcp, 7, "tools/call", {
                     "name": "navigate", "arguments": {
