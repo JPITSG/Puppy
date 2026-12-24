@@ -19,6 +19,18 @@ gap-free when it does not, zooms keep the point under the pointer
 (`imageViewerAround`) up to `IMAGE_VIEWER_MAX_SCALE` (8), with square pixels
 from `IMAGE_VIEWER_CRISP` (4).
 
+### The picture's box
+
+A browser draws a moving picture at the size of its box on the page, whatever
+scale it is shown at, and draws it again when its clip changes. So `lay` gives
+the picture, its marks and its original a box of the fitted size in whole
+pixels, and `transform` scales that box to exactly `s` of the picture's own
+pixels. A box of the photo's own size would be hundreds of tiles drawn several
+times during one flight, which a phone shows as flashes. The first zoom past the
+fit takes a box of the picture's own pixels instead (`unfold`, in place, before
+the zoom moves), so nothing is rounded away under a mark or at an edge; the next
+picture, a refit and the flight home take the fitted one again.
+
 ### Input
 
 Input: the wheel (ctrl steps finer, sideways strokes pan), drags with a
@@ -46,7 +58,13 @@ At the fit a finger swipes between pictures or pulls the viewer away; one tap on
 the picture hides the chrome (`iv-bare`), one beside it closes, and a mouse
 press beside it closes at once. Opening flies from the thumbnail
 (`imageViewerCover`: the chip's cover crop as a `clip-path` inset, one corner
-radius for the whole flight). Closing is synchronous - Back must release the
+radius for the whole flight; `crop` leaves the inset out where the thumbnail
+hides less than `IMAGE_VIEWER_CROP` of an edge). The page already holds the
+picture behind a thumbnail, so `show` takes a `complete` picture at once, never
+through `decode()` or the loading state, and `open` lets the page dim
+(`iv-enter`) only after `show` has set the picture out: both begin in one frame,
+and the thumbnail never goes dark before its picture is there. Keep that order.
+Closing is synchronous - Back must release the
 layer in the same moment - so `dismiss` hands the viewer's own decoded `<img>`
 to an `.iv-ghost` that flies home or fades, then removes itself.
 

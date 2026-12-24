@@ -246,7 +246,7 @@ const point = (viewer, x, y) => [(x - viewer.x) / viewer.s, (y - viewer.y) / vie
   assert.equal(viewer.index, 1);
   const m = viewer.m;
   assert.ok(m.parentNode.classList.contains("iv-backdrop"));
-  assert.ok(!m.classList.contains("iv-enter"), "the entrance fade starts on the next frame");
+  assert.ok(!m.classList.contains("iv-enter"), "the entrance fade has begun");
   assert.ok(!m.classList.contains("iv-single"));
   assert.ok(document.activeElement === m, "keys reach the viewer at once");
   const caption = m.querySelector(".modal-head .iv-caption");
@@ -273,8 +273,9 @@ const point = (viewer, x, y) => [(x - viewer.x) / viewer.s, (y - viewer.y) / vie
   // frame: 48 head, 56 bar, 56 arrow, plus 12 of air = 68 on every side
   assert.ok(close(viewer.fit, 0.432), viewer.fit);
   assert.ok(close(viewer.s, 0.432) && close(viewer.x, 68) && close(viewer.y, 184), [viewer.s, viewer.x, viewer.y]);
-  assert.equal(viewer.img.style.transform, "translate3d(68px,184px,0) scale(0.432)");
-  assert.equal(viewer.img.style.width, "2000px");
+  assert.equal(viewer.img.style.transform, "translate3d(68px,184px,0) scale(1)");
+  assert.deepEqual([viewer.img.style.width, viewer.img.style.height], ["864px", "432px"],
+                   "its box on the page is the fitted size, all a browser has to draw");
   assert.equal(viewer.level.textContent, "43%");
   assert.equal(viewer.level.getAttribute("aria-label"), "Zoom to 100%");
   assert.ok(viewer.outButton.disabled && !viewer.inButton.disabled, "nothing to zoom out of at the fit");
@@ -284,6 +285,57 @@ const point = (viewer, x, y) => [(x - viewer.x) / viewer.s, (y - viewer.y) / vie
   assert.deepEqual(windowListeners.resize, [], "and it stops listening to the window");
 }
 console.log("PASS: a thumbnail opens its strip's images on the one pressed, framed between the bars at a fit that never upscales, counted and labelled, a download for the picture shown, Loading said only when slow");
+
+/* ---- a picture the page already holds ----
+   The one behind a thumbnail is complete the moment the viewer asks for it. It
+   sets out in the frame the page starts to dim in: no loading state, no wait
+   for a decode, and a box no larger than the screen it is drawn on. */
+{
+  motion.reduce = false;
+  const row = strip(["blob:photo"]), thumb = row.querySelector(".attach-thumb");
+  box(thumb, 300, 700, 40.5, 54);
+  const entered = [];   // how things stood where the flight's start is laid out
+  let decodes = 0;
+  const held = class extends vm.runInContext("ImageViewer", context) {
+    show(index, direction, from) {
+      const img = this.img;
+      layout(this);
+      Object.assign(img, {complete: true, naturalWidth: 3024, naturalHeight: 4032,
+        decode: () => { decodes++; return new Promise(() => {}); }});
+      Object.defineProperty(img, "offsetWidth", {configurable: true, get: () => {
+        entered.push([this.m.classList.contains("iv-enter"), img.style.transform, img.style.clipPath || ""]);
+        return 0;
+      }});
+      super.show(index, direction, from);
+    }
+  };
+  const viewer = new held([{url: "blob:photo", name: "photo.jpg", thumb, marks: []}], 0).open(thumb);
+  assert.ok(viewer.ready && !viewer.m.classList.contains("iv-loading") && decodes === 0, "shown as it is opened");
+  assert.equal(viewer.meta.textContent, "3024 × 4032");
+  assert.equal(entered.length, 1);
+  assert.ok(entered[0][0], "the page is not dimmed before the picture stands on its thumbnail");
+  assert.ok(entered[0][1].startsWith("translate3d(300px,700px,0)") && entered[0][2] === "", entered[0]);
+  assert.ok(!viewer.m.classList.contains("iv-enter") && viewer.img.classList.contains("iv-anim"), "then both set out together");
+  assert.equal(viewer.img.style.clipPath, "", "a thumbnail that shows the whole picture needs no crop");
+  const size = () => [viewer.img, viewer.marksLayer, viewer.originalImg].map(node => node.style.width + " " + node.style.height);
+  const fitted = Math.round(3024 * viewer.fit) + "px " + Math.round(4032 * viewer.fit) + "px";
+  assert.deepEqual(size(), [fitted, fitted, fitted], "the picture, its marks and its original in one fitted box");
+  // whatever is rounded away in the box is made up for in the scale
+  const drawn = () => {
+    const [, across, down] = /scale\(([\d.]+)(?:,([\d.]+))?\)/.exec(viewer.img.style.transform);
+    return [parseFloat(viewer.img.style.width) * across, parseFloat(viewer.img.style.height) * (down || across)];
+  };
+  assert.ok(close(drawn()[0], 3024 * viewer.s) && close(drawn()[1], 4032 * viewer.s), drawn());
+  viewer.zoomTo(1);
+  assert.deepEqual(size(), Array(3).fill("3024px 4032px"), "zoomed, the box has every pixel the marks and edges stand on");
+  assert.ok(viewer.img.style.transform.endsWith("scale(1)"));
+  assert.ok(close(drawn()[0], 3024) && close(drawn()[1], 4032));
+  viewer.dialog.close();
+  row.remove();
+  document.querySelectorAll(".iv-ghost").forEach(node => node.remove());
+  motion.reduce = true;
+}
+console.log("PASS: a picture the page already holds opens at once, setting out before the page dims, in a box the size it is drawn, whole when its thumbnail is; zoomed it stands on its own pixels");
 
 /* ---- keys ---- */
 {
@@ -565,9 +617,9 @@ console.log("PASS: a pinch about its middle handing over to a pan, a squeeze spr
   layout(viewer);
   load(viewer, 2000, 1000);
   assert.ok(viewer.img.classList.contains("iv-anim"), "it flies in");
-  assert.equal(viewer.img.style.clipPath, "inset(0px 0px 0px 0px round " + 8 / 0.432 + "px)",
+  assert.equal(viewer.img.style.clipPath, "inset(0px 0px 0px 0px round 8px)",
                "from the thumbnail's crop to the whole picture");
-  assert.equal(viewer.img.style.borderRadius, 8 / 0.432 + "px", "the corners hold one radius through the flight");
+  assert.equal(viewer.img.style.borderRadius, "8px", "the corners hold one radius through the flight");
   advance(0);
   assert.equal(viewer.img.style.clipPath, "", "and the crop is gone once it lands");
   // two quick presses: the second counts from the picture the first asked for
@@ -590,6 +642,8 @@ console.log("PASS: a pinch about its middle handing over to a pan, a squeeze spr
   assert.ok(img.parentNode === ghost, "the viewer's own decoded picture flies");
   assert.ok(ghost.classList.contains("iv-going") && ghost.querySelector(".iv-scrim"));
   assert.ok(img.style.transform.startsWith("translate3d(600px,500px,0)"), "to its thumbnail");
+  assert.equal(img.style.width, "864px", "drawn no larger than it was fitted, zoomed as it was");
+  assert.equal(img.style.clipPath, "inset(0px 432px 0px 0px round " + 8 / (0.648 / 0.432) + "px)", "and into its crop");
   advance(60);
   assert.ok(document.querySelector(".iv-ghost") === null, "and leaves the page once it has landed");
   // a viewer opened while a ghost still flies lands it at once
@@ -1076,10 +1130,13 @@ console.log("PASS: marks on a waiting picture - rounded boxes, arrows and lines 
   layer.naturalWidth = 2000; layer.naturalHeight = 1000; layer.onload();
   assert.deepEqual(shown(other.viewer), {pressed: "true", off: false, hidden: false, original: true, swapped: true,
     name: "tunnel.jpg", href: "/api/preview/data/uploads/7/" + B + "/tunnel.jpg"});
-  assert.deepEqual([layer.style.width, layer.style.height, layer.style.transform],
-    ["2000px", "1000px", other.viewer.img.style.transform], "on the picture's box and transform");
+  const stands = () => [layer.style.width, layer.style.height, layer.style.transform];
+  const picture = () => ["width", "height", "transform"].map(name => other.viewer.img.style[name]);
+  assert.deepEqual(stands(), picture(), "on the picture's box and transform");
+  assert.notEqual(layer.style.width, "2000px");
   key(other.viewer, "+");
-  assert.equal(layer.style.transform, other.viewer.img.style.transform, "at whatever zoom");
+  assert.deepEqual(stands(), picture(), "at whatever zoom");
+  assert.equal(layer.style.width, "2000px");
   other.viewer.originalButton.onclick();
   assert.ok(!shown(other.viewer).swapped && shown(other.viewer).name === "tunnel-marked.png");
   other.viewer.originalButton.onclick();

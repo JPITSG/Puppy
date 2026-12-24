@@ -109,10 +109,13 @@ engine, network, or quota in the first.
 and a hand-turned clock: its fit, range, clamp, zoom-about-a-point, cover-crop
 and release-speed geometry, the thumbnail's button, the dialog it builds, keys,
 wheel, mouse and touch gestures, the download link, the history reopen, a failed
-load, a resize, the flights and the teardown. `python3
+load, a resize, the flights, a picture the page already holds setting out before
+the page dims, the box each scale is drawn in and the teardown. `python3
 tests/console_browser_test.py --image-viewer-only` drives real Chromium: real
 clicks, wheel turns, drags, double clicks, keys, taps, pinches, swipes and pulls
-on a desktop and a phone in both themes, a real download saved by name, Escape,
+on a desktop and a phone in both themes, every frame of a phone's opening (the
+picture always there, only growing, its box no wider than the screen, the node
+not asked again), a real download saved by name, Escape,
 Back and Forward with focus returning to the thumbnail, a real press on Copy
 read back from the clipboard as the picture's own PNG, and reduced motion; its
 tool lane stores a real picture for the demo session and clicks the folded

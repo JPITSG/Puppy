@@ -20305,6 +20305,7 @@ const IMAGE_VIEWER_STEP = 1.5;      // one press of + or -, or of the bar's butt
 const IMAGE_VIEWER_CRISP = 4;       // from here on the image's pixels are drawn square
 const IMAGE_VIEWER_FRAME = 12;      // air between the fitted picture and the chrome
 const IMAGE_VIEWER_RADIUS = 8;      // the picture's corners on the screen, a chip's --r-sm
+const IMAGE_VIEWER_CROP = 2;        // a thumbnail hiding less than this of an edge flies whole
 const IMAGE_VIEWER_TAP_MS = 300;    // two taps closer than this are one double tap
 const IMAGE_VIEWER_GLIDE_MS = 280;  // how long a released drag keeps its speed
 let imageViewerOpen = null;         // the viewer on the screen, if any
@@ -20655,6 +20656,7 @@ class ImageViewer {
     this.items = items;
     this.index = Math.min(Math.max(0, index), items.length - 1);
     this.width = 0; this.height = 0;
+    this.box = { width: 1, height: 1 };   // the picture's box on the page, see lay()
     this.s = 1; this.x = 0; this.y = 0; this.fit = 1;
     this.origin = { left: 0, top: 0 };
     this.extent = { width: 0, height: 0 };
@@ -20682,7 +20684,7 @@ class ImageViewer {
     for (const ghost of document.querySelectorAll(".iv-ghost")) ghost.remove();
     const dialog = modal(`<h2 class="iv-name"></h2>
       <div class="iv-scrim"></div>
-      <div class="iv-stage"><img class="iv-img" alt="" draggable="false"><img class="iv-img iv-original" alt="" draggable="false"><p class="iv-status hidden" role="status"></p></div>
+      <div class="iv-stage"><img class="iv-img" alt="" draggable="false" decoding="sync"><img class="iv-img iv-original" alt="" draggable="false" decoding="sync"><p class="iv-status hidden" role="status"></p></div>
       <button type="button" class="icon-btn iv-nav iv-prev" aria-label="Previous image"></button>
       <button type="button" class="icon-btn iv-nav iv-next" aria-label="Next image"></button>
       <div class="iv-bar">
@@ -20798,9 +20800,11 @@ class ImageViewer {
     dialog.onClose(() => this.teardown());
     imageViewerOpen = this;
     m.focus({ preventScroll: true });
-    void this.scrim.offsetWidth;   // the faded first frame is committed before the fade
-    requestAnimationFrame(() => m.classList.remove("iv-enter"));
+    void this.scrim.offsetWidth;   // the faded first frame is laid out before the fade
+    /* The picture sets out before the page behind it dims, in the same frame:
+       dimmed first, its thumbnail would go dark and flash back. */
     this.show(this.index, 0, thumb || this.thumbFor(this.index));
+    m.classList.remove("iv-enter");
     return this;
   }
 
@@ -20872,7 +20876,11 @@ class ImageViewer {
     // A decoded browser image can outlive its file even with no-store. Check
     // the node when opening too, including previews backed by a live blob.
     checkImagePreview(item.thumb?._previewCheckUrl || item.url, [item.url]);
-    if (typeof img.decode === "function")
+    /* The page already holds the picture behind a thumbnail, so it is shown at
+       once. Waiting for it to be decoded at its own size would leave the screen
+       without a picture for a moment, and it is drawn at a fraction of that. */
+    if (img.complete && img.naturalWidth > 0) settle(true);
+    else if (typeof img.decode === "function")
       img.decode().then(() => settle(true), () => settle(img.complete));
     else {
       img.onload = () => settle(true);
@@ -20899,20 +20907,12 @@ class ImageViewer {
   }
 
   loaded(direction, thumb) {
-    const img = this.img;
-    this.width = img.naturalWidth;
-    this.height = img.naturalHeight;
-    img.style.width = this.width + "px";
-    img.style.height = this.height + "px";
+    this.width = this.img.naturalWidth;
+    this.height = this.img.naturalHeight;
     const layer = this.marksLayer;
     layer.setAttribute("viewBox", `0 0 ${this.width} ${this.height}`);
     layer.setAttribute("width", this.width);
     layer.setAttribute("height", this.height);
-    // the marks, and the original's own picture, stand on the picture's box
-    for (const node of [layer, this.originalImg]) {
-      node.style.width = this.width + "px";
-      node.style.height = this.height + "px";
-    }
     this.meta.textContent = this.counter();
     this.m.classList.remove("iv-loading");
     this.status.classList.add("hidden");
@@ -20947,8 +20947,53 @@ class ImageViewer {
   }
 
   placeFit() {
+    this.lay(this.fit);
     this.s = this.fit;
     [this.x, this.y] = this.clamped(0, 0, this.fit);
+  }
+
+  /* The picture's box on the page, with the marks and the original's own
+     picture on it. A browser draws a moving picture at the size of its box, so
+     at the fit the box is the fitted size: a photo's own size is many times
+     the screen's, drawn again for every step of its flight, and a phone shows
+     the gaps. Whole pixels, or the browser rounds them itself. */
+  lay(scale) {
+    this.box = { width: Math.max(1, Math.round(this.width * scale)),
+                 height: Math.max(1, Math.round(this.height * scale)) };
+    for (const node of [this.img, this.marksLayer, this.originalImg]) {
+      node.style.width = this.box.width + "px";
+      node.style.height = this.box.height + "px";
+    }
+  }
+
+  /* A zoomed picture has its own pixels for a box, so none is rounded away
+     under a mark or at an edge. It changes boxes where it is drawn. */
+  unfold() {
+    if (!this.width || this.box.width === this.width && this.box.height === this.height) return;
+    const shown = this.rendered(), img = this.img;
+    this.lay(1);
+    img.classList.remove("iv-anim");
+    img.style.clipPath = "";
+    img.style.transform = this.transform(shown.s, shown.x, shown.y);
+    img.style.borderRadius = this.radius(shown.s) + "px";
+    this.followPicture();
+    void img.offsetWidth;   // the zoom that follows starts from here
+  }
+
+  /* The picture at a scale of its own pixels, as its box is drawn. */
+  transform(s, x, y) {
+    const across = this.width ? s * this.width / this.box.width : s;
+    const down = this.height ? s * this.height / this.box.height : s;
+    return `translate3d(${x}px,${y}px,0) scale(${across === down ? across : across + "," + down})`;
+  }
+
+  radius(s) { return IMAGE_VIEWER_RADIUS / (this.width ? s * this.width / this.box.width : s); }
+
+  /* The crop of a thumbnail, or nothing where it hides less than shows. */
+  crop(cover, radius) {
+    if (Math.max(...cover.inset) * cover.s < IMAGE_VIEWER_CROP) return "";
+    const across = this.box.width / this.width, down = this.box.height / this.height;
+    return imageViewerInset(cover.inset.map((value, side) => value * (side % 2 ? across : down)), radius);
   }
 
   relayout() {
@@ -20991,7 +21036,7 @@ class ImageViewer {
       const shown = getComputedStyle(this.img).transform;
       if (shown && shown !== "none") {
         const matrix = new DOMMatrixReadOnly(shown);
-        return { s: matrix.a, x: matrix.e, y: matrix.f };
+        return { s: this.width ? matrix.a * this.box.width / this.width : matrix.a, x: matrix.e, y: matrix.f };
       }
     }
     return { s: this.s, x: this.x, y: this.y };
@@ -21000,8 +21045,8 @@ class ImageViewer {
   apply(animate = false) {
     const img = this.img;
     img.classList.toggle("iv-anim", !!animate && imageViewerMotion());
-    img.style.transform = `translate3d(${this.x}px,${this.y}px,0) scale(${this.s})`;
-    img.style.borderRadius = IMAGE_VIEWER_RADIUS / this.s + "px";
+    img.style.transform = this.transform(this.s, this.x, this.y);
+    img.style.borderRadius = this.radius(this.s) + "px";
     img.classList.toggle("iv-crisp", this.s >= IMAGE_VIEWER_CRISP);
     this.followPicture();
     const zoomed = this.s > this.fit * 1.001;
@@ -21254,6 +21299,7 @@ class ImageViewer {
   zoomTo(scale, px = this.extent.width / 2, py = this.extent.height / 2, animate = true) {
     if (!this.ready) return;
     const s = Math.min(this.maxScale(), Math.max(this.fit, scale));
+    if (s > this.fit * 1.001) this.unfold();
     const next = imageViewerAround(this, s, px, py);
     this.s = s;
     [this.x, this.y] = this.clamped(next.x, next.y, s);
@@ -21553,6 +21599,7 @@ class ImageViewer {
 
   pinchStart() {
     if (this.draft) { this.draft = null; this.drawMarks(); }
+    this.unfold();
     const [a, b] = [...this.pointers.values()];
     this.scrim.style.opacity = "";
     this.pinchMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -21626,15 +21673,16 @@ class ImageViewer {
      corners grow into place with the scale instead of swelling mid-way. */
   flyFrom(box) {
     const img = this.img, start = imageViewerCover(box, this.width, this.height, this.origin);
-    const fit = { s: this.s, x: this.x, y: this.y }, radius = IMAGE_VIEWER_RADIUS / fit.s;
+    const fit = { s: this.s, x: this.x, y: this.y }, radius = this.radius(fit.s), crop = this.crop(start, radius);
     img.classList.remove("iv-leaving");
     this.s = start.s; this.x = start.x; this.y = start.y;
     this.apply(false);
     img.style.borderRadius = radius + "px";
-    img.style.clipPath = imageViewerInset(start.inset, radius);
+    img.style.clipPath = crop;
     void img.offsetWidth;   // the start is laid out before the flight begins
     this.s = fit.s; this.x = fit.x; this.y = fit.y;
     this.apply(true);
+    if (!crop) return;
     img.style.clipPath = imageViewerInset([0, 0, 0, 0], radius);
     this.later(() => { img.style.clipPath = ""; }, imageViewerMs("--t-slow"));
   }
@@ -21660,24 +21708,27 @@ class ImageViewer {
     const moving = marks ? [img, marks] : [img];
     const left = this.origin.left, top = this.origin.top;
     const place = (s, x, y) => {
-      for (const node of moving) node.style.transform = `translate3d(${x + left}px,${y + top}px,0) scale(${s})`;
+      for (const node of moving) node.style.transform = this.transform(s, x + left, y + top);
     };
+    this.lay(this.fit);
     for (const node of moving) {
       node.classList.remove("iv-anim", "iv-leaving");
       node.style.clipPath = "";
     }
     img.alt = "";
     place(shown.s, shown.x, shown.y);
-    img.style.borderRadius = IMAGE_VIEWER_RADIUS / shown.s + "px";
+    const radius = this.radius(shown.s), end = box && imageViewerCover(box, this.width, this.height, this.origin);
+    const crop = end ? this.crop(end, radius) : "";
+    img.style.borderRadius = radius + "px";
+    if (crop) for (const node of moving) node.style.clipPath = imageViewerInset([0, 0, 0, 0], radius);
     layer.append(scrim, ...moving);
     document.body.appendChild(layer);
     void img.offsetWidth;
     layer.classList.add("iv-going");
     for (const node of moving) node.classList.add("iv-anim");
     if (box) {
-      const end = imageViewerCover(box, this.width, this.height, this.origin);
       place(end.s, end.x, end.y);
-      for (const node of moving) node.style.clipPath = imageViewerInset(end.inset, IMAGE_VIEWER_RADIUS / shown.s);
+      for (const node of moving) node.style.clipPath = crop;
     } else {
       const shrink = 0.94, w = this.width * shown.s, h = this.height * shown.s;
       place(shown.s * shrink, shown.x + w * (1 - shrink) / 2, shown.y + h * (1 - shrink) / 2);

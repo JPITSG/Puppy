@@ -2392,7 +2392,10 @@ async def image_viewer_checks(instance, capture=False):
     it, and Forward opens it again on the picture last shown. On a phone in
     both themes a tap opens it with the arrows' width given to the picture,
     two fingers zoom about their middle, a double tap zooms, a swipe pages
-    and a pull closes; with reduced motion nothing flies."""
+    and a pull closes; every frame of that opening has the picture on it, from
+    the one the page starts to dim in, never smaller than the frame before and
+    in a box no wider than the screen - from the node as from the page's own
+    memory, without asking the node again; with reduced motion nothing flies."""
     page = instance.page_session
     settled = ("Promise.all(document.getAnimations().filter(a => a.effect && "
                "a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))"
@@ -2451,6 +2454,24 @@ async def image_viewer_checks(instance, capture=False):
         await until(instance, "!!imageViewerOpen && imageViewerOpen.ready")
         await settle()
         return await evaluate(instance, geometry)
+
+    # what each frame shows while a picture opens
+    watch = """(() => { const frames = window.viewerFrames = [];
+        const look = () => { const v = imageViewerOpen;
+            if (v) { const shown = getComputedStyle(v.img);
+                frames.push({ready: v.ready, picture: shown.visibility === 'visible' && +shown.opacity === 1,
+                    dimmed: +getComputedStyle(v.scrim).opacity, width: v.img.getBoundingClientRect().width,
+                    box: v.img.offsetWidth, clip: shown.clipPath}); }
+            if (window.viewerFrames === frames) requestAnimationFrame(look); };
+        requestAnimationFrame(look); return true; })()"""
+
+    async def one_piece(cropped):
+        frames = await evaluate(instance, "(() => { const f = viewerFrames; window.viewerFrames = null; return f; })()")
+        assert len(frames) > 3 and frames[-1]["dimmed"] == 1, frames
+        assert all(f["ready"] and f["picture"] for f in frames), ("the picture is there in every frame", frames)
+        assert all(b["width"] >= a["width"] - 0.6 for a, b in zip(frames, frames[1:])), ("only growing", frames)
+        assert all(f["box"] <= 390 for f in frames), ("drawn no larger than the screen", frames)
+        assert cropped or all(f["clip"] == "none" for f in frames), ("nothing to crop", frames)
 
     def framed(g, multiple=True):
         pad_y = max(g["headBottom"], g["vh"] - g["barTop"]) + 12
@@ -2673,10 +2694,12 @@ async def image_viewer_checks(instance, capture=False):
                 # Chromium's own tap suppression after a fling; a finger lifted
                 # and put down again takes longer than this
                 await asyncio.sleep(0.5)
+                await evaluate(instance, watch)
                 await touch("touchStart", (spot["x"], spot["y"]))
                 await touch("touchEnd")
                 await until(instance, "!!imageViewerOpen && imageViewerOpen.ready")
                 await settle()
+                await one_piece(cropped=True)
                 g = await evaluate(instance, geometry)
                 assert g["navRight"] == 0, ("no arrows on a touch screen", g)
                 framed(g)
@@ -2715,6 +2738,38 @@ async def image_viewer_checks(instance, capture=False):
                 await touch("touchEnd")
                 await until(instance, "!imageViewerOpen")
                 await settle()
+
+            # a photo the node serves, far larger than the screen
+            folder = uploads._new_upload_directory(sid)
+            (folder / "shore.png").write_bytes(demo_png(3000, 4000, (64, 130, 150)))
+            await evaluate(instance, """(async () => {
+                window.viewerPhoto = demoView.buildEventNode({kind: 'user', data: {text: 'The shore\\n' +
+                    ATTACH_IMAGE_PREFIX + '/home/mira/.puppy/uploads/' + demoView.tab.sid + '/%s/shore.png' + ATTACH_IMAGE_SUFFIX}});
+                demoView.inner.appendChild(viewerPhoto);
+                await viewerPhoto.querySelector('.attach-thumb').decode(); return true; })()""" % folder.name)
+            await until(instance, "!viewerPhoto.querySelector('.attach-view').disabled")
+            spot = await evaluate(instance, (thumb % 0).replace("viewerNode", "viewerPhoto"))
+            assert spot["hit"], spot
+            asked = "performance.getEntriesByType('resource').filter(e => e.initiatorType === 'img' && e.name.includes('%s')).length" % folder.name
+            before = await evaluate(instance, asked)
+            await asyncio.sleep(0.5)
+            await evaluate(instance, watch)
+            await touch("touchStart", (spot["x"], spot["y"]))
+            await touch("touchEnd")
+            await until(instance, "!!imageViewerOpen && imageViewerOpen.ready")
+            await settle()
+            await one_piece(cropped=False)
+            assert await evaluate(instance, asked) == before, "the page had it already"
+            g = await evaluate(instance, geometry)
+            framed(g, multiple=False)
+            shows(g)
+            # zoomed, its box is its own pixels, so its edges are its edges
+            await evaluate(instance, "imageViewerOpen.zoomTo(8); true")
+            await settle()
+            shows(await evaluate(instance, geometry))
+            assert await evaluate(instance, "imageViewerOpen.img.offsetWidth === 3000 && imageViewerOpen.img.offsetHeight === 4000")
+            await evaluate(instance, "imageViewerOpen.dismiss(); true")
+            await settle()
         finally:
             await instance.call("Emulation.setTouchEmulationEnabled", {"enabled": False}, session=page)
             await instance.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900,
@@ -2741,12 +2796,15 @@ async def image_viewer_checks(instance, capture=False):
             if (imageViewerOpen) imageViewerOpen.dialog.close();
             document.querySelectorAll('.iv-ghost').forEach(node => node.remove());
             if (window.viewerNode) viewerNode.remove();
+            if (window.viewerPhoto) viewerPhoto.remove();
+            window.viewerFrames = null; delete window.viewerPhoto;
             (window.viewerUrls || []).forEach(url => URL.revokeObjectURL(url));
             delete window.viewerNode; delete window.viewerUrls; applyTheme('dark'); return true;
         })()""")
     print("PASS: sent images open from their thumbnails framed and centred, zoom about the wheel, pan without gaps, "
           "double click, keys, download and copy; Escape, Back, Forward and a press beside close or reopen with focus home; "
-          "phone taps, pinches, double taps, swipes and pulls in both themes; reduced motion opens in place", flush=True)
+          "phone taps, pinches, double taps, swipes and pulls in both themes, opening with the picture in every frame; "
+          "reduced motion opens in place", flush=True)
 
 
 def demo_png(width, height, colour):
