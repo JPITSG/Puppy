@@ -3961,6 +3961,7 @@ function decorateMentionsInto(node, text) {
    bubble the way `title=""` does natively. */
 const tips = (() => {
   const liveText = new WeakMap();
+  const cards = new WeakMap();
   const CLIPPED_TITLES = ".tab .t-title,.task-card-head .t-name";
   const SHOW_MS = 500;   // first-hover delay
   const WARM_MS = 350;   // instant re-show window after a hide
@@ -3979,6 +3980,8 @@ const tips = (() => {
     if (!a) return "";
     const read = liveText.get(a);
     if (read) return read();
+    const view = cards.get(a);
+    if (view) return view().text;
     // Read live layout and text: resizing or renaming can change whether the
     // title needs a bubble, including while that bubble is already visible.
     if (a.matches(CLIPPED_TITLES)) {
@@ -4003,6 +4006,19 @@ const tips = (() => {
   };
 
   const anchorOf = (n) => (n instanceof Element) ? n.closest(`[title],[data-tip],${CLIPPED_TITLES}`) : null;
+
+  /* The bubble's content: words, or the drawn card of an anchor that has one.
+     Both are rebuilt only when the words change, so a hovered card that is
+     re-rendered with the same reading stays as it is. */
+  let shown = null;
+  function fill(a, t) {
+    if (shown === t) return;
+    shown = t;
+    const view = cards.get(a);
+    card.classList.toggle("drawn", !!view);
+    if (view) card.replaceChildren(view().build());
+    else card.textContent = t;
+  }
 
   function place(glide) {
     const r = anchor.getBoundingClientRect();
@@ -4043,7 +4059,7 @@ const tips = (() => {
     anchor = a; mode = why;
     aimX = why === "pointer" ? lastX : -1;   // keyboard focus has no pointer to aim at
     root.classList.remove("out");
-    if (card.textContent !== t) card.textContent = t;
+    fill(a, t);
     if (root.hidden) { root.hidden = false; root.classList.remove("glide"); }
     place(glide);
     if (!tick) tick = setInterval(onTick, 300);
@@ -4075,7 +4091,7 @@ const tips = (() => {
     const t = text(a);
     if (!t) { hide(); return; }
     if (a !== anchor) { show(a, "pointer"); return; }
-    if (card.textContent !== t) card.textContent = t;
+    fill(a, t);
     place(true);
   }
 
@@ -4149,7 +4165,16 @@ const tips = (() => {
   document.addEventListener("focusout", () => { if (mode === "focus") hide(); });
   // Only the visible bubble ticks; a transcript never needs a timer per call.
   const live = (a, read) => { liveText.set(a, read); a.setAttribute("data-tip", ""); };
-  return { text, live };
+  /* A drawn card. `read` is asked once per anchor and only when the card is
+     wanted, for {text, build}: the text says in words what `build` draws and
+     has to change whenever the drawing does. `label` names the anchor. */
+  const drawn = (a, label, read) => {
+    let view = null;
+    cards.set(a, () => view || (view = read()));
+    a.setAttribute("data-tip", "");
+    a.setAttribute("aria-label", label);
+  };
+  return { text, live, drawn };
 })();
 
 /* ================= state ================= */
@@ -9022,6 +9047,17 @@ function weeklyQuotaLeft(sample) {
    choices and upgrade status belong to the individual backend. */
 const sharedQuotaObservations = new Map();
 
+/* The proven account and allowance behind an entry, or "" when it has none:
+   a missing identity and an old node can show a local figure but have no part
+   in anything shared. */
+function quotaAccountKey(group, engine) {
+  const monitor = engine.usage_monitor;
+  if (!group.sharedUsage || engine.auth !== "ok" || !engine.installed || !monitor ||
+      typeof monitor.account !== "string" || !/^[a-f0-9]{64}$/.test(monitor.account)) return "";
+  return JSON.stringify([monitor.provider, monitor.account,
+                         monitor.bucket, monitor.window_minutes]);
+}
+
 function sharedWeeklyQuotas(groups, now = Date.now() / 1000, newest = new Map()) {
   const selected = new Map(), members = new Map();
   for (const [key, sample] of newest) {
@@ -9049,12 +9085,9 @@ function sharedWeeklyQuotas(groups, now = Date.now() / 1000, newest = new Map())
           asOf: raw.observed_at, source: "quota", label: "week", reportedBy: group.name};
         selected.set(engine, sample);
       }
-      // Missing identity, unknown resets and old nodes can provide a local
-      // figure but cannot contribute a shared observation.
-      if (!group.sharedUsage || engine.auth !== "ok" || !engine.installed ||
-          typeof monitor.account !== "string" || !/^[a-f0-9]{64}$/.test(monitor.account)) continue;
-      const key = JSON.stringify([monitor.provider, monitor.account,
-                                  monitor.bucket, monitor.window_minutes]);
+      // Unknown resets can provide a local figure but no shared observation.
+      const key = quotaAccountKey(group, engine);
+      if (!key) continue;
       members.set(engine, key);
       if (!sample || !finite(sample.resetsAt)) continue;
       const previous = newest.get(key);
@@ -9075,45 +9108,234 @@ function sharedWeeklyQuotas(groups, now = Date.now() / 1000, newest = new Map())
   return selected;
 }
 
-/* One line of provenance for the quota pill: the selected week, related Claude
-   windows, and when the figure was captured. Claude moves it on a turn; Codex
-   moves it on an account read, so the observation's age matters. */
-function quotaTitle(e, selected) {
-  if (!selected) return "";
-  const parts = [];
-  const clock = (epoch) => {
-    if (typeof epoch !== "number" || !Number.isFinite(epoch)) return "";
-    try { return fmtDateTime(epoch, {
-      weekday: "short", hour: "2-digit", minute: "2-digit" }); }
-    catch (error) { return ""; }
-  };
-  const rl = e.rate_limit;
-  const windows = rl && rl.unifiedWindows;
-  let piece = `${selected.label} ${Math.round(selected.usedPercent)}% used`;
-  const selectedReset = clock(selected.resetsAt);
-  if (selectedReset) piece += ` (resets ${selectedReset})`;
-  parts.push(piece);
-
-  /* Keep the other Claude windows visible as context, but never let a
-     model-specific allowance masquerade as the selected all-model week. */
-  if (selected.source !== "quota" && windows && typeof windows === "object") {
-    for (const [name, label] of [["five_hour", "5h"],
-                                ["seven_day_overage_included",
-                                 "model-specific week"]]) {
-      const w = windows[name];
-      if (w && typeof w.utilization === "number" &&
-          Number.isFinite(w.utilization)) {
-        let extra = `${label} ${Math.round(w.utilization * 100)}% used`;
-        const reset = clock(w.resetsAt);
-        if (reset) extra += ` (resets ${reset})`;
-        parts.push(extra);
+/* Every reading the connected nodes kept of an account's allowance over the
+   last days, as [at, used percent, reset time], on each entry of that account.
+   The nodes read one allowance, so their readings make one line. */
+function sharedQuotaReadings(groups, now = Date.now() / 1000) {
+  const accounts = new Map(), readings = new Map();
+  const whole = value => Number.isInteger(value) && value > 0;
+  for (const group of groups) {
+    if (group.offline) continue;
+    for (const engine of group.engines || []) {
+      const key = quotaAccountKey(group, engine);
+      if (!key) continue;
+      if (!accounts.has(key)) accounts.set(key, []);
+      const rows = accounts.get(key);
+      readings.set(engine, rows);
+      const history = group.usageHistory && engine.usage_monitor.history;
+      for (const run of Array.isArray(history) ? history.slice(-QUOTA_RUNS) : []) {
+        if (!Array.isArray(run)) continue;
+        const [first, last, used, resets] = run;
+        if (!whole(first) || !whole(last) || first > last || last > now + 60 ||
+            !Number.isInteger(used) || used < 0 || used > 100 ||
+            !(resets === null || whole(resets))) continue;
+        rows.push([first, used, resets]);
+        if (last > first) rows.push([last, used, resets]);
       }
     }
   }
-  const asOf = clock(selected.asOf);
+  return readings;
+}
+
+const QUOTA_RUNS = 512;              // the most runs a node keeps for one account
+const QUOTA_WEEK_S = 7 * 86400;
+const QUOTA_WOBBLE_S = 3600;         // one reset is named a few seconds apart
+const QUOTA_JITTER = 2;              // turns side by side report it a point or two apart
+const QUOTA_UNREAD_S = 6 * 3600;     // use between readings further apart is spread evenly
+
+/* What was left at each reading, with the use so far beside it. An allowance
+   starts full one week before the reset it announces, so a new one rises to
+   100% there and not at its first reading. `guess` marks the stretch leading
+   to a point as one nobody read while the allowance went down. */
+function quotaCurve(readings) {
+  const points = [];
+  let last = null, spent = 0;
+  for (const [at, read, resets] of [...readings].sort((a, b) => a[0] - b[0])) {
+    const start = resets ? resets - QUOTA_WEEK_S : 0;
+    let used = Math.max(0, Math.min(100, read)), from = last, dropped = 0;
+    if (start && start <= at && (!last || start > last.at && start - last.start > QUOTA_WOBBLE_S)) {
+      if (last) points.push({ at: start, left: 100 - last.used, spent });
+      points.push({ at: start, left: 100, spent, rise: !!last });
+      from = { at: start };   // the week's own beginning
+      dropped = used;
+    } else if (last && used >= last.used - QUOTA_JITTER) {
+      used = Math.max(used, last.used);
+      dropped = used - last.used;
+    } else if (last) {   // some of it was given back
+      points.push({ at, left: 100 - last.used, spent });
+    }
+    spent += dropped;
+    points.push({ at, left: 100 - used, spent, rise: !!last && used < last.used && from === last,
+      guess: !!from && dropped > QUOTA_JITTER && at - from.at > QUOTA_UNREAD_S });
+    last = { at, used, start: from && from !== last ? from.at : last ? last.start : 0 };
+  }
+  return points;
+}
+
+/* The curve's value at a time: on the line between two points, flat past its
+   end, and nothing before its start. */
+function quotaAt(points, at, field) {
+  if (!points.length || at < points[0].at) return null;
+  let index = points.length - 1;
+  while (points[index].at > at) index--;
+  const a = points[index], b = points[index + 1];
+  return b ? a[field] + (b[field] - a[field]) * (at - a.at) / (b.at - a.at) : a[field];
+}
+
+/* Seven of the viewer's calendar days, today last, with what each used: null
+   for a day before the first reading. */
+function quotaTrace(readings, selected, now = Date.now() / 1000) {
+  if (!readings || !readings.length || !selected || selected.source !== "quota") return null;
+  const points = quotaCurve([...readings,
+    [selected.asOf, selected.usedPercent, selected.resetsAt]]);
+  const today = new Date(now * 1000), first = points[0].at, days = [];
+  for (let back = 6; back >= 0; back--) {
+    const midnight = offset => new Date(today.getFullYear(), today.getMonth(),
+      today.getDate() - back + offset).getTime() / 1000;
+    const from = midnight(0), to = midnight(1);
+    days.push({ from, to,
+      used: to <= first ? null : quotaAt(points, Math.min(to, Math.max(now, first)), "spent") -
+        quotaAt(points, Math.max(from, first), "spent"),
+      guess: points.some((point, index) => point.guess && point.at > from &&
+        points[index - 1].at < to) });
+  }
+  const since = Math.max(days[0].from, first), known = now - since;
+  return { points, days, average: known < 86400 ? null :
+    (quotaAt(points, now, "spent") - quotaAt(points, since, "spent")) / known * 86400 };
+}
+
+function quotaClock(epoch, options) {
+  if (typeof epoch !== "number" || !Number.isFinite(epoch)) return "";
+  try { return fmtDateTime(epoch, { weekday: "short", hour: "2-digit", minute: "2-digit",
+    ...options }); }
+  catch (error) { return ""; }
+}
+
+/* Keep the other Claude windows visible as context, but never let a
+   model-specific allowance masquerade as the selected all-model week. */
+function quotaOtherWindows(e, selected) {
+  const windows = e.rate_limit && e.rate_limit.unifiedWindows;
+  if (selected.source === "quota" || !windows || typeof windows !== "object") return [];
+  return [["five_hour", "5h"], ["seven_day_overage_included", "model-specific week"]]
+    .filter(([name]) => windows[name] && Number.isFinite(windows[name].utilization))
+    .map(([name, label]) => ({ label, used: Math.round(windows[name].utilization * 100),
+      reset: quotaClock(windows[name].resetsAt) }));
+}
+
+const quotaDayUse = day => day.used === null ? "–" :
+  `${day.guess ? "~" : ""}${Math.round(day.used)}%`;
+const quotaDayName = day =>
+  new Date(day.from * 1000).toLocaleDateString([], { weekday: "short" });
+const quotaTimeLeft = (selected, now) =>
+  selected.resetsAt > now ? `in ${hostDuration(selected.resetsAt - now)}` : "";
+
+/* The quota card in words: the selected week, related Claude windows, when the
+   figure was captured and what the last days used. Claude moves it on a turn;
+   Codex moves it on an account read, so the observation's age matters. */
+function quotaTitle(e, selected, trace = null, now = Date.now() / 1000) {
+  if (!selected) return "";
+  const parts = [];
+  let piece = `${selected.label} ${Math.round(selected.usedPercent)}% used`;
+  const reset = quotaClock(selected.resetsAt);
+  if (reset) piece += ` (resets ${[reset, quotaTimeLeft(selected, now)].filter(Boolean).join(", ")})`;
+  parts.push(piece);
+  for (const other of quotaOtherWindows(e, selected))
+    parts.push(`${other.label} ${other.used}% used` + (other.reset ? ` (resets ${other.reset})` : ""));
+  const asOf = quotaClock(selected.asOf);
   if (asOf) parts.push(`reported ${asOf}`);
   if (selected.reportedBy) parts.push(`reading from ${selected.reportedBy}`);
+  if (trace) parts.push("used per day: " +
+    trace.days.map(day => `${quotaDayName(day)} ${quotaDayUse(day)}`).join(", "));
   return parts.join(" · ");
+}
+
+/* What was left over the last seven days: one line falling as the allowance is
+   used and rising where a new week began, the days under it. */
+const QUOTA_CHART_W = 266, QUOTA_CHART_H = 60, QUOTA_CHART_PAD = 3;
+function quotaChart({ points, days }) {
+  const day = QUOTA_CHART_W / days.length;
+  const x = at => {
+    const index = Math.max(0, days.findIndex(one => at < one.to));
+    const { from, to } = days[index];
+    return (index + (at - from) / (to - from)) * day;
+  };
+  const y = left => QUOTA_CHART_PAD +
+    (100 - left) / 100 * (QUOTA_CHART_H - 2 * QUOTA_CHART_PAD);
+  const spot = point => `${x(point.at).toFixed(1)} ${y(point.left).toFixed(1)}`;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "quota-chart");
+  svg.setAttribute("viewBox", `0 0 ${QUOTA_CHART_W} ${QUOTA_CHART_H}`);
+  const draw = (name, cls, attributes) => {
+    const node = document.createElementNS(SVG_NS, name);
+    node.setAttribute("class", cls);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    svg.appendChild(node);
+  };
+  draw("path", "quota-grid", { d: days.slice(1).map((one, index) =>
+    `M${Math.round((index + 1) * day)} 0V${QUOTA_CHART_H}`).join("") });
+  /* The line inside the seven days, cut on the first one's midnight. */
+  const start = days[0].from, line = points.filter(point => point.at >= start);
+  if (points[0].at < start) line.unshift({ at: start, left: quotaAt(points, start, "left") });
+  draw("path", "quota-area", { d: `M${x(line[0].at).toFixed(1)} ${QUOTA_CHART_H}` +
+    line.map(point => `L${spot(point)}`).join("") +
+    `L${x(line[line.length - 1].at).toFixed(1)} ${QUOTA_CHART_H}Z` });
+  /* A stretch nobody read and the jump to a new week are drawn fainter than
+     what was measured. */
+  const kind = point => point.rise ? "rise" : point.guess ? "guess" : "";
+  for (let index = 1; index < line.length;) {
+    const cls = kind(line[index]);
+    let d = `M${spot(line[index - 1])}`;
+    while (index < line.length && kind(line[index]) === cls) d += `L${spot(line[index++])}`;
+    draw("path", `quota-line ${cls}`.trim(), { d });
+  }
+  const end = line[line.length - 1];
+  draw("circle", "quota-now", { cx: x(end.at).toFixed(1), cy: y(end.left).toFixed(1), r: 3.5 });
+  return svg;
+}
+
+function quotaCard(e, selected, trace, now = Date.now() / 1000) {
+  const card = el("div", "quota-card");
+  const pair = (cls, left, right) => {
+    const row = el("div", cls);
+    row.append(left, right);
+    card.appendChild(row);
+    return row;
+  };
+  const left = weeklyQuotaLeft(selected);
+  const name = el("span", "quota-name");
+  name.append(el("span", `engine-dot ${e.key}`), e.label);
+  pair("quota-head", name, el("span", "quota-kicker",
+    selected.label === "week" ? "Weekly allowance" : selected.label));
+  const figure = el("span", "quota-figure" + (left < QUOTA_LOW_PERCENT ? " low" : ""),
+    `${Math.round(left)}%`);
+  figure.appendChild(el("span", "quota-unit", "left"));
+  pair("quota-main", figure, el("span", "", `${Math.round(selected.usedPercent)}% used`));
+  if (trace) {
+    pair("quota-days-head", el("span", "quota-kicker", "Last 7 days"),
+      el("span", "", trace.average === null ? "used per day" :
+        `${Math.round(trace.average)}% used a day`));
+    card.appendChild(quotaChart(trace));
+    const days = el("div", "quota-days");
+    trace.days.forEach((day, index) => {
+      const cell = el("span", index === trace.days.length - 1 ? "today" : "");
+      cell.append(el("span", "quota-day", quotaDayName(day)), el("span", "quota-use", quotaDayUse(day)));
+      days.appendChild(cell);
+    });
+    card.appendChild(days);
+  }
+  const facts = el("div", "quota-facts");
+  const fact = (label, ...values) => {
+    const text = values.filter(Boolean).join(" · ");
+    if (text) facts.append(el("span", "", label[0].toUpperCase() + label.slice(1)),
+      el("span", "quota-fact", text));
+  };
+  fact("Resets", quotaClock(selected.resetsAt, { day: "numeric", month: "short" }),
+    quotaTimeLeft(selected, now));
+  for (const other of quotaOtherWindows(e, selected))
+    fact(other.label, `${other.used}% used`, other.reset && `resets ${other.reset}`);
+  fact("Reported", quotaClock(selected.asOf), selected.reportedBy);
+  if (facts.childNodes.length) card.appendChild(facts);
+  return card;
 }
 
 const TIMEOUT_FIELDS = [
@@ -9503,8 +9725,10 @@ function renderFootEngines() {
   for (const group of groups) {
     group.offline = !!group.bid && state.remoteOk[group.bid] === false;
     group.sharedUsage = nodeHasCapability(group.bid, "account-quota-v1");
+    group.usageHistory = nodeHasCapability(group.bid, "account-quota-history-v1");
   }
   const quotas = sharedWeeklyQuotas(groups, Date.now() / 1000, sharedQuotaObservations);
+  const readings = sharedQuotaReadings(groups);
   sortNodeGroups(groups);
   wireNodeGroupDropZone(root);
   for (const g of groups) {
@@ -9615,8 +9839,11 @@ function renderFootEngines() {
         st.appendChild(el("span", "st-sep", " · "));
         const quota = el("span", "st-quota" + (pct < QUOTA_LOW_PERCENT ? " low" : ""),
           `${Math.round(pct)}% wk`);
-        const detail = quotaTitle(e, quotaSample);
-        if (detail) { quota.title = detail; quota.setAttribute("aria-label", detail); }
+        tips.drawn(quota, quotaTitle(e, quotaSample), () => {
+          const trace = quotaTrace(readings.get(e), quotaSample);
+          return { text: quotaTitle(e, quotaSample, trace),
+                   build: () => quotaCard(e, quotaSample, trace) };
+        });
         st.appendChild(quota);
       }
       row.appendChild(st);

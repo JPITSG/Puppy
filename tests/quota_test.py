@@ -16,7 +16,7 @@ from tests.scratch import private_root
 
 ROOT = private_root("quota-")
 os.environ["PUPPY_DATA"] = str(ROOT / "data")
-from puppy import quota
+from puppy import db, quota
 from puppy.drivers import claude, codex
 
 
@@ -52,19 +52,132 @@ def rate_event(used=0.4, bucket="seven_day", reset=None):
                                     "resetsAt": reset or time.time() + 3600}}}})
 
 
+def stored(key):
+    row = db.query_one("SELECT value FROM meta WHERE key=?", (key,))
+    return json.loads(row["value"]) if row else None
+
+
+def history_checks():
+    """What one account's weekly allowance read, kept across restarts."""
+    account, now = "c" * 64, int(time.time())
+    key = "quota_history.provider-x.week." + account
+    start = now - 3 * 86400
+    reset = start + quota.WINDOW
+
+    def restart():
+        return quota.Monitor("provider-x", "week")
+
+    def read(monitor, used, at, resets=reset):
+        monitor.observe(account, account, quota.weekly_sample(used, resets, at))
+
+    monitor = restart()
+    assert monitor.payload(account)["history"] == [] and stored(key) is None
+    read(monitor, 10.4, start + 10)
+    assert stored(key) == {"format": 1, "runs": [[start + 10, start + 10, 10, reset]]}
+    # The same whole percent only lengthens the stretch, stored now and then.
+    read(monitor, 10.2, start + 70)
+    assert monitor.payload(account)["history"] == [[start + 10, start + 70, 10, reset]]
+    assert stored(key)["runs"][0][1] == start + 10
+    read(monitor, 10, start + 1000)
+    assert stored(key)["runs"][0][1] == start + 1000
+    # A figure a point behind comes from another turn and changes nothing; a
+    # bigger step back and any rise are new stretches.
+    read(monitor, 12, start + 2000)
+    read(monitor, 11, start + 2001)
+    read(monitor, 5, start + 3000)
+    assert [run[2] for run in stored(key)["runs"]] == [10, 12, 5]
+    assert monitor.payload(account)["history"][1][1] == start + 2001
+    # An older reading is not taken back, even just after a restart.
+    monitor = restart()
+    read(monitor, 99, start + 1500)
+    assert [run[2] for run in monitor.payload(account)["history"]] == [10, 12, 5]
+    # A new week is a new stretch although it reads the same.
+    read(monitor, 5, start + 5000, start + 4000 + quota.WINDOW)
+    assert [run[2] for run in stored(key)["runs"]] == [10, 12, 5, 5]
+    # The same reset named a moment later is still that week.
+    read(monitor, 5, start + 5100, start + 5050 + quota.WINDOW)
+    assert stored(key)["runs"][-1][:3] == [start + 5000, start + 5000, 5]
+    assert monitor.payload(account)["history"][-1][:3] == [start + 5000, start + 5100, 5]
+    # Nothing used yet: the announced reset moves along, the stretch does not end.
+    for step in range(6000, 9000, 1000):
+        read(monitor, 0, start + step, start + step + quota.WINDOW)
+    assert stored(key)["runs"][-1] == [start + 6000, start + 8000, 0,
+                                       start + 6000 + quota.WINDOW]
+    # The payload is a copy, and another login has a history of its own.
+    monitor.payload(account)["history"][0][2] = 77
+    assert monitor.payload(account)["history"][0][2] == 10
+    assert monitor.payload("d" * 64)["history"] == []
+    assert monitor.payload(None)["history"] == []
+    assert len(monitor.payload(account)["history"]) == 5
+    # A reading more than 100% used is still an empty allowance.
+    read(monitor, 104.2, now - 86400)
+    assert stored(key)["runs"][-1][2] == 100
+    # Only the last days are kept, and never more than the limit.
+    read(monitor, 40, now + 8 * 86400 - 3 * 86400 + 20000, None)
+    assert [run[2] for run in stored(key)["runs"]] == [100, 40]
+    # A clock put back drops readings from a future that no longer counts.
+    read(monitor, 41, now, None)
+    monitor = restart()
+    read(monitor, 42, now + 1, None)
+    assert [run[2] for run in stored(key)["runs"]] == [100, 42], stored(key)
+    with patch.object(quota, "MAX_RUNS", 3):
+        for step in range(5):
+            read(monitor, 50 + step, now + 10 + step, None)
+        assert [run[2] for run in stored(key)["runs"]] == [52, 53, 54]
+    # Storage failing costs the trace, never the reading.
+    with patch.object(db, "meta_set", side_effect=OSError("full")), \
+            patch.object(quota.log, "exception") as logged:
+        read(monitor, 60, now + 30, None)
+        assert logged.called and monitor.payload(account)["sample"]["used_percent"] == 60
+
+    good = {"format": 1, "runs": [[100, 200, 5, 9000], [200, 300, 6, None]]}
+    assert quota.validate_persisted(db.connect()) == [(key, now + 14)]
+    for name, value in ((key, None), (key, []), (key, dict(good, extra=1)), (key, dict(good, format=2)),
+                        (key, dict(good, format=True)), (key, dict(good, runs=[])),
+                        (key, dict(good, runs=[[100, 200, 5]])), (key, dict(good, runs=[[0, 200, 5, None]])),
+                        (key, dict(good, runs=[[200, 100, 5, None]])), (key, dict(good, runs=[[1, 2, 5.0, None]])),
+                        (key, dict(good, runs=[[1, 2, 101, None]])), (key, dict(good, runs=[[1, 2, 5, 0]])),
+                        (key, dict(good, runs=[[5, 9, 5, None], [8, 10, 6, None]])),
+                        (key, dict(good, runs=[[1, 2, 5, None]] * 513)),
+                        ("quota_history.provider-x.week.someone", good)):
+        db.meta_set(name, value)
+        try:
+            quota.validate_persisted(db.connect())
+        except quota.ShapeError:
+            pass
+        else:
+            raise AssertionError((name, value))
+        if name != key:
+            db.meta_del(name)
+    db.meta_set(key, good)
+    assert quota.validate_persisted(db.connect()) == [(key, 300)]
+
+    # Start-up deletes a history nobody added to for longer than it is kept.
+    fresh = "quota_history.provider-x.week." + "e" * 64
+    db.meta_set(fresh, {"format": 1, "runs": [[now, now, 1, None]]})
+
+    class App:
+        on_startup = []
+    quota.register(App)
+    asyncio.run(App.on_startup[0](App))
+    assert stored(key) is None and stored(fresh)
+    db.meta_del(fresh)
+
+
 async def checks():
     now = time.time()
+    A, B = "a" * 64, "b" * 64
     with patch("puppy.state_stream.wake") as wake:
         monitor = quota.Monitor("provider", "bucket")
-        monitor.observe("A", "A", quota.weekly_sample(42, now + 500, now))
-        assert monitor.payload("A")["sample"]["used_percent"] == 42
-        monitor.observe("A", "A", quota.weekly_sample(12, now + 500, now - 10))
-        assert monitor.payload("A")["sample"]["used_percent"] == 42
-        monitor.observe("B", "A", quota.weekly_sample(55, now + 500, now + 1))
-        assert monitor.payload("B")["sample"] is None
-        assert monitor.payload("A")["sample"] is None  # switching back cannot resurrect it
-        monitor.observe("A", "A", quota.weekly_sample(42, now - 1, now))
-        assert monitor.payload("A")["sample"] is None
+        monitor.observe(A, A, quota.weekly_sample(42, now + 500, now))
+        assert monitor.payload(A)["sample"]["used_percent"] == 42
+        monitor.observe(A, A, quota.weekly_sample(12, now + 500, now - 10))
+        assert monitor.payload(A)["sample"]["used_percent"] == 42
+        monitor.observe(B, A, quota.weekly_sample(55, now + 500, now + 1))
+        assert monitor.payload(B)["sample"] is None
+        assert monitor.payload(A)["sample"] is None  # switching back cannot resurrect it
+        monitor.observe(A, A, quota.weekly_sample(42, now - 1, now))
+        assert monitor.payload(A)["sample"] is None
         assert wake.called
     assert quota.weekly_sample(True, now) is None
     assert quota.weekly_sample(float("nan"), now) is None
@@ -161,12 +274,13 @@ async def checks():
         assert not claude._quota_account()
     (ROOT / "claude" / ".credentials.json").unlink()
     assert not claude._quota_account()
-    print("PASS: quota identities, bucket isolation, login races, freshness and privacy")
+    print("PASS: quota identities, bucket isolation, login races, freshness, privacy and the kept days")
 
 
 try:
     with patch.dict(os.environ, {"CODEX_HOME": str(ROOT / "codex"),
                                  "CLAUDE_CONFIG_DIR": str(ROOT / "claude")}):
+        history_checks()
         asyncio.run(checks())
 finally:
     shutil.rmtree(ROOT)

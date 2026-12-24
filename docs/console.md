@@ -230,6 +230,13 @@ Wording: the machine a session runs on is a "backend" (the WebUI process is the
 that ended today the one exception (`turnStamp`). Form failures stay
 inline in `.form-error` with the submit button busy, never a toast.
 
+A tooltip is the one `tips` bubble. Assign `title` for words, `tips.live` for
+words read while it shows, and `tips.drawn(anchor, label, read)` for a card
+that lays itself out: `label` is the anchor's `aria-label`, and `read`, called
+only once the card is wanted, gives `{text, build}`. The text says the same in
+words and must change whenever the drawing does, because only that rebuilds the
+card. Nothing in the bubble can be pressed, and a touch does not open it.
+
 ## Taking the caret
 
 A pane coming onto the screen takes the caret into its text field only where

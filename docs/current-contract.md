@@ -93,6 +93,13 @@ still contain a value written before that release.
   shape. Existing ledgers require manual preparation for format 2 before
   upgrade; older ledger formats in snapshot archives are also refused. A new
   node has no records. See [Token usage](token-usage.md).
+- `quota_history.<provider>.<bucket>.<account key>` records are exact
+  `{format: 1, runs}` traces of a weekly allowance: each run `[first_at,
+  last_at, used_percent, resets_at]` in whole seconds and percent, in order,
+  `resets_at` null when unknown. Startup and backup validation reject any other
+  shape. They need no preparation: a node has none until its first reading.
+  `usage_monitor.history` carries them, additive under
+  `account-quota-history-v1`. See [Shared usage](shared-usage.md).
 - Scheduled prompts are meta records only, so no `config.json` changes. On the
   controller, `schedule.<id>` is the exact settings-and-timing record and
   `schedule_runs.<id>` the exact bounded run history; on every node,

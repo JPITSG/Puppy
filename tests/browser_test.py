@@ -6261,21 +6261,9 @@ console.log(JSON.stringify({remoteCount,afterRemote,localCount,closed,
 def check_quota_math(ui_source: str) -> None:
     """The footer selects the all-model week without guessing from its value
     or allowing a currently-binding model-specific window to take its place."""
-    def extract(start):
-        i = ui_source.index(start)
-        b = ui_source.index("{", i)
-        depth = 0
-        for j in range(b, len(ui_source)):
-            if ui_source[j] == "{":
-                depth += 1
-            elif ui_source[j] == "}":
-                depth -= 1
-                if depth == 0:
-                    return ui_source[i:j + 1]
-        raise AssertionError("unbalanced " + start)
-    script = (extract("\nfunction weeklyQuotaSample(") +
-              extract("\nfunction weeklyQuotaLeft(") +
-              extract("\nfunction quotaTitle(") + """
+    script = (ui_source[ui_source.index("\nconst QUOTA_LOW_PERCENT ="):
+                        ui_source.index("\nconst TIMEOUT_FIELDS =")] + """
+const hostDuration = seconds => seconds + "s";
 const fmtDateTime = epoch => String(epoch);
 const claude = {rateLimitType: "seven_day_overage_included", utilization: 0.94,
   unifiedWindows: {five_hour: {utilization: 0.26}, seven_day: {utilization: 0.52},

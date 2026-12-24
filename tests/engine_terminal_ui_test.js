@@ -47,7 +47,7 @@ const context = vm.createContext({
   backendPoolable: bid => state.remoteOk[bid] === true,
   remoteAvailabilityTitle: () => "available",
   remoteStoppingMessage: () => "",
-  sharedWeeklyQuotas: () => new Map(),
+  sharedWeeklyQuotas: () => new Map(), sharedQuotaReadings: () => new Map(),
   sharedQuotaObservations: new Map(),
   sortNodeGroups: groups => groups,
   wireNodeGroupDropZone() {}, wireNodeGroupDrag() {}, wireDisclosureSurface() {},

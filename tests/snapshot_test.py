@@ -521,6 +521,11 @@ async def main() -> None:
                 "SELECT key,value FROM meta WHERE key GLOB ?", (token_usage.PREFIX + "*",))}
         saved_usage = usage_records()
         assert list(saved_usage) == ["token_usage.2026-09-21"], saved_usage
+        # And what the weekly allowance read over the last days.
+        quota_key = "quota_history.provider-x.week." + "a" * 64
+        saved_quota = {"format": 1, "runs": [[1789992000, 1789995600, 12, 1790500000],
+                                             [1789999200, 1789999200, 13, None]]}
+        db.meta_set(quota_key, saved_quota)
         # And the schedules: their settings, run history and the mark one of
         # the run sessions carries.
         saved_schedule = schedules.normalize_settings({
@@ -685,6 +690,15 @@ async def main() -> None:
             lambda: snapshots._validate_database(invalid_usage_db),
             "token usage ledger")
         invalid_usage_db.unlink()
+        invalid_quota_db = TEST_ROOT / "invalid-quota.db"
+        db.backup_to(str(invalid_quota_db))
+        with sqlite3.connect(str(invalid_quota_db)) as invalid:
+            invalid.execute("UPDATE meta SET value='{\"format\":1,\"runs\":[]}' WHERE key=?",
+                            (quota_key,))
+        invalid.close()
+        expect_snapshot_error(lambda: snapshots._validate_database(invalid_quota_db),
+                              "weekly allowance history")
+        invalid_quota_db.unlink()
         invalid_schedule_db = TEST_ROOT / "invalid-schedule.db"
         db.backup_to(str(invalid_schedule_db))
         invalid_schedule_connection = sqlite3.connect(str(invalid_schedule_db))
@@ -947,6 +961,7 @@ async def main() -> None:
         token_usage.store([["turn:{}:8".format(linked_id), 1790078400.0, linked_id, "turn",
                             "claude", "", 1, 1, 0, 0, 0]])
         assert list(usage_records()) == ["token_usage.2026-09-21", "token_usage.2026-09-22"]
+        db.meta_set(quota_key, {"format": 1, "runs": [[1790078400, 1790078400, 90, None]]})
         db.execute("DELETE FROM meta WHERE key=?", (notices.META_KEY,))
         assert notices.payload()["items"] == []
         (Path(mirror_cwd) / "newer-cache.txt").write_text(
@@ -1261,6 +1276,7 @@ async def main() -> None:
         for field, text in saved_policies.items():
             assert system_prompts.meta_prompt(field) == text
         assert usage_records() == saved_usage, "the ledger comes back as recorded, and only it"
+        assert db.meta_get(quota_key) == saved_quota
         assert backup_schedule._load() == saved_backups, "the daily backup settings come back as recorded"
         restored_schedule = schedules._load("a1b2c3d4e5f6")
         assert {key: value for key, value in restored_schedule.items() if key != "next_at"} == \

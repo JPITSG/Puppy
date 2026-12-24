@@ -3856,6 +3856,40 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
   -webkit-backdrop-filter:blur(12px) saturate(1.35);
   backdrop-filter:blur(12px) saturate(1.35);
 }
+/* A drawn card lays itself out: the bubble gives it the material and the air. */
+.tip-card.drawn{padding:10px 12px 11px;white-space:normal}
+
+/* the weekly allowance over the footer's percentage */
+.quota-card{width:266px;font-size:var(--fs-xs);line-height:1.35;color:var(--txt2)}
+.quota-head,.quota-main,.quota-days-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.quota-name{display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);font-weight:600;color:var(--txt)}
+.quota-kicker{font-size:var(--fs-2xs);text-transform:uppercase;letter-spacing:.09em;color:var(--txt3)}
+.quota-main{margin-top:5px}
+.quota-figure{font-size:var(--fs-4xl);font-weight:600;line-height:1.15;color:var(--txt)}
+.quota-figure.low{color:var(--err)}
+.quota-unit{margin-left:5px;font-size:var(--fs-sm);font-weight:400;color:var(--txt2)}
+.quota-days-head{margin-top:10px;padding-top:9px;border-top:1px solid var(--line)}
+.quota-chart{
+  display:block;box-sizing:content-box;width:266px;height:60px;margin:6px -1px 0;overflow:visible;
+  border:1px solid var(--line);border-radius:var(--r-xs);background:var(--hov-soft);color:var(--acc2);
+}
+.quota-grid{fill:none;stroke:var(--line);stroke-width:1;shape-rendering:crispEdges}
+.quota-area{fill:currentColor;opacity:.12}
+.quota-line{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+.quota-line.rise,.quota-line.guess{opacity:.45}
+.quota-now{fill:currentColor;stroke:var(--panel);stroke-width:2}
+.quota-days{display:grid;grid-template-columns:repeat(7,1fr);margin-top:4px;text-align:center}
+.quota-days>span{display:flex;flex-direction:column;min-width:0;white-space:nowrap}
+.quota-day{font-size:var(--fs-2xs);color:var(--txt3)}
+.quota-use{font:var(--fs-2xs)/1.35 var(--mono)}
+.quota-days .today .quota-day{color:var(--txt2)}
+.quota-days .today .quota-use{color:var(--txt)}
+.quota-facts{
+  display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin-top:9px;padding-top:8px;
+  border-top:1px solid var(--line);color:var(--txt3);
+}
+.quota-fact{text-align:right;color:var(--txt2);overflow-wrap:anywhere}
+
 #tip[data-side="bottom"] .tip-card{transform-origin:50% 0;animation:tip-in-b .16s var(--ease)}
 #tip[data-side="top"] .tip-card{transform-origin:50% 100%;animation:tip-in-t .16s var(--ease)}
 #tip.glide .tip-card{animation:none}

@@ -10590,7 +10590,7 @@ async def quota_checks(instance):
             state.engCache={999:[make(44,now-10)]}; state.remoteOk={999:true};
             renderFootEngines();
             const shared=[...document.querySelectorAll('.st-quota')].map(e=>e.textContent);
-            const titles=[...document.querySelectorAll('.st-quota')].map(e=>e.title);
+            const titles=[...document.querySelectorAll('.st-quota')].map(e=>e.getAttribute('aria-label'));
             state.engCache[999][0].usage_monitor.account='c'.repeat(64);
             state.engCache[999][0].usage_monitor.sample=null;
             renderFootEngines();
@@ -10604,6 +10604,147 @@ async def quota_checks(instance):
     assert all("reading from Workshop" in title for title in result["titles"]), result
     assert result["after"] == ["56% wk"], result
     print("PASS: real footer shares only matching accounts and retains the newest observation", flush=True)
+
+
+# An invented week and a half of one allowance: used up a little every daytime
+# hour, renewed two days ago at noon, and nothing kept by the older node.
+QUOTA_DEMO = """(() => {
+    const now=Math.floor(Date.now()/1000), day=new Date(); day.setHours(12,0,0,0);
+    const noon=back=>{const d=new Date(day); d.setDate(d.getDate()-back); return d.getTime()/1000;};
+    const renewed=noon(2), runs=[]; let used=20, fresh=false;
+    for (let at=noon(7); at<now; at+=3600) {
+        const hour=new Date(at*1000).getHours();
+        if (!fresh && at>=renewed) { fresh=true; used=0; }
+        if (hour>=9 && hour<21) used+=1;
+        const last=runs[runs.length-1], resets=fresh?renewed+604800:renewed;
+        if (last && last[2]===used && last[3]===resets) last[1]=at;
+        else runs.push([at,at,used,resets]);
+    }
+    const make=(key,label,account,history,used,at)=>({key,label,installed:true,auth:'ok',
+        update_available:false,usage_monitor:{version:1,provider:'demo',account:account.repeat(64),
+        bucket:key,window_minutes:10080,sample:{used_percent:used,observed_at:at,
+        resets_at:renewed+604800},...(history?{history}:{})}});
+    const demo={engines:[make('codex','Codex','b',runs,used,now-90)],
+        backends:[{id:999,name:'Workshop',capabilities:['account-quota-v1','account-quota-history-v1']},
+                  {id:998,name:'Old laptop',capabilities:['account-quota-v1']}],
+        engCache:{999:[make('claude','Claude','c',[[now-90000,now-80000,70,renewed+604800]],81,now-3600)],
+                  998:[make('codex','Codex','d',null,30,now-60)]},
+        remoteOk:{999:true,998:true}};
+    window.quotaSaved=window.quotaSaved||Object.fromEntries(Object.keys(demo).map(k=>[k,state[k]]));
+    // the live stream keeps publishing this instance's own engines meanwhile
+    for (const [k,v] of Object.entries(demo)) Object.defineProperty(state,k,
+        {configurable:true,get:()=>JSON.parse(JSON.stringify(v)),set(){}});
+    renderFootEngines();
+    return used;
+})()"""
+
+
+async def quota_card_checks(instance):
+    """The card over the footer's weekly percentage, hovered with a real pointer."""
+    shots = os.environ.get("QUOTA_SHOT")
+
+    async def pointer(x, y):
+        await instance.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y},
+                            session=instance.page_session)
+
+    async def hover(index):
+        spot = await evaluate(instance, """(()=>{const q=document.querySelectorAll('.st-quota')[%d];
+            q.scrollIntoView({block:'nearest'}); const r=q.getBoundingClientRect();
+            return {x:r.left+r.width/2,y:r.top+r.height/2};})()""" % index)
+        await pointer(spot["x"], spot["y"])
+        await until(instance, """(()=>{const tip=document.querySelector('#tip:not([hidden]):not(.out)'),
+            q=document.querySelectorAll('.st-quota')[%d]; return !!tip && !!tip.querySelector('.quota-card') &&
+            q.textContent.startsWith(tip.querySelector('.quota-figure').firstChild.data);})()""" % index)
+        await asyncio.sleep(.35)
+
+    measure = """(()=>{
+        const tip=document.querySelector('#tip'), card=tip.querySelector('.quota-card');
+        const box=card.getBoundingClientRect(), outer=tip.getBoundingClientRect();
+        const svg=card.querySelector('.quota-chart'), plot=svg&&svg.getBoundingClientRect();
+        const ink=[...card.querySelectorAll('span')].filter(n=>n.childNodes.length===1&&n.firstChild.nodeType===3);
+        return {text:card.innerText, width:box.width, height:box.height,
+            inside:outer.left>=0&&outer.top>=0&&outer.right<=innerWidth&&outer.bottom<=innerHeight,
+            cut:ink.filter(n=>n.scrollWidth>n.clientWidth+1&&n.clientWidth).map(n=>n.textContent),
+            spill:ink.filter(n=>{const r=n.getBoundingClientRect();
+                return r.left<box.left-1||r.right>box.right+1;}).map(n=>n.textContent),
+            low:!!card.querySelector('.quota-figure.low'),
+            use:[...card.querySelectorAll('.quota-use')].map(n=>n.textContent),
+            // each day's words stand under its own column of the plot
+            columns:plot?[...card.querySelectorAll('.quota-days>span')].map((n,i)=>{
+                const r=n.getBoundingClientRect(); return Math.abs((r.left+r.right)/2-
+                    (plot.left+1+(plot.width-2)*(i+.5)/7));}):[],
+            now:plot?(()=>{const r=card.querySelector('.quota-now').getBoundingClientRect();
+                return {x:(r.left+r.right)/2-plot.left-1,y:(r.top+r.bottom)/2-plot.top-1};})():null,
+            rises:card.querySelectorAll('.quota-line.rise').length,
+            guesses:card.querySelectorAll('.quota-line.guess').length,
+            fill:[getComputedStyle(card.querySelector('.quota-figure')).color,
+                  getComputedStyle(tip.querySelector('.tip-card')).backgroundColor]};
+    })()"""
+    try:
+        used = await evaluate(instance, QUOTA_DEMO)
+        for theme in ("dark", "light"):
+            await evaluate(instance, "applyTheme(" + json.dumps(theme) + "); true")
+            await pointer(900, 60)
+            await until(instance, "!document.querySelector('#tip:not([hidden])')")
+            await hover(0)
+            first = await evaluate(instance, measure)
+            assert first["inside"] and not first["cut"] and not first["spill"], first
+            assert "{}%left".format(100 - used) in first["text"].replace("\n", "").replace(" ", ""), first
+            assert "{}% used".format(used) in first["text"] and "used a day" in first["text"], first
+            assert len(first["use"]) == 7 and all(text[:-1].isdigit() for text in first["use"]), first
+            # whole daytimes on both sides of the renewal
+            assert first["use"][1:4] == ["12%"] * 3 and first["use"][5] == "12%", first
+            assert max(first["columns"]) < 1, first
+            assert first["rises"] == 1 and first["guesses"] == 0 and not first["low"], first
+            # today's reading: in the last column, at what is left
+            assert 266 * 6 / 7 - 1 <= first["now"]["x"] <= 267, first
+            assert abs(first["now"]["y"] - (3 + used / 100 * 54)) < 1, first
+            if shots:
+                await quota_shot(instance, shots, theme + "-0")
+            # The footer redraws all the time: the card under the pointer stays
+            # the same element until its reading changes.
+            kept = await evaluate(instance, """(async()=>{const card=document.querySelector('.quota-card');
+                for (let i=0;i<4;i++) { renderFootEngines(); await new Promise(r=>setTimeout(r,170)); }
+                return card===document.querySelector('#tip:not([hidden]) .quota-card');})()""")
+            assert kept is True
+            # A low allowance is red, a stretch nobody read is marked as spread out.
+            await hover(1)
+            low = await evaluate(instance, measure)
+            assert low["low"] and low["guesses"] >= 1 and any("~" in text for text in low["use"]), low
+            assert low["width"] == first["width"] and not low["cut"] and not low["spill"], low
+            if shots:
+                await quota_shot(instance, shots, theme + "-1")
+            # An older node: the same card without the days.
+            await hover(2)
+            old = await evaluate(instance, measure)
+            assert old["now"] is None and "Last 7 days" not in old["text"] and "Old laptop" in old["text"], old
+            assert old["width"] == first["width"] and old["height"] < first["height"], old
+            if shots:
+                await quota_shot(instance, shots, theme + "-2")
+            # The next plain tooltip is words again, in the bubble's own size.
+            plain = await evaluate(instance, """(()=>{const n=[...document.querySelectorAll('[title],[data-tip]:not(.st-quota)')].find(n=>
+                    n.offsetParent&&(n.title||n.dataset.tip)&&n.getBoundingClientRect().top<200);
+                const r=n.getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2};})()""")
+            await pointer(plain["x"], plain["y"])
+            await until(instance, "(()=>{const c=document.querySelector('#tip:not([hidden]) .tip-card');"
+                                  "return !!c&&!c.classList.contains('drawn')&&!c.querySelector('.quota-card')&&"
+                                  "!!c.textContent;})()")
+    finally:
+        await pointer(900, 60)
+        await evaluate(instance, """(()=>{ for (const [k,v] of Object.entries(window.quotaSaved||{}))
+            Object.defineProperty(state,k,{configurable:true,enumerable:true,writable:true,value:v});
+            delete window.quotaSaved; sharedQuotaObservations.clear(); applyTheme('dark');
+            renderFootEngines(); return true; })()""")
+    print("PASS: weekly allowance card - words, days and line agree in both themes, still while the "
+          "footer redraws, low and unread stretches marked, older nodes without days", flush=True)
+
+
+async def quota_shot(instance, folder, name):
+    clip = await evaluate(instance, "(()=>{const r=document.querySelector('#tip').getBoundingClientRect();"
+                                    "return {x:r.left-8,y:r.top-8,width:r.width+16,height:r.height+16,scale:3};})()")
+    data = await instance.call("Page.captureScreenshot", {"format": "png", "clip": clip},
+                               session=instance.page_session)
+    Path(folder, "quota-{}.png".format(name)).write_bytes(base64.b64decode(data["data"]))
 
 
 async def session_activity_checks(a, b):
@@ -14537,6 +14678,10 @@ async def main(args):
                 await background_task_checks(instances[0])
                 await background_task_list_checks(instances[0])
                 return
+            if args.quota_only:
+                await quota_checks(instances[0])
+                await quota_card_checks(instances[0])
+                return
             if args.host_panel_only:
                 await host_panel_checks(instances[0], args.screenshots)
                 return
@@ -14666,6 +14811,7 @@ async def main(args):
             await session_activity_checks(*instances)
             await tool_clock_checks(instances[0], args.screenshots)
             await quota_checks(instances[0])
+            await quota_card_checks(instances[0])
             await engine_activity_checks(instances[0])
             await model_alias_checks(instances[0])
             await context_window_checks(instances[0])
@@ -14728,6 +14874,7 @@ if __name__ == "__main__":
     parser.add_argument("--engine-stars-only", action="store_true")
     parser.add_argument("--notices-only", action="store_true")
     parser.add_argument("--host-panel-only", action="store_true")
+    parser.add_argument("--quota-only", action="store_true")
     parser.add_argument("--browser-drag-only", action="store_true")
     parser.add_argument("--browser-size-only", action="store_true")
     parser.add_argument("--browser-webgl-only", action="store_true")

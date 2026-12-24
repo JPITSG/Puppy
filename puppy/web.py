@@ -18,7 +18,7 @@ from aiohttp import WSMsgType, web
 from puppy import (__version__, agent_notes, assets, auth, backends, backup_schedule, bind_verify, browser, compression,
                    cli_auto_upgrade, cli_releases,
                    cli_upgrade, config, db, engine_defaults, host_metrics, listener_handoff, notices, notify, operations,
-                   places, project_move, prompt_index, spelling, token_usage,
+                   places, project_move, prompt_index, quota, spelling, token_usage,
                    live_websockets, localization, protocol, runner, schedules, search, session_git,
                    previews, shared_files,
                    snapshots, session_titles, spawn_exec,
@@ -2359,6 +2359,7 @@ def register_execution_api(app: web.Application, include_terminal: bool = True) 
     operations.register(app)
     host_metrics.register(app)
     token_usage.register(app)
+    quota.register(app)
     cli_releases.register(app)
     cli_auto_upgrade.register(app)
     system_prompts.register(app)

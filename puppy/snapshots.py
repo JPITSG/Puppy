@@ -1244,6 +1244,12 @@ def _validate_database(path: Path):
         except ValueError as exc:
             raise SnapshotError(
                 "snapshot database contains an invalid token usage ledger") from exc
+        from puppy import quota
+        try:
+            quota.validate_persisted(connection)
+        except ValueError as exc:
+            raise SnapshotError(
+                "snapshot database contains an invalid weekly allowance history") from exc
         from puppy import backup_schedule
         try:
             backup_schedule.validate_persisted(connection)

@@ -20,6 +20,8 @@ PROJECT_MOVE_CAPABILITY = "project-move"
 USAGE_REFRESH_CAPABILITY = "engine-usage-refresh"
 MANUAL_USAGE_REFRESH_CAPABILITY = "engine-usage-refresh-manual"
 SHARED_USAGE_CAPABILITY = "account-quota-v1"
+# The same monitor carries what its account read over the last days.
+USAGE_HISTORY_CAPABILITY = "account-quota-history-v1"
 # Turn-bound read-only engine tools. A controller that also supports the
 # tools offers fleet reads on its authenticated session-links socket.
 ENGINES_AGENT_CAPABILITY = "engine-inspection-v1"
@@ -424,6 +426,7 @@ BASE_CAPABILITIES = (
     USAGE_REFRESH_CAPABILITY,
     MANUAL_USAGE_REFRESH_CAPABILITY,
     SHARED_USAGE_CAPABILITY,
+    USAGE_HISTORY_CAPABILITY,
     ENGINES_AGENT_CAPABILITY,
     ENGINE_UPGRADE_CAPABILITY,
     BROWSER_CAPABILITY,

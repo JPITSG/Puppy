@@ -1374,9 +1374,15 @@ for yours. See [worker threads](docs/worker-pools.md).
   that backend. Claude and Codex entries with
   verified matching provider, user, account/workspace and quota bucket share
   the newest percentage across
-  connected backends. The tooltip identifies the reading's backend, time and
-  reset. Other accounts and model-specific allowances stay separate; engine
-  readiness and upgrade status remain per backend. See [shared usage](docs/shared-usage.md)
+  connected backends. Hovering the percentage opens a card with what is left and
+  used, when it resets, which backend reported it and when, and the last seven
+  days: a line of what was left, rising where a new week began, what each day
+  used and the average a day (`~` marks a day whose readings lie so far apart
+  that the use between them is spread evenly). Each backend keeps the readings
+  its own engines reported, for eight days, and they are part of its backup; the
+  line joins those of every connected backend on the same account. Other
+  accounts and model-specific allowances stay separate; engine readiness and
+  upgrade status remain per backend. See [shared usage](docs/shared-usage.md)
   for identity requirements and freshness rules.
 - **Host activity.** The CPU reading in the footer's corner (a bare
   percentage beside the connection dot, which pulses red while the console has
@@ -1850,6 +1856,8 @@ node tests/engine_messages_ui_test.js # readable notices, reset clocks, safe tex
 python3 tests/notices_test.py        # the notification history record, routes and stream topic
 node tests/spellcheck_ui_test.js     # the bundled dictionary, its marks and autocorrect
 python3 tests/spelling_test.py       # the added words: the record, the learning rule, routes and stream topic
+python3 tests/quota_test.py          # weekly allowances: whose reading it is, freshness and the kept days
+node tests/quota_ui_test.js          # the shared percentage and its last seven days
 node tests/token_usage_ui_test.js    # the Token usage sheet: nodes asked, sums, columns, colours, readout
 python3 tests/schedules_test.py      # scheduled prompts: timing, shapes, runs through the runner, both runtimes
 node tests/schedules_ui_test.js      # the Schedules sheet, a schedule's history and the editor

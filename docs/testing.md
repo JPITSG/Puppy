@@ -871,6 +871,17 @@ response cap. It reaches no real network and spends no quota.
 
 ## Account usage
 
+`python3 tests/quota_test.py` covers whose weekly reading it is (identities,
+buckets, login changes, delayed reads) and the readings kept over days: when a
+stretch grows or a new one starts, a new week, restarts, the bounds, a failed
+write and the exact record refused rather than repaired. `node
+tests/quota_ui_test.js` covers the shared percentage and the seven days drawn
+from it: joined nodes, a renewal counted once, late figures, readings far apart
+and the average. `python3 tests/console_browser_test.py --quota-only` hovers the
+card with a real pointer in both themes: figures, days and line agree, nothing
+is cut, the footer's redraws leave it standing, and an older node's card has no
+days (`QUOTA_SHOT=<dir>` saves what it looks like). No engine, network or quota.
+
 `python3 tests/usage_refresh_test.py` uses a fake app-server process to exercise
 interval persistence, coalescing, account snapshots, failures, and compatibility
 without invoking a real engine or spending subscription quota.

@@ -6,7 +6,8 @@ Changing machines or models does not create another allowance. Models with
 separate allowances must not contribute to the all-model weekly figure.
 Only percentages and their observation/reset information are shared. Engine
 readiness, sign-in state, installed versions and upgrades remain node-owned.
-The tooltip names the backend that supplied the selected observation.
+The card over the percentage names the backend that supplied the selected
+observation.
 
 ## Identity and bucket proof
 
@@ -44,7 +45,8 @@ Each driver captures identity before a turn/read and checks it again when an
 observation arrives. A login change clears that node's in-memory monitor; an
 old process cannot label its result with the new account. No old database or
 rollout reading is retroactively bound to the current login. A restart requires
-a fresh observation or a verified matching connected peer.
+a fresh observation or a verified matching connected peer: the kept readings
+below draw the last days and never supply the percentage.
 
 Selection uses observation time, never packet arrival order or the largest
 percentage. Account reads are dated at request start so a slow read cannot
@@ -64,13 +66,54 @@ contribute them to other accounts. An unidentified bucket does not supply a
 shared weekly percentage.
 
 Polling intervals and the manual refresh control remain per backend. This
-feature adds no model calls, database/config format changes or durable cache;
-snapshot export/import is unchanged. Account keys and observations are rebuilt
+feature adds no model calls. Account keys and the shown observation are rebuilt
 from the current login and fresh engine data after restart.
+
+## The last seven days
+
+`quota.History` keeps what an account's bucket read, one optional meta record
+per provider, bucket and account key:
+`quota_history.<provider>.<bucket>.<account>` = `{format: 1, runs: [[first_at,
+last_at, used_percent, resets_at|null], ...]}`. A run is a stretch that read the
+same whole percent, in Unix seconds. Only the account key names it, so a login
+without a proven identity keeps nothing.
+
+- An observation joins the last run or starts a new one; there is no polling
+  for it. A step back of up to two points is another turn's older figure and
+  changes nothing; a bigger one, any rise and a new week start a run. A new week
+  is recognized by its reset time (one week after its start), which has to lie
+  after the last reading and more than an hour from the one before it: the same
+  reset is named a few seconds apart, and an untouched allowance's moves with
+  the clock.
+- A new run is stored at once, a longer one every 15 minutes, eight days and
+  512 runs at most. Failing to store costs the trace, never the reading.
+- Start-up and backup validation refuse a malformed record; start-up deletes one
+  whose newest reading is older than eight days. The records are part of the
+  node's backup.
+- The monitor carries the runs as `history`, additive under
+  `account-quota-history-v1`. A node without it still shares its percentage.
+
+The console joins the runs of every connected node with the same account key
+(`sharedQuotaReadings`) with the shown observation, and `quotaCurve` draws one
+line of what was left. An allowance starts full one week before the reset it
+announces, so the line rises there and use counts on both sides of it. Use
+between two readings more than six hours apart (over two points) is spread
+evenly: that stretch is drawn faint and its days are marked `~`. Days are the
+viewer's own calendar days, a day before the first reading shows a dash, and the
+average needs a day of readings.
+
+The card is `tips.drawn`, the shared tooltip with drawn content ([the shared
+look](console.md#the-shared-look)). It has one width. The footer redraws
+constantly, so the days are worked out only when the card is wanted, and only a
+changed reading rebuilds a card that is showing.
+Without a history - an older node, no proven account - the seven days are left
+out.
 
 Tests: `python3 tests/quota_test.py`, `node tests/quota_ui_test.js`, and
 `python3 tests/usage_refresh_test.py` exercise synthetic identities, strict
-bucket matching, login changes, delayed reads and the authenticated payload.
+bucket matching, login changes, delayed reads, the kept days and the
+authenticated payload; `python3 tests/console_browser_test.py --quota-only`
+hovers the card in real Chromium.
 
 ## Engine checks by agents
 
