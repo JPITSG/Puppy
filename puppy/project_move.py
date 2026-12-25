@@ -360,7 +360,9 @@ def _copy_tree(source: str, target: str) -> None:
     _restore(source, target, root, as_root)
 
 
-def _copy(source: str, target: str) -> None:
+def copy_project(source: str, target: str) -> None:
+    """A whole project into a reserved, empty folder, flushed to disk; also
+    how a scratch workspace becomes a directory (``workspaces``)."""
     try:
         _copy_tree(source, target)
     except OSError as exc:
@@ -445,7 +447,7 @@ async def _relocate(sid: int, path: str, real: str, target: str) -> dict:
     try:
         same = await operations.to_thread(_same_filesystem, real, target)
         if not same:
-            await operations.to_thread(_copy, real, target)
+            await operations.to_thread(copy_project, real, target)
         # Last cancellable point: the files and the sessions change below.
         operations.commit()
     except BaseException:
@@ -468,7 +470,7 @@ async def _relocate(sid: int, path: str, real: str, target: str) -> dict:
         if not renamed:
             # A bind mount shares its device number but not its mount: copy.
             try:
-                await operations.to_thread(_copy, real, target)
+                await operations.to_thread(copy_project, real, target)
             except BaseException:
                 await workers.jobs.run(_discard, target)
                 raise

@@ -6538,7 +6538,7 @@ function modalMoveWorkspace(bid, session) {
       const result = await api(bid, `sessions/${session.id}/workspace/move`, {
         method: "POST", body: scratch ? { destination } : { destination, expected_cwd: from },
         operation: scratch ? "Moving scratch workspace" : "Moving project", cancelClose: close,
-        timeoutMs: scratch ? 180000 : 1800000,
+        timeoutMs: 1800000,
       });
       const view = sessionViewFor(bid, session.id);
       if (view) { view.session = result.session; view.updateHead(); }

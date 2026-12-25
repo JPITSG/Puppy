@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Scratch promotion, rollback, operation ownership and both HTTP runtimes."""
 import asyncio
+import errno
+import faulthandler
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import threading
 from unittest.mock import patch
@@ -13,7 +16,7 @@ sys.path.insert(0, str(BASE))
 from tests.scratch import private_root
 ROOT = private_root('workspace-move-')
 os.environ['PUPPY_DATA'] = str(ROOT / 'data')
-from puppy import config, db, runner, session_tasks, snapshots, workspaces
+from puppy import config, db, project_move, runner, session_tasks, snapshots, workspaces
 
 
 def create():
@@ -24,11 +27,31 @@ def create():
     (source / 'file').chmod(0o755)
     (source / 'link').symlink_to('file')
     (source / 'external').symlink_to(ROOT / 'outside')
+    os.link(source / 'file', source / 'same')
+    # what a build script leaves behind: nobody writes to the pipe, and a copy
+    # that opened it would wait there for ever
+    (source / 'build').mkdir()
+    os.mkfifo(str(source / 'build' / 'in'))
+    os.mknod(str(source / 'build' / 'server.sock'), stat.S_IFSOCK | 0o600)
+    (source / 'build' / 'zone.txt').write_text('after the pipe')
     sid = db.create_session('Scratch', 'codex', str(source), '', '', '', 'workspace-write',
                             workspace_kind='temporary')
     db.touch_session(sid, native_session_id='old-context')
     db.add_event(sid, 'assistant', {'text': 'Existing conversation'})
     return sid, source
+
+
+def whole(target):
+    """Everything the scratch folder held, each entry as what it was."""
+    assert (target / 'file').read_bytes() == b'project\x00bytes'
+    assert (target / 'file').stat().st_mode & 0o777 == 0o755
+    assert (target / 'link').is_symlink() and (target / 'external').is_symlink()
+    assert (target / '.git' / 'config').read_text() == 'git data'
+    assert (target / 'same').stat().st_ino == (target / 'file').stat().st_ino
+    assert stat.S_ISFIFO(os.lstat(target / 'build' / 'in').st_mode)
+    assert stat.S_ISSOCK(os.lstat(target / 'build' / 'server.sock').st_mode)
+    assert (target / 'build' / 'zone.txt').read_text() == 'after the pipe'
+    assert target.stat().st_mode & 0o777 == 0o700
 
 
 async def reject(sid, target):
@@ -64,7 +87,8 @@ async def main():
             await asyncio.sleep(.02)
             assert not blocked_move.done() and not target.exists()
         await blocked_move
-    with patch.object(shutil, 'copytree', side_effect=OSError('disk full')):
+    with patch.object(project_move, '_copy_file',
+                      side_effect=OSError(errno.ENOSPC, 'No space left on device')):
         await reject(sid, str(target))
     assert not target.exists() and (source / 'file').exists()
     with patch.object(db, 'touch_session', side_effect=OSError('db failure')):
@@ -105,10 +129,7 @@ async def main():
     updated = db.get_session(sid)
     assert updated['workspace_kind'] == 'directory' and not updated['native_session_id']
     assert updated['cwd'] == str(target) and not source.exists()
-    assert (target / 'file').read_bytes() == b'project\x00bytes'
-    assert (target / 'file').stat().st_mode & 0o777 == 0o755
-    assert (target / 'link').is_symlink() and (target / 'external').is_symlink()
-    assert (target / '.git' / 'config').read_text() == 'git data'
+    whole(target)
     assert not workspaces.remove_temporary(updated)
     assert target.exists()
     assert db.query_one("SELECT id FROM events WHERE session_id=? AND kind='assistant'", (sid,))
@@ -139,15 +160,17 @@ async def main():
             result = await response.json()
             assert result['session']['workspace_kind'] == 'directory'
             assert result['session']['cwd'] == str(target)
+            whole(target)
             response = await client.delete('/api/sessions/{}'.format(sid))
             assert response.status == 200, await response.text()
             assert (target / 'file').exists()
         finally:
             await client.close()
-    print('PASS: move preservation, rollback, validation, cancellation, shared guards and both runtimes')
+    print('PASS: move preservation, pipes and sockets included, rollback, validation, cancellation, shared guards and both runtimes')
 
 
 if __name__ == '__main__':
+    faulthandler.dump_traceback_later(60, exit=True)   # a copy that waits fails, not hangs
     try:
         asyncio.run(main())
     finally:

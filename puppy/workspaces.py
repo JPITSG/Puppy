@@ -185,10 +185,15 @@ def reset_session(session: dict) -> dict:
 
 
 def _copy_to_directory(source: Path, destination: Path) -> None:
-    """Reserve an unused destination; leave the original intact until DB commit."""
+    """Reserve an unused destination; leave the original intact until DB commit.
+
+    The copy is the one a project move makes: it goes by what each entry is
+    and recreates pipes and sockets. Opened like a file, a named pipe waits
+    for somebody to write to it, for ever and past any Cancel."""
+    from puppy import project_move
     destination.mkdir(mode=0o700)  # Exclusive: never merge with existing files.
     try:
-        shutil.copytree(str(source), str(destination), symlinks=True, dirs_exist_ok=True, copy_function=operations.copy2)
+        project_move.copy_project(str(source), str(destination))
     except BaseException:
         shutil.rmtree(str(destination))
         raise

@@ -13,8 +13,11 @@ must keep managed copies independent even when data lives inside Main's project.
 
 Scratch promotion is `workspace-move`, POST `sessions/{sid}/workspace/move`:
 copy to an unused directory outside data, commit the existing session as
-`directory`, then reclaim the strictly validated source. Preserve symlinks
-without following them. Use the shared session/task operation locks and durable
+`directory`, then reclaim the strictly validated source. The copy is a project
+move's own (`project_move.copy_project`, below): symlinks are copied and never
+followed, and named pipes and sockets are recreated and never opened - a pipe
+nobody writes to would hold the copy, its locks and every later move for ever,
+out of Cancel's reach. Use the shared session/task operation locks and durable
 ownership; queued turns must re-read the session after waiting. Keep the
 transcript and start fresh native context with a handoff.
 

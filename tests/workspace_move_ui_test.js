@@ -97,6 +97,7 @@ const submit = async (value) => {
   assert.equal(calls[1].route, 'sessions/4/workspace/move');
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1].options.body)), {destination: '/projects/harbor'});
   assert.equal(calls[1].options.operation, 'Moving scratch workspace');
+  assert.equal(calls[1].options.timeoutMs, 1800000);   // a large project takes its time
   assert.equal(dialog.isConnected, false);
   assert.deepEqual(notices[0], {message: 'Studio: Project moved to /projects/harbor', tone: 'ok', ms: undefined});
   console.log('PASS: scratch move capability gates, dialog, retry, busy state and backend routing');
