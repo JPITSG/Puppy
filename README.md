@@ -1172,7 +1172,9 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   its start and its end and says how to read it whole. Read as messages, a
   tool call shows its tool and arguments and a turn's end says how it ended,
   and a search hit opens with the messages either side of it in one read;
-  looking for a session by name matches every word given, in any order.
+  looking for a session by name matches every word given, in any order. One
+  search covers all the chosen sessions at once and lists the ones that match,
+  the best first.
   **All sessions** means
   every session but the one you are typing in. The sessions you mention stay
   the agent's boundary in later messages too, until you mention others: its
@@ -1315,7 +1317,10 @@ by name, or how many sessions are chosen. Chosen sessions stay in this page's
 history but are not kept across a reload. Opening a hit lands on that exact message
 with a window of history around it. A search that takes longer than 8 seconds
 is stopped and says so, and the searches agents run never take the places kept
-for yours. See [worker threads](docs/worker-pools.md).
+for yours. The index behind it is made from your conversations and belongs to
+the backend that holds them: when an update changes its shape it builds itself
+again in the background, the session used last first, and the Search tab says
+while it is still building. See [worker threads](docs/worker-pools.md).
 
 ### Never lose your place
 

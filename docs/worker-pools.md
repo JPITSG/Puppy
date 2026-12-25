@@ -87,6 +87,11 @@ A search's cost is decided by whoever words it, and agents run many at once.
   connection's own memory; totals, each session's page and the groups are read
   from there, and excerpts are made for the rows that are shown. Searching
   fifty sessions costs what searching one does.
+- **A match is looked up without its text.** Which session and message it is
+  says its id, and its kind and time lie in a small table of their own, so a
+  common word never reads the texts of all its matches from the disk; only the
+  excerpts that are shown do. A search of one session reads that session's range
+  of ids alone. See [the index](session-search.md#how-it-works).
 - **Short words are whole words.** A bare word finds the words that begin with
   it, except one- and two-letter words (Latin letters and digits), which match
   whole: as a prefix, a single letter is a large part of every word there is.

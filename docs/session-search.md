@@ -11,6 +11,32 @@ from the events table; excluded from snapshots like mirrors) fed by
 /api/search` from `register_execution_api` behind the additive `session-search`
 capability.
 
+The index is laid out for a search that finds it cold, on the disk and not in
+memory:
+
+- **A document's id is its session and seq in one number** (`doc_id`, the seq in
+  the low `SEQ_BITS`), so a session's documents are one range of ids and lie side
+  by side in every table. A search held to one session, which is what agents
+  mostly ask for, gives FTS5 that range (`_condition`); one held to several
+  drops every other match by its id, before anything is looked up. The answer's
+  session and seq come out of the id.
+- **The texts lie apart** from what a search asks about every match: `docs` has a
+  document's kind and time in a row of some twenty bytes, `texts` its text under
+  the same id, which `docs_fts` is external-content over. A common word matches
+  tens of thousands of documents and `_hits_sql` looks each one up in `docs`; with
+  the text in the same row those look-ups would read most of the file. Only the
+  excerpts that are shown open a text. `_add_doc` and `_drop_docs` alone write
+  the two tables.
+- **The pages are large** (`PAGE_BYTES`). The tables grow side by side, so each
+  one's pages lie scattered over the file and a cold search waits for them one by
+  one; larger pages are fewer.
+
+A change of shape is a new `SCHEMA_VERSION`: the file is deleted and built again
+in the background at the next start, the session used last first. Until the
+first full pass is through (`complete()`) an answer says it is `partial`, which
+the Search tab words as "an index is still building" and the session tools as a
+`note`.
+
 ### What a search may cost
 
 What a search costs is up to whoever words it, so `_run(lane, ...)` is the only
@@ -31,8 +57,8 @@ takes none), and the writer is `workers.index`'s one thread.
 `_hits_sql` uses `CROSS JOIN` to run the full-text match first. With a session
 filter and no statistics, SQLite could otherwise repeat that match for every
 row in a session. `query_sessions` calls `_collect` once for all the sessions
-in the request and builds excerpts only for the rows shown. Bare words match
-prefixes by default. To avoid scanning large parts of the index,
+in the request, orders those with a match by their best one, and builds excerpts
+only for the rows shown. Bare words match prefixes by default. To avoid scanning large parts of the index,
 `_matches_prefixes` limits one- and two-character words that normalize to
 ASCII to whole-word matches.
 

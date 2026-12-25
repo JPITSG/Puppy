@@ -345,6 +345,13 @@ still contain a value written before that release.
 - Since v1.0.663 agents show what they build through previews
   (`session-previews`, above) instead of web servers of their own on the
   network.
+- Since v1.0.709 a node answers the session tools' `search` for all the
+  sessions it is asked about at once: `results` are those with a match, best
+  first, `session_offset` and `session_limit` page through these, `searched`
+  equals `selected`, the additive `matched` counts them, and an additive `note`
+  says that the node's index is still being built. An older node pages through
+  the sessions in the order given, and `next_session_offset` followed until null
+  covers both. The search index has a new shape and builds itself again once.
 - Since v1.0.662 the agent's session `search` results carry excerpts without
   the console's `\u0001`/`\u0002` highlight marks (`session_links.for_agent`;
   the console's own search keeps them for `<mark>`), and the Codex driver no

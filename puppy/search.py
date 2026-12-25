@@ -22,6 +22,10 @@ sessions it names. Every search runs under a ``Job``: past its deadline, or
 once nobody waits for its answer, it stops within a fraction of a second. And
 a lane admits a few at a time - the console's and the agents' apart, one turn
 never more than its share - while the rest wait on the event loop.
+
+The texts are kept apart from what a search asks about every match - which
+session, message, kind and time it is - so only the few excerpts that are
+shown ever read a text from the disk.
 """
 from __future__ import annotations
 
@@ -50,23 +54,36 @@ INDEX_PATH = os.path.join(INDEX_DIR, "index.db")
 
 # Bumping this abandons every existing index file at startup (fresh rebuild),
 # which is the entire upgrade story for this cache.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # One searchable document per transcript event (seq >= 1), plus one synthetic
 # "title" document per session (seq 0) carrying its name and location so the
-# advanced search can find sessions by what the sidebar shows. The FTS table
-# is external-content over ``docs``; the triggers are the only writers allowed
-# to touch ``docs_fts`` besides the 'delete' commands they issue themselves.
+# advanced search can find sessions by what the sidebar shows. A document's id
+# is its session and seq in one number (``doc_id``), so a session's documents
+# are one range of ids, side by side in every table, and a search held to one
+# session reads that range alone. Its text lies in ``texts``, apart from its
+# kind and time in ``docs``: a common word matches tens of thousands of
+# documents, each of which is looked up, and the texts are most of the file.
+# The FTS table is external-content over ``texts``; the triggers are the only
+# writers allowed to touch ``docs_fts`` besides the 'delete' commands they
+# issue themselves.
+SEQ_BITS = 24
+MAX_SEQ = (1 << SEQ_BITS) - 1
+MAX_SESSION = (1 << (62 - SEQ_BITS)) - 1
+# The tables grow side by side, so each one's pages lie scattered over the
+# file: the larger they are, the fewer a search that finds the file cold waits
+# for one by one.
+PAGE_BYTES = 16384
 SCHEMA = """
 CREATE TABLE docs (
     id INTEGER PRIMARY KEY,
-    session_id INTEGER NOT NULL,
-    seq INTEGER NOT NULL,
     kind TEXT NOT NULL,
-    ts REAL NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE TABLE texts (
+    id INTEGER PRIMARY KEY,
     body TEXT NOT NULL
 );
-CREATE INDEX idx_docs_session ON docs(session_id, seq);
 CREATE TABLE indexed_sessions (
     session_id INTEGER PRIMARY KEY,
     last_seq INTEGER NOT NULL DEFAULT 0,
@@ -74,14 +91,14 @@ CREATE TABLE indexed_sessions (
 );
 CREATE VIRTUAL TABLE docs_fts USING fts5(
     body,
-    content='docs',
+    content='texts',
     content_rowid='id',
     tokenize='unicode61 remove_diacritics 2'
 );
-CREATE TRIGGER docs_ai AFTER INSERT ON docs BEGIN
+CREATE TRIGGER texts_ai AFTER INSERT ON texts BEGIN
     INSERT INTO docs_fts(rowid, body) VALUES (new.id, new.body);
 END;
-CREATE TRIGGER docs_ad AFTER DELETE ON docs BEGIN
+CREATE TRIGGER texts_ad AFTER DELETE ON texts BEGIN
     INSERT INTO docs_fts(docs_fts, rowid, body) VALUES('delete', old.id, old.body);
 END;
 """
@@ -89,8 +106,7 @@ END;
 # Objects the schema creates directly; FTS5's own shadow tables (docs_fts_*)
 # are implementation detail and excluded from the shape comparison.
 _SCHEMA_OBJECTS = frozenset(
-    ["docs", "idx_docs_session", "indexed_sessions", "docs_fts",
-     "docs_ai", "docs_ad"])
+    ["docs", "texts", "indexed_sessions", "docs_fts", "texts_ai", "texts_ad"])
 
 KINDS = ("user", "assistant", "thinking", "tool", "info", "title")
 
@@ -237,6 +253,7 @@ def _try_open():
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         present = _objects(conn)
         if not present and version == 0:
+            conn.execute("PRAGMA page_size={}".format(PAGE_BYTES))
             conn.executescript(SCHEMA)
             conn.execute("PRAGMA user_version={}".format(SCHEMA_VERSION))
             conn.commit()
@@ -250,6 +267,11 @@ def _try_open():
     except sqlite3.DatabaseError:
         conn.close()
         return None
+
+
+def complete() -> bool:
+    """Whether the index has caught up with every session since the start."""
+    return _ready
 
 
 def connect():
@@ -489,8 +511,25 @@ def _title_fp(body: str) -> str:
 
 # ---- reconcile (runs in a worker thread) ----
 
+def doc_id(session_id: int, seq: int) -> int:
+    return (session_id << SEQ_BITS) + seq
+
+
+def _add_doc(conn, session_id: int, seq: int, kind: str, ts: float, body: str) -> None:
+    doc = doc_id(session_id, seq)
+    conn.execute("INSERT INTO docs(id,kind,ts) VALUES(?,?,?)", (doc, kind, ts))
+    conn.execute("INSERT INTO texts(id,body) VALUES(?,?)", (doc, body))
+
+
+def _drop_docs(conn, session_id: int, last_seq=MAX_SEQ) -> None:
+    """A session's documents up to that seq, each with its text."""
+    for table in ("texts", "docs"):
+        conn.execute("DELETE FROM {} WHERE id BETWEEN ? AND ?".format(table),
+                     (doc_id(session_id, 0), doc_id(session_id, last_seq)))
+
+
 def _purge_session(conn, session_id: int) -> None:
-    conn.execute("DELETE FROM docs WHERE session_id=?", (session_id,))
+    _drop_docs(conn, session_id)
     conn.execute("DELETE FROM indexed_sessions WHERE session_id=?", (session_id,))
 
 
@@ -510,12 +549,9 @@ def _index_new_events(conn, session_id: int, last_seq: int, stop=None) -> None:
                 except ValueError:
                     data = {}
                 doc = _event_doc(str(row["kind"]), data)
-                if doc is not None:
-                    conn.execute(
-                        "INSERT INTO docs(session_id,seq,kind,ts,body) "
-                        "VALUES(?,?,?,?,?)",
-                        (session_id, last_seq, doc[0],
-                         float(row["created_at"]), doc[1]))
+                if doc is not None and last_seq <= MAX_SEQ:
+                    _add_doc(conn, session_id, last_seq, doc[0],
+                             float(row["created_at"]), doc[1])
             conn.execute(
                 "UPDATE indexed_sessions SET last_seq=? WHERE session_id=?",
                 (last_seq, session_id))
@@ -541,7 +577,7 @@ def reconcile(session_ids=None, stop=None) -> None:
     marks = ",".join("?" * len(scope)) if scope else ""
     live = {}
     for row in db.query(
-            "SELECT id,name,cwd,workspace,created_at FROM sessions" +
+            "SELECT id,name,cwd,workspace,created_at,updated_at FROM sessions" +
             (" WHERE id IN ({})".format(marks) if scope else ""),
             tuple(scope) if scope else ()):
         live[int(row["id"])] = row
@@ -563,7 +599,9 @@ def reconcile(session_ids=None, stop=None) -> None:
             _purge_session(conn, session_id)
             state.pop(session_id, None)
         conn.commit()
-    for session_id in sorted(live):
+    # the session used last comes first, for searches while an index is built
+    for session_id in sorted(live, reverse=True,
+                             key=lambda each: (float(live[each]["updated_at"]), each)):
         if stop is not None and stop.is_set():
             return
         session = live[session_id]
@@ -582,13 +620,10 @@ def reconcile(session_ids=None, stop=None) -> None:
                     (session_id,))
                 known = (0, "")
             if known[1] != fingerprint:
-                conn.execute(
-                    "DELETE FROM docs WHERE session_id=? AND seq=0", (session_id,))
+                _drop_docs(conn, session_id, 0)
                 if body:
-                    conn.execute(
-                        "INSERT INTO docs(session_id,seq,kind,ts,body) "
-                        "VALUES(?,0,'title',?,?)",
-                        (session_id, float(session["created_at"]), body))
+                    _add_doc(conn, session_id, 0, "title",
+                             float(session["created_at"]), body)
                 conn.execute(
                     "UPDATE indexed_sessions SET title_fp=? WHERE session_id=?",
                     (fingerprint, session_id))
@@ -704,8 +739,15 @@ def _condition(kinds, after, before, session_ids):
         clauses.append("d.ts <= ?")
         args.append(float(before))
     if session_ids is not None:
-        clauses.append("d.session_id IN ({})".format(",".join("?" * len(session_ids))))
-        args.extend(int(session_id) for session_id in session_ids)
+        session_ids = [int(value) for value in session_ids if 0 < int(value) <= MAX_SESSION]
+        if len(session_ids) == 1:
+            # the full-text match itself skips to one session's range
+            clauses.append("docs_fts.rowid BETWEEN ? AND ?")
+            args.extend((doc_id(session_ids[0], 0), doc_id(session_ids[0], MAX_SEQ)))
+        else:
+            clauses.append("(docs_fts.rowid >> {}) IN ({})".format(
+                SEQ_BITS, ",".join("?" * len(session_ids))))
+            args.extend(session_ids)
     return " AND ".join(clauses), args
 
 
@@ -713,13 +755,13 @@ def _hits_sql(where: str) -> str:
     """Every match and its rank, into the reader's own table.
 
     CROSS JOIN is SQLite's promise to keep this order: the full-text match
-    drives and each match is looked up once. Left to choose, it reads a session
-    filter the other way round - it has no statistics and takes a session for
-    ten rows - and matches the whole index again for every one of them."""
+    drives and each match is looked up once. Left to choose, with no statistics
+    to go by, it may read a filter the other way round and match the whole
+    index again for every row the filter finds."""
     return ("INSERT INTO temp.hits(session_id, rank, ts, id, seq, kind) "
-            "SELECT d.session_id, bm25(docs_fts), d.ts, d.id, d.seq, d.kind "
+            "SELECT docs_fts.rowid >> {}, bm25(docs_fts), d.ts, d.id, docs_fts.rowid & {}, d.kind "
             "FROM docs_fts CROSS JOIN docs d ON d.id = docs_fts.rowid "
-            "WHERE " + where)
+            "WHERE ".format(SEQ_BITS, MAX_SEQ) + where)
 
 
 _SNIPPETS_SQL = (
@@ -754,6 +796,16 @@ def _ranked(reading, order, limit, offset=0, session_id=None):
         args.append(int(session_id))
     sql += "ORDER BY " + ("ts DESC, rank, id" if order == "recent" else "rank, ts DESC, id")
     return reading.rows(sql + " LIMIT ? OFFSET ?", args + [int(limit), int(offset)])
+
+
+def _best_sessions(reading, order, limit, offset) -> list:
+    """The sessions with a match, the one with the best first (of equals, the
+    one that matched last), or the newest first."""
+    best = "MAX(ts) DESC" if order == "recent" else "MIN(rank), MAX(ts) DESC"
+    return [int(row["session_id"]) for row in reading.rows(
+        "SELECT session_id FROM temp.hits GROUP BY session_id "
+        "ORDER BY " + best + ", session_id LIMIT ? OFFSET ?",
+        (-1 if limit is None else int(limit), int(offset)))]
 
 
 def _snippets(reading, expression, rows) -> dict:
@@ -796,8 +848,9 @@ def query_index(query, kinds=None, after=None, before=None, session_id=None,
             return {"ok": True, "partial": not _ready, "total": 0, "session_total": 0,
                     "sessions": [], "truncated": False, "elapsed_ms": _elapsed(started)}
     if session_id is not None:
-        page = query_sessions(query, [session_id], kinds=kinds, after=after, before=before,
-                              order=order, limit=limit, offset=offset, job=job)
+        _matched, page = query_sessions(query, [session_id], kinds=kinds, after=after,
+                                        before=before, order=order, limit=limit,
+                                        offset=offset, job=job)
         return page.get(int(session_id)) or {
             "ok": True, "partial": not _ready, "sid": int(session_id), "total": 0,
             "offset": int(offset), "matches": [], "elapsed_ms": _elapsed(started)}
@@ -836,22 +889,24 @@ def query_index(query, kinds=None, after=None, before=None, session_id=None,
 
 
 def query_sessions(query, session_ids, kinds=None, after=None, before=None,
-                   order="relevance", limit=DEFAULT_PAGE, offset=0, job=None) -> dict:
-    """The same search in exactly these sessions: each one's total and its own
-    page of matches, by session id, leaving out those with none. One pass over
-    the index, however many sessions are asked for."""
+                   order="relevance", limit=DEFAULT_PAGE, offset=0,
+                   session_offset=0, session_limit=None, job=None) -> tuple:
+    """The same search in exactly these sessions, one pass over the index
+    however many they are: how many of them have a match, and those by session
+    id, the one with the best match first, each with its total and its own page
+    of matches. ``session_offset`` and ``session_limit`` page through them."""
     started = time.monotonic()
     session_ids = list(dict.fromkeys(int(session_id) for session_id in session_ids))
     if not session_ids:
         match_expression(query)     # an unusable query is refused all the same
-        return {}
+        return 0, {}
     with _reading(job) as reading:
         expression, counts = _collect(reading, query, kinds, after, before, session_ids)
         rows = {session_id: _ranked(reading, order, limit, offset, session_id)
-                for session_id in session_ids if counts.get(session_id)}
+                for session_id in _best_sessions(reading, order, session_limit, session_offset)}
         snippets = _snippets(reading, expression,
                              [row for shown in rows.values() for row in shown])
-    return {session_id: {
+    return len(counts), {session_id: {
         "ok": True, "partial": not _ready, "sid": session_id,
         "total": counts[session_id], "offset": int(offset),
         "matches": [_match(row, snippets) for row in shown],
@@ -874,7 +929,7 @@ async def _run(lane, function, *args, key=None, wait=0.0, **kwargs):
         _jobs.discard(job)
 
 
-async def for_agent(source, query, session_ids, wait, **kwargs) -> dict:
+async def for_agent(source, query, session_ids, wait, **kwargs) -> tuple:
     """A turn's search of the sessions it names (``query_sessions``), one at a
     time for each ``source``: its parallel searches, and its sub-agents', wait
     for each other rather than take every place there is. One relayed from

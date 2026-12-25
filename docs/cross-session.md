@@ -137,6 +137,18 @@ a task read its Main; relayed reads name none), and an agent's search excerpts
 lose the console's `\x01`/`\x02` highlight marks (`_search_row`; `broker`'s
 answer keeps them for the console's `<mark>`). See `agent_calls`.
 
+### Searching the selected sessions
+
+One call searches every selected session of a node in one pass over its index
+(`search.query_sessions`) and answers with those that match, the best match
+first: `session_offset`/`session_limit` (20 by default) page through the
+sessions that match, `offset`/`limit` within each one's matches, and `matched`
+says how many there are; `searched` equals `selected`. A node before v1.0.709
+pages through the selected sessions in the order they were named instead, 20 at
+a time, so `searched` is that page's size and a page may be empty. Following
+`next_session_offset` until it is null covers everything on either. While a
+node's index is still being built its answer carries a `note` saying so.
+
 ### Requests and workflows
 
 Native side questions are used only when ready; queued questions and tasks use

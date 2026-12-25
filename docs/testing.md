@@ -1119,13 +1119,15 @@ test's own. No engine, network or quota.
 database: build/incremental/rename/delete/shrink reconciles, the query language
 (phrases, exclusion, OR, prefix, whole short words, kinds, time, ordering,
 grouping, drill-down pagination), hostile query strings, ANSI scrubbing,
-index-shape rebuild, and the HTTP route (`sids` held to chosen sessions, its
-refusals and bound); then what a search may cost: the query plan, many sessions
-in one pass with each one's own answer, deadlines and cancellation (never taken
-for a bad query), searches beside the writer's lock and an endless search, and
-on both runtimes a crowd of endless searches from turns and people - lanes, one
-turn's one place, a full line, callers, browsers and bridge processes that go,
-the limit's wording, a relayed one, and shutdown.
+index-shape rebuild (an index with the texts in its documents' rows included),
+and the HTTP route (`sids` held to chosen sessions, its refusals and bound);
+then what a search may cost: the query plan, many sessions in one pass with each
+one's own answer, the best sessions first in pages that together are the whole
+answer, matches found and ranked with every text taken away, deadlines and
+cancellation (never taken for a bad query), searches beside the writer's lock
+and an endless search, and on both runtimes a crowd of endless searches from
+turns and people - lanes, one turn's one place, a full line, callers, browsers
+and bridge processes that go, the limit's wording, a relayed one, and shutdown.
 
 It invokes no engine, reaches no network, and spends no quota. `node
 tests/search_ui_test.js` runs the real `SearchView` against the fake DOM: the

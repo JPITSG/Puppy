@@ -531,30 +531,34 @@ async def node_call(method, args, source="", relayed=False):
         limit = integer(args.get("limit", 5), "limit", 1, 100)
         session_offset = integer(args.get("session_offset", 0), "session_offset")
         session_limit = integer(args.get("session_limit", 20), "session_limit", 1, 50)
-        page = sessions[session_offset:session_offset + session_limit]
         kinds = args.get("kinds", ["user", "assistant", "tool", "info", "title"])
         if not isinstance(kinds, list) or not kinds or any(x not in search.KINDS for x in kinds):
             raise SessionLinkError("invalid search kinds")
-        # The selected sessions bound the search itself; each keeps its own
-        # total and its own pages, and one pass over the index serves them all.
+        # The selected sessions bound the search itself, and one pass over the
+        # index searches every one of them. session_offset pages through those
+        # with a match, best first; each keeps its own total and its own pages.
+        by_id = {session["id"]: session for session in sessions}
         try:
-            matched = await search.for_agent(
-                source or None, query, [session["id"] for session in page],
+            matched, shown = await search.for_agent(
+                source or None, query, list(by_id),
                 wait=search.RELAYED_WAIT if relayed else search.AGENTS_WAIT,
-                kinds=kinds, limit=limit, offset=offset)
+                kinds=kinds, limit=limit, offset=offset,
+                session_offset=session_offset, session_limit=session_limit)
         except search.SearchError as exc:
             raise SessionLinkError(str(exc))
         found = []
-        for session in page:
-            payload = matched.get(session["id"])
-            if payload is None:
-                continue
+        for session_id, payload in shown.items():
             for match in payload["matches"]:
-                match["source"] = source_link(reference(session["id"]), match["seq"])
-            found.append({"session": session_info(session), **payload})
-        return {"node": db.node_uuid(), "results": found, "searched": len(page),
-                "selected": len(sessions), "read_at": time.time(),
-                "next_session_offset": session_offset + len(page) if session_offset + len(page) < len(sessions) else None}
+                match["source"] = source_link(reference(session_id), match["seq"])
+            found.append({"session": session_info(by_id[session_id]), **payload})
+        after = session_offset + len(found)
+        answer = {"node": db.node_uuid(), "results": found, "searched": len(sessions),
+                  "selected": len(sessions), "matched": matched, "read_at": time.time(),
+                  "next_session_offset": after if found and after < matched else None}
+        if not search.complete():
+            answer["note"] = ("this node's search index is still being built, so older messages "
+                              "may be missing; search again in a few minutes")
+        return answer
     raise SessionLinkError("unknown session operation")
 
 

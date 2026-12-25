@@ -73,9 +73,18 @@ async def references():
     got = await links.dispatch(a, "all", "search", {"query": "expiry"})
     assert got["selected"] == 2 and got["results"][0]["searched"] == 2
     paged = await links.dispatch(a, "all", "search", {"query": "expiry", "session_limit": 1})
-    assert paged["next_session_offset"] == 1 and paged["results"][0]["searched"] == 1
+    # every session is searched at once; the offset pages through those that match
+    assert paged["next_session_offset"] == 1 and paged["results"][0]["searched"] == 2
+    assert paged["results"][0]["matched"] == 2 and len(paged["results"][0]["results"]) == 1
     tail = await links.dispatch(a, "all", "search", {"query": "expiry", "session_limit": 1, "session_offset": 1})
-    assert tail["next_session_offset"] is None and tail["results"][0]["searched"] == 1
+    assert tail["next_session_offset"] is None and tail["results"][0]["searched"] == 2
+    assert {row["results"][0]["results"][0]["sid"] for row in (paged, tail)} == {b, c}
+    past = await links.dispatch(a, "all", "search", {"query": "expiry", "session_offset": 2})
+    assert past["results"][0]["results"] == [] and past["next_session_offset"] is None
+    # an index still being built says that it may not know every message yet
+    assert "still being built" in got["results"][0]["note"]
+    with patch.object(search, "_ready", True):
+        assert "note" not in (await links.dispatch(a, "all", "search", {"query": "expiry"}))["results"][0]
     links.validate_persisted(db.connect())
     await rejected(links.node_call("read", {"refs": ["bad"]}), "reference")
     await rejected(links.node_call("read", {"refs": [ref], "limit": True}), "integer")
@@ -670,14 +679,22 @@ async def many_readers():
         found = await links.node_call("search", {"refs": list(reversed(refs)), "query": "harvest",
                                                  "limit": 2, "kinds": ["assistant"]}, source="turn")
     assert passes == [list(reversed(ids))], passes
-    assert [row["sid"] for row in found["results"]] == list(reversed(ids))[:-1]     # the first has none
-    assert [row["total"] for row in found["results"]] == [5, 4, 3, 2, 1]
+    # the first has none; the others come best match first, whatever order they were named in
+    assert {row["sid"]: row["total"] for row in found["results"]} == \
+        {sid: count for count, sid in enumerate(ids) if count}
+    best = [row["matches"][0]["rank"] for row in found["results"]]
+    assert best == sorted(best), best
     for row in found["results"]:
         assert row["session"]["ref"] == links.reference(row["sid"]) and row["ok"] is True
         assert len(row["matches"]) == min(2, row["total"]) and row["offset"] == 0
         assert all(match["source"] == links.source_link(links.reference(row["sid"]), match["seq"])
                    for match in row["matches"])
     assert found["searched"] == found["selected"] == 6 and found["next_session_offset"] is None
+    assert found["matched"] == 5
+    # one call finds the one session that has it, wherever it stands in the list
+    alone = await links.node_call("search", {"refs": refs, "query": "harvest", "session_limit": 1})
+    assert alone["results"][0]["sid"] == found["results"][0]["sid"], alone
+    assert alone["matched"] == 5 and alone["next_session_offset"] == 1
     later = await links.node_call("search", {"refs": refs, "query": "harvest", "limit": 2, "offset": 2})
     assert {row["sid"]: len(row["matches"]) for row in later["results"]} == \
         {ids[1]: 0, ids[2]: 0, ids[3]: 1, ids[4]: 2, ids[5]: 2}

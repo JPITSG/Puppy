@@ -43,8 +43,11 @@ def flat_matches(payload):
 
 
 def doc_count():
+    """Every document, each with exactly one text of its own."""
     conn = search.connect()
-    return int(conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
+    docs = [row[0] for row in conn.execute("SELECT id FROM docs ORDER BY id")]
+    assert docs == [row[0] for row in conn.execute("SELECT id FROM texts ORDER BY id")]
+    return len(docs)
 
 
 def test_match_expression():
@@ -176,13 +179,18 @@ def test_index_and_queries():
     db.add_event(sid2, "assistant", {"text": "capstart " + "x" * (64 * 1024)})
     search.reconcile([sid2])
     conn = search.connect()
-    largest = conn.execute("SELECT MAX(LENGTH(body)) FROM docs").fetchone()[0]
+    largest = conn.execute("SELECT MAX(LENGTH(body)) FROM texts").fetchone()[0]
     assert largest <= search.MAX_DOC_CHARS, largest
 
     # rename refreshes the title doc through the db listener contract
     db.touch_session(sid2, name="Search feature build")
+    before = doc_count()
     search.reconcile([sid2])
     assert search.query_index("feature build")["total"] == 1
+    db.touch_session(sid2, name="Search feature work")
+    search.reconcile([sid2])
+    assert search.query_index("feature build")["total"] == 0      # its old words are gone
+    assert search.query_index("feature work")["total"] == 1 and doc_count() == before
 
     print("index and queries ok")
     return sid1, sid2
@@ -203,9 +211,13 @@ def test_change_listener(sid):
 
 def test_delete_shrink_and_rebuild(sid1, sid2):
     # delete purges every doc for the session
+    before, own = doc_count(), search.connect().execute(
+        "SELECT COUNT(*) FROM docs WHERE id BETWEEN ? AND ?",
+        (search.doc_id(sid1, 0), search.doc_id(sid1 + 1, 0) - 1)).fetchone()[0]
     db.delete_session(sid1)
     search.reconcile([sid1])
     assert search.query_index("deploy")["total"] == 0
+    assert own and doc_count() == before - own
 
     # a shrunk history (backup restore) is rebuilt, not trusted
     db.execute("DELETE FROM events WHERE session_id=? AND seq>2", (sid2,))
@@ -222,6 +234,24 @@ def test_delete_shrink_and_rebuild(sid1, sid2):
     raw.close()
     search.reconcile()
     assert search.query_index("singleton")["total"] == 1
+
+    # as is an index of the shape that kept each text in its document's row
+    search.close_for_tests()
+    search._discard_index_files()
+    raw = sqlite3.connect(search.INDEX_PATH)
+    raw.executescript("""
+        CREATE TABLE docs(id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+                          kind TEXT NOT NULL, ts REAL NOT NULL, body TEXT NOT NULL);
+        INSERT INTO docs(session_id,seq,kind,ts,body) VALUES(1,1,'user',1,'left behind');
+        PRAGMA user_version=1;""")
+    raw.close()
+    assert not search.complete()
+    search.reconcile()
+    assert search.query_index("singleton")["total"] == 1
+    assert "body" not in [row[1] for row in search.connect().execute("PRAGMA table_info(docs)")]
+    assert search.connect().execute("PRAGMA page_size").fetchone()[0] == search.PAGE_BYTES
+    assert not search.connect().execute(
+        "SELECT 1 FROM texts WHERE body='left behind'").fetchone()
 
     # corrupt bytes likewise
     search.close_for_tests()
@@ -252,6 +282,13 @@ def test_plan():
             assert "VIRTUAL TABLE" in steps[0] and "docs_fts" in steps[0], steps
             assert "PRIMARY KEY" in steps[1] and "SEARCH" in steps[1], steps
             assert sum("VIRTUAL TABLE" in step for step in steps) == 1, steps
+        # one session's range is the full-text match's own business: it is
+        # asked for the range, not for every match there is
+        def index_used(sessions):
+            where, args = search._condition(None, None, None, sessions)
+            return next(conn.execute("EXPLAIN QUERY PLAN " + search._hits_sql(where),
+                                     ['"term" *'] + args))[3]
+        assert index_used([7]) != index_used([7, 8]) == index_used(None), index_used([7])
     finally:
         conn.close()
     print("plan ok")
@@ -283,9 +320,9 @@ def test_one_pass(ids):
                          ('"common ground" -dune', None), ("a fern", None),
                          ("cedar OR elm", ["user"]), ("unique7", None), ("gro", None)):
         for limit, offset in ((5, 0), (3, 4), (100, 0)):
-            together = search.query_sessions(query, ids + [other], kinds=kinds,
-                                             limit=limit, offset=offset)
-            assert other not in together
+            matched, together = search.query_sessions(query, ids + [other], kinds=kinds,
+                                                      limit=limit, offset=offset)
+            assert other not in together and matched == len(together)
             for sid in ids:
                 alone = search.query_index(query, session_id=sid, kinds=kinds,
                                            limit=limit, offset=offset)
@@ -303,7 +340,7 @@ def test_one_pass(ids):
     # pages neither overlap nor leave anything out
     sid, seen = ids[0], []
     for offset in range(0, 60, 7):
-        page = search.query_sessions("common", [sid], limit=7, offset=offset).get(sid)
+        page = search.query_sessions("common", [sid], limit=7, offset=offset)[1].get(sid)
         seen += [row["seq"] for row in page["matches"]]
     assert len(seen) == len(set(seen)) == page["total"] == 40, (len(seen), page["total"])
     # newest first keeps its order inside a session
@@ -311,8 +348,12 @@ def test_one_pass(ids):
     stamps = [row["ts"] for row in recent["matches"]]
     assert stamps == sorted(stamps, reverse=True)
     # ids that are unknown, repeated or none at all
-    assert search.query_sessions("common", [10 ** 9, sid, sid], limit=1)[sid]["total"] == 40
-    assert search.query_sessions("common", []) == {}
+    matched, only = search.query_sessions("common", [10 ** 9, sid, sid], limit=1)
+    assert matched == 1 and list(only) == [sid] and only[sid]["total"] == 40
+    assert search.query_sessions("common", []) == (0, {})
+    for strange in (0, -1, search.MAX_SESSION, search.MAX_SESSION + 1, 10 ** 30):
+        assert search.query_index("common", session_id=strange)["total"] == 0, strange
+        assert list(search.query_sessions("common", [strange, sid], limit=1)[1]) == [sid], strange
     for empty in (lambda: search.query_sessions("--", []), lambda: search.query_sessions("--", ids)):
         try:
             empty()
@@ -330,10 +371,79 @@ def test_one_pass(ids):
     print("one pass ok")
 
 
+def test_best_sessions(ids):
+    """Every session is searched and the ones with a match come best first,
+    in pages that together are the whole answer and tell how many there are."""
+    for query, order in (("amber birch", "relevance"), ("cedar OR unique3", "relevance"),
+                         ("unique7", "relevance"), ("common", "recent")):
+        matched, whole = search.query_sessions(query, ids, order=order, limit=3)
+        assert matched == len(whole) > 0, (query, matched)
+        first = [page["matches"][0] for page in whole.values()]
+        best = [-row["ts"] if order == "recent" else row["rank"] for row in first]
+        assert best == sorted(best), (query, best)
+        assert list(whole) == list(search.query_sessions(
+            query, list(reversed(ids)), order=order, limit=3)[1]), "asked in any order"
+        paged = []
+        for start in range(0, matched + 4, 4):
+            count, part = search.query_sessions(query, ids, order=order, limit=3,
+                                                session_offset=start, session_limit=4)
+            assert count == matched and len(part) == max(0, min(4, matched - start))
+            for session_id, page in part.items():
+                assert page["matches"] == whole[session_id]["matches"]
+                assert page["total"] == whole[session_id]["total"]
+            paged += part
+        assert paged == list(whole), (query, order)
+    # as good a list as the grouped answer the console gets
+    grouped = search.query_index("cedar OR unique3", max_sessions=50)
+    whole = search.query_sessions("cedar OR unique3", ids, session_limit=5)[1]
+    assert [page["matches"][0]["rank"] for page in whole.values()] == \
+        [group["matches"][0]["rank"] for group in grouped["sessions"]][:5]
+    # excerpts, the only thing that reads a text, are made for the page alone
+    made = []
+    real = search._snippets
+    with patch.object(search, "_snippets", lambda reading, expression, rows:
+                      made.append(len(rows)) or real(reading, expression, rows)):
+        search.query_sessions("common", ids, limit=5, session_limit=2)
+    assert made == [10], made
+    print("best sessions ok")
+
+
+def test_texts_stay_apart(ids):
+    """Ranking and filtering ask the narrow table alone: with every text gone
+    the matches are the same and only their excerpts are missing."""
+    def answer():
+        matched, pages = search.query_sessions("cedar common", ids, kinds=["assistant"],
+                                               after=1.0, limit=5)
+        return matched, [(sid, page["total"], [(row["seq"], row["rank"]) for row in page["matches"]])
+                         for sid, page in pages.items()]
+    whole = answer()
+    conn = search.connect()
+    with search._lock:
+        conn.execute("DROP TRIGGER texts_ad")
+        conn.execute("DELETE FROM texts")
+        conn.commit()
+        try:
+            with patch.object(search, "_snippets", lambda *args: {}):
+                assert answer() == whole and whole[0] > 0
+        finally:
+            search.close_for_tests()
+            search._discard_index_files()
+    # built anew, the session used last comes first
+    order, real = [], search._index_new_events
+    with patch.object(search, "_index_new_events", lambda conn, session_id, *rest:
+                      order.append(session_id) or real(conn, session_id, *rest)):
+        search.reconcile()
+    assert answer() == whole
+    assert order == [row["id"] for row in db.query(
+        "SELECT id FROM sessions WHERE id IN (SELECT session_id FROM events) "
+        "ORDER BY updated_at DESC, id DESC")], order
+    print("texts apart ok")
+
+
 def test_held_to_sessions(ids):
     """The grouped answer held to chosen sessions: those sessions and no
     other, each with the total it has in the whole answer."""
-    totals = {sid: page["total"] for sid, page in search.query_sessions("common", ids).items()}
+    totals = {sid: page["total"] for sid, page in search.query_sessions("common", ids)[1].items()}
     chosen = [ids[3], ids[11], ids[11], ids[20], 10 ** 9]
     held = search.query_index("common", session_ids=chosen, max_sessions=50, per_session=3)
     got = {group["session"]["id"]: group for group in held["sessions"]}
@@ -463,8 +573,7 @@ def test_beside_the_writer(ids):
         results.append((search.query_index("common")["total"], time.monotonic() - started))
     with search._lock:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("INSERT INTO docs(session_id,seq,kind,ts,body) VALUES(?,9999,'user',1,?)",
-                     (ids[0], "common uncommitted"))
+        search._add_doc(conn, ids[0], 9999, "user", 1.0, "common uncommitted")
         threads = [threading.Thread(target=ask) for _ in range(6)]
         for thread in threads:
             thread.start()
@@ -721,6 +830,8 @@ def main():
     test_plan()
     ids = seed_history()
     test_one_pass(ids)
+    test_best_sessions(ids)
+    test_texts_stay_apart(ids)
     test_held_to_sessions(ids)
     test_short_words(ids)
     test_limits(ids)

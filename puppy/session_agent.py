@@ -33,8 +33,9 @@ TOOL_INSTRUCTIONS = (
     "widens it. "
     "refs take a stable ref from sessions, a session's four-character short_id, or "
     "its mention as written; older UUID mentions also work. "
-    "search finds relevant excerpts; "
-    "Search pages across sessions with session_offset and within matches with offset. "
+    "One search covers every selected session and answers with excerpts from those that "
+    "match (matched counts them), best first: session_offset pages through them, offset "
+    "within each one's matches. "
     "Follow next_session_offset until null before claiming complete search coverage. "
     "Words match from their start, one- and two-letter words only whole; \"quoted phrases\", "
     "OR and -exclusion work. Search with distinctive words, one search at a time: a search "
@@ -92,12 +93,16 @@ TOOLS = [
                      "description": "Words a session's title, folder or node holds, all of them, in any order."},
            "offset": {"type": "integer", "minimum": 0},
            "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
-    _tool("search", "Search the selected session histories, with source links and per-session pagination. Open a hit with read around_seq=its seq.",
+    _tool("search", "Search all the selected session histories at once: the sessions that match, best first, each with its total, excerpts and source links. Open a hit with read around_seq=its seq.",
           {"refs": REFS, "query": {"type": "string", "maxLength": 400},
-           "offset": {"type": "integer", "minimum": 0},
-           "session_offset": {"type": "integer", "minimum": 0},
-           "session_limit": {"type": "integer", "minimum": 1, "maximum": 50},
-           "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+           "offset": {"type": "integer", "minimum": 0,
+                      "description": "Where to go on within each session's matches."},
+           "session_offset": {"type": "integer", "minimum": 0,
+                              "description": "Where to go on among the sessions that match."},
+           "session_limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                             "description": "Matching sessions per node and call. Default 20."},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 100,
+                     "description": "Excerpts per session. Default 5."},
            "kinds": {"type": "array", "items": {"type": "string", "enum": ["user", "assistant", "tool", "info", "title", "thinking"]}}},
           required=["query"], read_only=True),
     _tool("read", "Read one selected session, this one included. The turns view (default): its prompts, each with its turn's final answer and none of the tool output, from the oldest or with order newest from the latest (limit counts turns, up to 50); a text cut short names the call that reads it whole. The events view: its messages, newest page first; a long one is read with limit=1, after_seq=seq-1, then its next_offset. In both, every page runs in time order, after_seq and before_seq bound it - together a range - and next_after_seq or next_before_seq continues it, other arguments unchanged. around_seq opens one message, such as a search hit, with the events either side of it (9 in all unless limit says otherwise).",

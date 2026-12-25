@@ -1324,9 +1324,9 @@ Every node advertises the additive `session-search` capability: `GET
 synthetic title document per session) from a node-local SQLite FTS5 index at
 `data/search/index.db`. The index is a derived, rebuildable cache fed by a
 background reconcile worker - it is never migrated (an unknown shape is
-deleted and rebuilt from the events table), never snapshotted, and a restored
-backup triggers a full re-derivation. Queries support implicit AND, quoted
-phrases, `-` exclusion, `OR`, kind/time/session filters, relevance or recency
+deleted and rebuilt from the events table, the session used last first), never
+snapshotted, and a restored backup triggers a full re-derivation. Queries
+support implicit AND, quoted phrases, `-` exclusion, `OR`, kind/time/session filters, relevance or recency
 order, and grouped-by-session or per-session paginated responses with
 control-character-delimited snippet highlights. Nodes advertising the
 additive `session-search-sessions` capability also take `sids`, a comma list
