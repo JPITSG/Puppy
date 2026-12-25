@@ -947,6 +947,13 @@ trackpad, or the mouse wheel, just like the chat chips and tab bar.
   reads from needlessly processing every old line, and a wait reads the
   stripped output at most every 50 ms while it keeps arriving. See the
   [terminal latency audit](docs/terminal-latency.md) for measurements and limits.
+- **Copy and paste in a terminal.** Selecting text copies it. Right-clicking a
+  web address copies the whole of it, over as many rows as it takes, and a
+  notice names the site (*URL copied · github.com*); a link that a program
+  printed under other words gives its address. Right-clicking anywhere else
+  pastes where the browser lets a page read the clipboard (HTTPS or localhost)
+  and opens the browser's menu where it does not. Shift+right-click always opens
+  that menu.
 - **The engine CLIs themselves.** Every installed engine's name in the
   footer's status box is a link: it opens that backend's own `claude`, `codex`
   or `opencode` interactively in a shared terminal (a *Claude Code A8AR @
@@ -1824,6 +1831,7 @@ python3 tests/compression_test.py    # startup gzip, cache invalidation and stat
 python3 tests/auth_surface_test.py   # public sign-in isolation and authenticated assets
 node tests/auth_ui_test.js           # sign-in/setup, direct state startup, session windows and expired logins
 node tests/lazy_assets_ui_test.js     # optional libraries, retries and closed-view guards
+node tests/terminal_link_ui_test.js   # right-click on a web address in a terminal: which address, what is copied and said
 node tests/opening_ui_test.js        # where a conversation's first drawing may be cut
 node tests/wake_ui_test.js           # connections checked and replaced after sleep
 node tests/sidebar_ui_test.js        # sidebar ordering, pins, reorders, filtering

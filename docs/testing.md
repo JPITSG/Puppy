@@ -333,6 +333,17 @@ be 6.5 to 10 pixels wide and within 2.5 pixels of the others. The test checks
 equal outer margins, the space reclaimed after truncation, constant tab width
 as the animated dots change, and the fit of a strip first drawn while hidden.
 
+## Addresses in a terminal
+
+`node tests/terminal_link_ui_test.js` holds what a right-click copies: which
+address the characters under the pointer spell (punctuation, brackets, quotes,
+one inside another, lists), rows the terminal wrapped or a program cut, wide
+characters, a link whose text is not its address, the notice's words, and the
+presses that still paste or open the browser's menu.
+`python3 tests/console_browser_test.py --terminal-links-only` does it in real
+Chromium with real mouse presses on a real terminal, as a secure page and as
+plain HTTP, with the page's clipboard replaced so the machine's is left alone.
+
 ## Engine names that open the engine's CLI
 
 `node tests/engine_terminal_ui_test.js` runs the footer's engine names as links

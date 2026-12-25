@@ -342,6 +342,34 @@ session. Never hardcode a CLI name or arguments here: the driver resolves the
 binary. See `tests/engine_terminal_ui_test.js`, the engine sections of
 `tests/terminal_test.py` and the console browser suite's lane.
 
+## The clipboard in a terminal
+
+`TermView` copies on select and gives right-click two meanings. Shift+right-click
+is always the browser's own menu.
+
+- On a web address it copies the address and says so (`copyUrl`), on a plain-HTTP
+  origin too. The toast names the host alone: it stays in the
+  notification history, and the rest of an address may hold a sign-in code.
+- Anywhere else it pastes through xterm, which needs a secure origin and a live
+  shell; without either the browser's menu opens.
+
+`urlUnder(event)` finds the address. A link the program printed as one (OSC 8)
+answers first, with its real target: `linkHandler.hover` is the only place xterm
+names it, and it counts only on its own cells, because a long press moves no
+pointer. Everywhere else `terminalUrlAt` reads the characters. It joins the rows
+xterm wrapped, and rows a program cut to the width itself: the row above is full
+to its last column and the next one holds nothing but one unbroken word that
+starts no address of its own. `terminalUrlIn` then cuts out the address: any
+`scheme://`, without the sentence's punctuation or a bracket that never opened
+inside it. Both read a bounded number of rows and never backtrack, since one line
+may fill the whole scrollback.
+
+xterm activates a printed link on the release of any button, so `activate`
+ignores all but a left press that opened no menu; that press asks in the
+console's own dialog before it opens the address in a new tab. See
+`tests/terminal_link_ui_test.js` and the console browser suite's
+`--terminal-links-only` lane.
+
 ## What a backend already runs
 
 What a backend already runs is a press away in every console, an agent's browser

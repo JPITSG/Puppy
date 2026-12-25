@@ -11316,6 +11316,151 @@ async def terminal_io_checks(console):
             await terminal.manager().close(terminal_id, "test finished")
 
 
+async def terminal_link_checks(console):
+    """Right-click on a web address in a real shell's terminal, by real mouse
+    input: what reaches the clipboard and the notice, on rows the terminal
+    wrapped, rows the program cut and a link whose text is not its address;
+    plain HTTP's copy; and what still pastes or opens the browser's menu."""
+    long_url = "https://example.test/sign-in?" + "&".join("part%d=%s" % (n, "abcdefgh" * 3) for n in range(12))
+    script = ("import os, sys\n"
+              "url = %r\n"
+              "cols = os.get_terminal_size().columns\n"
+              "print('Docs: https://example.test/docs/start.')\n"
+              "print('Wrapped ' + url + ' end')\n"
+              "print('Cut:')\n"
+              "[print(url[i:i + cols]) for i in range(0, len(url), cols)]\n"
+              "print('\\n\\x1b]8;;https://example.test/issues/12\\x07issue 12\\x1b]8;;\\x07 is open')\n"
+              "print('plain words')\n"
+              "print('ready')\n"
+              "sys.stdin.read()\n") % long_url
+    command = shlex.join([sys.executable, "-c", script])
+    tab_id = terminal_id = ""
+
+    async def press(needle, inside=0, modifiers=0):
+        """A real right-click on the first cell of ``needle`` (or later in it)."""
+        spot = await evaluate(console, """(() => {
+            const term = linkView.term, b = term.buffer.active, needle = %s;
+            for (let row = 0; row < term.rows; row++) {
+                const at = b.getLine(b.viewportY + row).translateToString(true).indexOf(needle);
+                if (at < 0) continue;
+                const box = term.element.querySelector('.xterm-screen').getBoundingClientRect();
+                return {x: box.left + (at + %d + .5) * box.width / term.cols,
+                        y: box.top + (row + .5) * box.height / term.rows};
+            }
+            return null;
+        })()""" % (json.dumps(needle), inside))
+        assert spot, needle
+        await evaluate(console, "linkSeen.copied=null; linkSeen.pasted=0; linkSeen.menu=null; true")
+        await console.call("Input.dispatchMouseEvent", {"type": "mouseMoved", **spot}, session=console.page_session)
+        await evaluate(console, "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+        for kind in ("mousePressed", "mouseReleased"):
+            await console.call("Input.dispatchMouseEvent", {
+                "type": kind, **spot, "button": "right", "clickCount": 1, "modifiers": modifiers,
+                "buttons": 2 if kind == "mousePressed" else 0}, session=console.page_session)
+        await until(console, "linkSeen.menu !== null")
+        await evaluate(console, "new Promise(r=>setTimeout(r, 60))")
+        assert not await evaluate(console, "!!document.querySelector('.modal')"), "a right-click opens nothing"
+        return await evaluate(console, "({...linkSeen})")
+
+    def toast_text():
+        return evaluate(console, """[...document.querySelectorAll('.toast')]
+            .map(n => n.textContent).filter(t => t.includes('URL copied')).pop() || ''""")
+
+    try:
+        tab_id = await evaluate(console, "openTermTab(0, %s, null, %s).id" %
+                                (json.dumps(command), json.dumps(str(ROOT))))
+        await evaluate(console, """window.linkView=state.views[%s];
+            window.linkSeen={copied:null, pasted:0, menu:null};
+            // the page's own clipboard, so the machine's is left alone
+            window.linkClip=Object.getOwnPropertyDescriptor(Navigator.prototype, 'clipboard');
+            Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+                writeText: async text => { linkSeen.copied=text; },
+                readText: async () => { linkSeen.pasted++; return ''; }}});
+            window.linkMenu=event => { linkSeen.menu=event.defaultPrevented ? 'kept' : 'browser'; };
+            window.addEventListener('contextmenu', linkMenu); true""" % json.dumps(tab_id))
+        await until(console, """!!linkView.term && !!linkView.dataSub && (() => {
+            const b=linkView.term.buffer.active;
+            for (let i=0;i<b.length;i++) if (b.getLine(i).translateToString(true)==='ready') return true;
+            return false; })()""")
+        terminal_id = await evaluate(console, "linkView.tab.terminalId")
+        cols = await evaluate(console, "linkView.term.cols")
+        assert cols < len(long_url), "the long address needs several rows: %d columns" % cols
+
+        seen = await press("https://example.test/docs", 3)
+        assert seen == {"copied": "https://example.test/docs/start", "pasted": 0, "menu": "kept"}, seen
+        assert "URL copied · example.test" in await toast_text(), await toast_text()
+        # The same place again: the terminal has moved its input under the pointer.
+        seen = await press("https://example.test/docs", 3)
+        assert seen["copied"] == "https://example.test/docs/start", seen
+        assert await evaluate(console, "linkView.root.contains(document.activeElement)"), "the caret stays"
+
+        # Rows the terminal wrapped, from the first and from the last of them;
+        # then rows the program cut to the width.
+        seen = await press("Wrapped https", 12)
+        assert seen["copied"] == long_url, seen
+        seen = await press(" end", -3)
+        assert seen["copied"] == long_url, seen
+        cut = [long_url[i:i + cols] for i in range(0, len(long_url), cols)]
+        await evaluate(console, "linkView.term.scrollToBottom(); true")
+        for row in (cut[0], cut[-1]):
+            seen = await press(row, 2)
+            assert seen["copied"] == long_url, (row, seen)
+
+        # A link the program printed as one, and the cell after it.
+        seen = await press("issue 12", 2)
+        assert seen["copied"] == "https://example.test/issues/12" and not seen["pasted"], seen
+        seen = await press("issue 12 is", 10)
+        assert seen == {"copied": None, "pasted": 1, "menu": "kept"}, seen
+
+        # Elsewhere it pastes, and Shift+right-click leaves the browser's menu.
+        seen = await press("plain words")
+        assert seen == {"copied": None, "pasted": 1, "menu": "kept"}, seen
+        seen = await press(cut[0], 2, modifiers=8)
+        assert seen == {"copied": None, "pasted": 0, "menu": "browser"}, seen
+        assert not await evaluate(console, "linkView.term.hasSelection()")
+
+        # Plain HTTP has no clipboard to write to: the page's selection copies.
+        await evaluate(console, """Object.defineProperty(navigator, 'clipboard',
+            {configurable:true, value:undefined});
+            window.linkCopy=() => { linkSeen.copied=document.activeElement.value; };
+            document.addEventListener('copy', linkCopy); true""")
+        seen = await press("issue 12", 2)
+        assert seen == {"copied": "https://example.test/issues/12", "pasted": 0, "menu": "kept"}, seen
+        assert await evaluate(console, "linkView.root.contains(document.activeElement)"), "the caret comes back"
+        seen = await press("plain words")
+        assert seen == {"copied": None, "pasted": 0, "menu": "browser"}, seen
+
+        # Pressing a printed link asks in the console's own dialog.
+        spot = await evaluate(console, """(() => {
+            const term=linkView.term, b=term.buffer.active;
+            for (let row=0; row<term.rows; row++) {
+                if (!b.getLine(b.viewportY+row).translateToString(true).startsWith('issue 12')) continue;
+                const box=term.element.querySelector('.xterm-screen').getBoundingClientRect();
+                return {x:box.left+3.5*box.width/term.cols, y:box.top+(row+.5)*box.height/term.rows};
+            } })()""")
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            await console.call("Input.dispatchMouseEvent", {
+                "type": kind, **spot, **({} if kind == "mouseMoved" else {"button": "left", "clickCount": 1})},
+                session=console.page_session)
+            await evaluate(console, "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+        await until(console, "!!document.querySelector('#mc-no')")
+        assert await evaluate(console, "document.querySelector('.modal-subject').textContent") == \
+            "https://example.test/issues/12"
+        await evaluate(console, "document.querySelector('#mc-no').click(); true")
+        await until(console, "!document.querySelector('#mc-no')")
+        print("PASS: right-click copies the address under the pointer in a terminal and says so - wrapped, cut to the "
+              "width, printed as a link, over HTTPS and plain HTTP - and pastes or opens the browser's menu elsewhere",
+              flush=True)
+    finally:
+        await evaluate(console, """if (window.linkMenu) window.removeEventListener('contextmenu', linkMenu);
+            if (window.linkCopy) document.removeEventListener('copy', linkCopy);
+            if (window.linkClip) delete navigator.clipboard; true""")
+        if tab_id:
+            await evaluate(console, "closeTab(%s); true" % json.dumps(tab_id))
+        if terminal_id:
+            await terminal.manager().close(terminal_id, "test finished")
+
+
 async def start_stub_rfb(width=320, height=200):
     """The least of an RFB 3.8 server on loopback: no security, one Raw frame
     for each full request, nothing for an incremental one (a still screen)."""
@@ -14766,6 +14911,9 @@ async def main(args):
                 await lazy_assets_checks(instances[0], sid)
                 await terminal_io_checks(instances[0])
                 return
+            if args.terminal_links_only:
+                await terminal_link_checks(instances[0])
+                return
             if args.reentry_only:
                 await reentry_checks(instances[0], url, sid)
                 return
@@ -14972,6 +15120,7 @@ async def main(args):
             await backend_columns_checks(instances[0])
             await agent_notes_checks(instances[0], app)
             await terminal_io_checks(instances[0])
+            await terminal_link_checks(instances[0])
             await engine_terminal_checks(instances[0], sid)
             await popout_checks(instances[0], sid)
             await running_list_checks(instances[0], sid)
@@ -15014,6 +15163,7 @@ if __name__ == "__main__":
     parser.add_argument("--side-search-only", action="store_true")
     parser.add_argument("--search-sessions-only", action="store_true")
     parser.add_argument("--rdp-only", action="store_true")
+    parser.add_argument("--terminal-links-only", action="store_true")
     parser.add_argument("--folder-pause-only", action="store_true")
     parser.add_argument("--git-only", action="store_true")
     parser.add_argument("--avif-only", action="store_true")

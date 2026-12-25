@@ -29128,6 +29128,79 @@ class SessionView {
   }
 }
 
+/* A web address in a terminal is only characters on a grid. These end one:
+   blanks, the quotes and brackets that wrap one, and the lines a full-screen
+   program draws its boxes with. */
+const TERMINAL_URL_STOP = /[\s"'`<>{}|\\^\u2500-\u259f]/;
+/* Rows read each way from the pressed one, far past any real address: one
+   endless line may fill the whole scrollback. */
+const TERMINAL_URL_ROWS = 100;
+
+/* The address in `text` that holds the character at `index`, or "". One inside
+   another belongs to it (`https://a/?next=https://b`), while a comma starts the
+   next of a list. Punctuation that ends the sentence and a bracket that never
+   opened inside the address are not part of it. */
+function terminalUrlIn(text, index) {
+  let from = index, to = index;
+  while (from > 0 && !TERMINAL_URL_STOP.test(text[from - 1])) from--;
+  while (to < text.length && !TERMINAL_URL_STOP.test(text[to])) to++;
+  const run = text.slice(from, to), pressed = index - from;
+  const starts = [...run.matchAll(/[a-z][a-z0-9+.-]{1,19}:\/\//gi)];
+  let ended = 0;
+  for (let i = 0; i < starts.length; i++) {
+    const start = starts[i].index;
+    if (start < ended) continue;
+    if (start > pressed) break;
+    const next = starts.slice(i + 1).find(item => /[,;]/.test(run[item.index - 1]));
+    let end = next ? next.index - 1 : run.length;
+    const open = { ")": 0, "]": 0 };
+    for (let at = start; at < end; at++) {
+      const c = run[at];
+      if (c === "(") open[")"]++;
+      else if (c === "[") open["]"]++;
+      else if (c in open && --open[c] < 0) end = at;
+    }
+    const url = run.slice(start, end).replace(/[.,:;!?*([…。、，；：！？]+$/, "");
+    ended = start + url.length;
+    if (pressed < ended && url.length > starts[i][0].length) return url;
+  }
+  return "";
+}
+
+/* The address under one cell of the terminal's screen, or "". A long one runs
+   over several rows: the terminal marks a row it wrapped itself, and a program
+   that cut the address to the width leaves the row full to its last column and
+   nothing but the rest of the address on the next. */
+function terminalUrlAt(term, col, row) {
+  const buffer = term.buffer.active;
+  const pressed = buffer.viewportY + row;
+  if (!buffer.getLine(pressed)) return "";
+  const continues = y => {
+    const line = buffer.getLine(y), above = buffer.getLine(y - 1);
+    if (!line || !above) return false;
+    if (line.isWrapped) return true;
+    const edge = above.getCell(term.cols - 1), rest = line.translateToString(true);
+    return !!edge && !!edge.getChars() && !TERMINAL_URL_STOP.test(edge.getChars()) &&
+      !!rest && !TERMINAL_URL_STOP.test(rest) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(rest);
+  };
+  let first = pressed, last = pressed;
+  while (pressed - first < TERMINAL_URL_ROWS && continues(first)) first--;
+  while (last - pressed < TERMINAL_URL_ROWS && continues(last + 1)) last++;
+  let text = "", index = -1;
+  for (let y = first; y <= last; y++) {
+    const line = buffer.getLine(y);
+    for (let x = 0; x < term.cols; x++) {
+      const cell = line.getCell(x);
+      if (!cell) break;
+      // the second half of a wide character has no text of its own
+      const chars = cell.getWidth() === 0 ? "" : cell.getChars() || " ";
+      if (y === pressed && x === col) index = chars ? text.length : text.length - 1;
+      text += chars;
+    }
+  }
+  return index < 0 ? "" : terminalUrlIn(text, index);
+}
+
 /* ================= TermView ================= */
 class TermView {
   constructor(tab) {
@@ -29377,6 +29450,14 @@ class TermView {
       cursorBlink: true, fontSize: 13, scrollback: 8000,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       theme: { background: "#000000", foreground: "#e8e8ec", cursor: "#f0a84a" },
+      /* A program may print a link whose text is not its address. xterm tells
+         only the pointer's comings and goings which address that is. */
+      linkHandler: {
+        hover: (event, url, range) => { this.hoveredLink = { url, range }; },
+        leave: () => { this.hoveredLink = null; },
+        // xterm activates on any button's release, the right one's included
+        activate: (event, url) => { if (event.button === 0 && !this.menuPress) this.openLink(url); },
+      },
     });
     this.fit = new FitAddon.FitAddon();
     this.term.loadAddon(this.fit);
@@ -29396,16 +29477,30 @@ class TermView {
        earlier) one, so the selection is final by the time we read it. */
     this.onSelectUp = () => this.copySelection();
     this.onSelectDown = event => {
+      this.menuPress = false;
       if (event.button !== 0) return; // a right-click must not replace what it is about to paste
       document.addEventListener("mouseup", this.onSelectUp, { once: true });
     };
     this.host.addEventListener("mousedown", this.onSelectDown);
-    /* Clipboard reads have no selection-based HTTP fallback like writes do.
-       On a secure origin, plain right-click pastes through xterm so bracketed
+    /* Right-click copies the web address under the pointer, and pastes anywhere
+       else. Clipboard reads have no selection-based HTTP fallback like writes
+       do, so pasting needs a secure origin; it goes through xterm, so bracketed
        paste mode is preserved. Shift+right-click always keeps the browser's
-       menu, as does plain right-click wherever clipboard reads are unavailable. */
+       menu, as does plain right-click off an address wherever clipboard reads
+       are unavailable. */
     this.onContextMenu = event => {
-      if (event.shiftKey || !window.isSecureContext || !navigator.clipboard ||
+      if (event.shiftKey) return;
+      const url = this.urlUnder(event);
+      if (url) {
+        event.preventDefault();
+        // Control+click on a Mac is the left button, whose release would copy
+        // the word the press selected over the address, or open the link
+        this.menuPress = true;
+        document.removeEventListener("mouseup", this.onSelectUp);
+        this.copyUrl(url);
+        return;
+      }
+      if (!window.isSecureContext || !navigator.clipboard ||
           typeof navigator.clipboard.readText !== "function" ||
           !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       event.preventDefault();
@@ -29547,6 +29642,32 @@ class TermView {
       this.copyWarned = true;
       toast("Could not copy to the clipboard", "bad");
     });
+  }
+  /* The address at a pointer event, or "": the target of a link the program
+     printed as one, else what the characters there spell. */
+  urlUnder(event) {
+    const screen = this.term && this.term.element && this.term.element.querySelector(".xterm-screen");
+    if (!screen || !screen.contains(event.target)) return "";
+    const box = screen.getBoundingClientRect();
+    const col = Math.floor((event.clientX - box.left) / box.width * this.term.cols);
+    const row = Math.floor((event.clientY - box.top) / box.height * this.term.rows);
+    if (!(col >= 0 && col < this.term.cols && row >= 0 && row < this.term.rows)) return "";
+    /* A long press moves no pointer, so the link last hovered may be elsewhere.
+       Its cells are counted from 1. */
+    const link = this.hoveredLink, x = col + 1, y = this.term.buffer.active.viewportY + row + 1;
+    if (link && y === link.range.start.y && x >= link.range.start.x && x <= link.range.end.x) return link.url;
+    return terminalUrlAt(this.term, col, row);
+  }
+  /* The notice names the host alone: it stays in the notification history, and
+     the rest of an address may hold a sign-in code. */
+  copyUrl(url) {
+    let host = "";
+    try { host = new URL(url).host; } catch (error) { /* copied as it stands */ }
+    return copyWithToast(url, host ? `URL copied · ${host}` : "URL copied");
+  }
+  async openLink(url) {
+    if (await modalConfirm("Open link?", "The program in this terminal printed this address.",
+      { subject: url, confirmLabel: "Open" })) window.open(url, "_blank", "noopener,noreferrer");
   }
   async pasteClipboard() {
     try {
