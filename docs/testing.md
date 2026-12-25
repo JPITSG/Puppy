@@ -1131,17 +1131,20 @@ and bridge processes that go, the limit's wording, a relayed one, and shutdown.
 
 It invokes no engine, reaches no network, and spends no quota. `node
 tests/search_ui_test.js` runs the real `SearchView` against the fake DOM: the
-query fanned out to online backends only, the "Show all N matches" button a
-session with more hits than its first page carries, the page it loads and the
-continuations after it, a failed page's notice and restored label, pages
-cancelled by a new search or a closed tab and a page that lands in its own list
-after Back has moved that list into history's memory, then the live filters: a
-change once a search has run searching again for the results' own query with the
-box's draft left alone, and the changes that ask nothing, then the chosen
-sessions: the chips, the pick list's rows, groups, filter, keys and notes,
-backends following the picks, each backend asked with its own sessions and their
-tasks, a backend without the capability never searched, Back restoring picks and
-the placeholder for every scope.
+query fanned out to online backends only, answers drawn as they arrive in one
+order whoever is first, a slow backend named and not waited for, a result that
+is pointed at, focused, scrolled to or expanded kept in place, Cancel keeping
+what was found, the "Show all N matches" button a session with more hits than
+its first page carries, the page it loads and the continuations after it, a
+failed page's notice and restored label, pages cancelled by a new search or a
+closed tab and a page that lands in its own list after Back has moved that list
+into history's memory, then the live filters: a change once a search has run
+searching again for the results' own query with the box's draft left alone, and
+the changes that ask nothing, then the chosen sessions: the chips, the pick
+list's rows, groups, filter, keys and notes, backends following the picks, each
+backend asked with its own sessions and their tasks, a backend without the
+capability never searched, Back restoring picks and the placeholder for every
+scope.
 
 `tests/console_browser_test.py` presses the real button over the node's own
 route in its navigation section, and a real kind chip that searches again with
@@ -1150,8 +1153,10 @@ list by real clicks, filters and ticks rows with the caret kept, reads the
 `sids` the node was asked with and the results held to them (a Main's task's hit
 included), steps the picks with Back and Forward without asking again, and
 measures the chips and the list on a desktop and a phone in both themes
-(`SEARCH_PICK_SHOT=<dir>` saves screenshots). No browser, engine, network or
-quota in the first.
+(`SEARCH_PICK_SHOT=<dir>` saves screenshots). The same lane then lets three
+backends answer one by one and measures, on a desktop and a phone, that the
+result pointed at or read stays where it is while later ones are sorted in above
+it. No browser, engine, network or quota in the first.
 
 The sidebar's quick search has `node tests/side_search_ui_test.js` (the ticks,
 what the browser keeps, clearing, and which keys typed with the session list in

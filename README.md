@@ -1304,7 +1304,10 @@ search, in place of any words left there.
 The advanced **Search** tab searches the full history of every online backend:
 prompts, replies, thinking, tool activity and system notes, with phrases,
 `-exclusion`, `OR`, kind filters, a time window, relevance or newest ordering,
-and grouped results. Words match from their start; words of one or two letters
+and grouped results. A slow backend holds nobody up: what the others found is
+on the page while the status line says who is still searching, later results
+are sorted in without moving the one you are reading, and **Cancel** keeps
+what was found. Words match from their start; words of one or two letters
 match only whole. Once a search has run, changing a backend, kind, time or
 sort filter searches again at once for the same query; the query box searches
 only when you press Enter or Search. The Sessions row narrows a search to the
@@ -1314,13 +1317,14 @@ with a filter at its head, and each one you tick becomes a chip with its own ×
 with it, and the backend chips then follow the sessions chosen. The query box
 says what a search will cover: all session history, one backend, one session
 by name, or how many sessions are chosen. Chosen sessions stay in this page's
-history but are not kept across a reload. Opening a hit lands on that exact message
-with a window of history around it. A search that takes longer than 8 seconds
-is stopped and says so, and the searches agents run never take the places kept
-for yours. The index behind it is made from your conversations and belongs to
-the backend that holds them: when an update changes its shape it builds itself
-again in the background, the session used last first, and the Search tab says
-while it is still building. See [worker threads](docs/worker-pools.md).
+history but are not kept across a reload. Opening a hit lands on that exact
+message with a window of history around it. A search that takes longer than 8
+seconds is stopped and says so, and the searches agents run never take the
+places kept for yours. The index behind it is made from your conversations and
+belongs to the backend that holds them: when an update changes its shape it
+builds itself again in the background, the session used last first, and the
+Search tab says while it is still building. See [worker
+threads](docs/worker-pools.md).
 
 ### Never lose your place
 

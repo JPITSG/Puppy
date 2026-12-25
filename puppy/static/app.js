@@ -31840,6 +31840,9 @@ const SEARCH_TIMEOUT = 20000;
 const SEARCH_PER_SESSION = 5;
 const SEARCH_MAX_SESSIONS = 40;
 const SEARCH_PAGE = 50;
+/* Backends mostly answer within a moment of each other, so what is there by
+   now is drawn in one go; one that takes longer is not waited for. */
+const SEARCH_GATHER = 400;
 
 /* SQLite BM25 magnitudes belong to one node's own FTS corpus and cannot be
    compared with another node's. Each response is already ordered by its own
@@ -31854,6 +31857,14 @@ function searchGroupNewest(entry) {
 function searchRelevanceCompare(a, b) {
   return (Number(a.nodeRank) || 0) - (Number(b.nodeRank) || 0) ||
     searchGroupNewest(b) - searchGroupNewest(a);
+}
+
+/* Where a session's hits stand in the list: the same place whichever backend
+   answers first, equals in the order the backends are listed in. */
+function searchHitCompare(order) {
+  const compare = order === "recent" ?
+    (a, b) => searchGroupNewest(b) - searchGroupNewest(a) : searchRelevanceCompare;
+  return (a, b) => compare(a, b) || a.node - b.node || a.nodeRank - b.nodeRank;
 }
 
 /* Search queries go only to nodes advertising their own history index. */
@@ -31892,6 +31903,8 @@ class SearchView {
     this.tab = tab;
     this.searchSequence = 0;
     this.searchController = null;
+    this.searchRun = null;           // what the search under way has found so far
+    this.pointedHit = null;          // the result the pointer was moved onto
     this.pageRequests = new Set();   // the "Show all" pages still on their way
     this.excludedNodes = new Set();
     /* the sessions the search is held to, "bid:sid" in the order they were
@@ -31964,6 +31977,11 @@ class SearchView {
     this.orderBox = this.root.querySelector(".search-order");
     this.statusBox = this.root.querySelector(".search-status");
     this.resultsBox = this.root.querySelector(".search-results");
+    this.scroller = this.root.querySelector(".search-scroll");
+    this.resultsBox.addEventListener("pointermove", event => {
+      this.pointedHit = event.target.closest(".search-hit");
+    }, { passive: true });
+    this.resultsBox.addEventListener("pointerleave", () => { this.pointedHit = null; });
     this.goButton.onclick = () => this.searchController ? this.cancelSearch() : this.runSearch();
     this.input.addEventListener("keydown", event => {
       if (event.key === "Escape" && this.searchController) { event.preventDefault(); this.cancelSearch(); }
@@ -32493,7 +32511,65 @@ class SearchView {
     if (this.searchController) this.searchController.abort();
     this.searchController = null;
     this.goButton.textContent = "Search";
-    this.setStatus("Search cancelled");
+    const run = this.searchRun;
+    this.searchRun = null;
+    this.setStatus(run && run.total ? `Search cancelled · ${this.searchCounts(run)} so far` :
+      "Search cancelled");
+  }
+
+  searchCounts(run) {
+    return `${run.total} match${run.total === 1 ? "" : "es"} in ${
+      run.sessions} session${run.sessions === 1 ? "" : "s"}`;
+  }
+
+  /* The answers that have arrived, each session's hits put where they belong
+     among those on the page, which stay the nodes they are: one that was
+     expanded or is being read is not drawn again. */
+  drawAnswers(run) {
+    this.keepingPlace(() => {
+      for (const { node, data } of run.answers.splice(0)) {
+        run.total += Number(data.total) || 0;
+        run.sessions += Number(data.session_total) || 0;
+        run.truncated = run.truncated || !!data.truncated;
+        run.partial = run.partial || !!data.partial;
+        (data.sessions || []).forEach((group, nodeRank) => {
+          if (!group || !group.session) return;
+          const entry = { bid: node.bid, group, nodeRank, node: run.targets.indexOf(node),
+            hit: this.searchHitNode(node.bid, group) };
+          const at = run.shown.findIndex(other => run.compare(entry, other) < 0);
+          this.resultsBox.insertBefore(entry.hit, at < 0 ? null : run.shown[at].hit);
+          run.shown.splice(at < 0 ? run.shown.length : at, 0, entry);
+        });
+      }
+      if (!run.waiting.size) return;
+      const names = [...run.waiting].map(node => node.name);
+      const rest = names.length === 1 ? names[0] : `${names.length} backends`;
+      run.label.textContent = run.total ? `${this.searchCounts(run)} · still searching ${rest}…` :
+        `Searching ${rest}…`;
+    });
+  }
+
+  /* Hits that arrive later go above some that are already there. The one the
+     person is at - pointed at, holding the keys, or at the head of a page
+     they scrolled - stays where it is on the screen. */
+  keepingPlace(change) {
+    const view = this.scroller.getBoundingClientRect();
+    const onScreen = hit => {
+      if (!hit || !this.resultsBox.contains(hit)) return false;
+      const box = hit.getBoundingClientRect();
+      return box.bottom > view.top && box.top < view.bottom;
+    };
+    const focused = document.activeElement && document.activeElement.closest(".search-hit");
+    // of a page that was scrolled, the first result with at least half in view
+    const reading = hit => {
+      const box = hit.getBoundingClientRect();
+      return (box.top + box.bottom) / 2 >= view.top;
+    };
+    const held = [this.pointedHit, focused].find(onScreen) ||
+      (this.scroller.scrollTop > 0 ? [...this.resultsBox.children].find(reading) : null);
+    const before = held ? held.getBoundingClientRect().top : 0;
+    change();
+    if (held) this.scroller.scrollTop += held.getBoundingClientRect().top - before;
   }
 
   async runSearch(query = this.input.value.trim()) {
@@ -32529,76 +32605,66 @@ class SearchView {
     this.lastCore = core;
     this.cancelPages();
     this.resultsBox.replaceChildren();
-    const spinner = el("span", "spinner");
-    this.setStatus(spinner, `Searching ${targets.length} backend${targets.length === 1 ? "" : "s"}…`);
+    this.pointedHit = null;
+    const run = this.searchRun = { targets, waiting: new Set(targets), answers: [], shown: [],
+      compare: searchHitCompare(this.order), total: 0, sessions: 0, truncated: false, partial: false,
+      label: el("span", "search-progress", `Searching ${targets.length} backend${targets.length === 1 ? "" : "s"}…`) };
+    this.setStatus(el("span", "spinner"), run.label);
     const held = this.picked.length > 0;
-    const settled = await Promise.allSettled(targets.map(node => {
+    const failures = [];
+    let gathering = true;
+    const gather = setTimeout(() => {
+      gathering = false;
+      if (sequence === this.searchSequence && run.waiting.size < targets.length) this.drawAnswers(run);
+    }, SEARCH_GATHER);
+    await Promise.all(targets.map(async node => {
       const params = new URLSearchParams({ ...core,
         per: String(SEARCH_PER_SESSION), sessions: String(SEARCH_MAX_SESSIONS) });
       // chosen sessions hold each backend's search to its own of them
       if (held) params.set("sids", this.pickedSessionIds(node.bid).join(","));
-      return api(node.bid, `search?${params}`, { timeoutMs: SEARCH_TIMEOUT, signal: controller.signal })
-        .then(data => ({ node, data }));
-    }));
-    if (sequence !== this.searchSequence || !this.root.isConnected) return;
-    this.searchController = null;
-    this.goButton.textContent = "Search";
-    const groups = [];
-    const failures = [];
-    let total = 0;
-    let sessionCount = 0;
-    let truncated = false;
-    let partial = false;
-    settled.forEach((result, index) => {
-      if (result.status === "fulfilled") {
-        const { node, data } = result.value;
-        total += Number(data.total) || 0;
-        sessionCount += Number(data.session_total) || 0;
-        truncated = truncated || !!data.truncated;
-        partial = partial || !!data.partial;
-        (data.sessions || []).forEach((group, nodeRank) => {
-          if (group && group.session) groups.push({ bid: node.bid, group, nodeRank });
-        });
-      } else {
-        failures.push({ node: targets[index], error: result.reason });
+      try {
+        const data = await api(node.bid, `search?${params}`,
+          { timeoutMs: SEARCH_TIMEOUT, signal: controller.signal });
+        run.answers.push({ node, data });
+      } catch (error) {
+        failures.push({ node, error });
       }
-    });
-    groups.sort(this.order === "recent" ?
-      (a, b) => searchGroupNewest(b) - searchGroupNewest(a) :
-      searchRelevanceCompare);
+      run.waiting.delete(node);
+      if (!gathering && run.waiting.size && sequence === this.searchSequence) this.drawAnswers(run);
+    }));
+    clearTimeout(gather);
+    if (sequence !== this.searchSequence) return;
+    this.searchController = null;
+    this.searchRun = null;
+    this.goButton.textContent = "Search";
+    this.drawAnswers(run);
 
     /* The counts line only earns its place beside real hits; an empty result
        says so once, below. Node warnings stay in either case. */
     const fragments = [];
-    if (total > 0)
-      fragments.push([`${total} match${total === 1 ? "" : "es"} in ${
-        sessionCount} session${sessionCount === 1 ? "" : "s"} · searched ${
+    if (run.total > 0)
+      fragments.push([`${this.searchCounts(run)} · searched ${
         targets.length} backend${targets.length === 1 ? "" : "s"}`, ""]);
     if (skipped.length)
       fragments.push([`${skipped.length} backend${skipped.length === 1 ? "" : "s"} skipped (${
         [...new Set(skipped.map(node => node.reason.split(" - ")[0]))].join(", ")})`,
         "warn"]);
+    failures.sort((a, b) => targets.indexOf(a.node) - targets.indexOf(b.node));
     for (const failure of failures)
       fragments.push([`${failure.node.name}: ${
         (failure.error && failure.error.message) || "failed"}`, "err"]);
-    if (partial) fragments.push(["an index is still building", "warn"]);
-    if (truncated) fragments.push(["long tail trimmed - refine the query", ""]);
+    if (run.partial) fragments.push(["an index is still building", "warn"]);
+    if (run.truncated) fragments.push(["long tail trimmed - refine the query", ""]);
     const statusParts = [];
     fragments.forEach(([text, className], index) => {
       if (index) statusParts.push(" · ");
       statusParts.push(el("span", className, text));
     });
-    this.setStatus(...statusParts);
+    this.keepingPlace(() => this.setStatus(...statusParts));
 
-    if (!groups.length) {
-      // a backend that could not search has not found that there is nothing
-      if (failures.length < targets.length)
-        this.resultsBox.appendChild(el("div", "search-empty",
-          `No matches for "${query}"`));
-      return;
-    }
-    for (const entry of groups)
-      this.resultsBox.appendChild(this.searchHitNode(entry.bid, entry.group));
+    // a backend that could not search has not found that there is nothing
+    if (!run.shown.length && failures.length < targets.length)
+      this.resultsBox.appendChild(el("div", "search-empty", `No matches for "${query}"`));
   }
 
   /* ---- results ---- */

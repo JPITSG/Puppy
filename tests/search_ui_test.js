@@ -11,6 +11,10 @@
    filter before the first search, a choice already made, the last kind, a
    reachability repaint and typing ask nothing. A backend that refused the
    search says why, and "No matches" is said only when one has searched.
+   A backend that takes longer than the others is not waited for: their
+   results are drawn, its own are sorted in among them when they come -
+   the same order whoever answers first - and a result being read, pointed
+   at or expanded keeps its place on the screen and its node.
    Then the chosen sessions: the Sessions row's chips, the pick list (its
    backends, rows, filter, keys, ticks that keep it open, greyed rows on a
    backend that is offline or cannot hold a search to its sessions), the
@@ -55,8 +59,12 @@ function api(bid, route, options = {}) {
       Object.assign(new Error("Request cancelled"), { cancelled: true })), { once: true });
   });
 }
+/* the moment the first answers are gathered for passes when the test says so */
+let gathers = [];
 const context = vm.createContext({
-  document, el, state, api, console, setTimeout, clearTimeout, AbortController, URLSearchParams,
+  document, el, state, api, console,
+  setTimeout: (run, ms) => { const timer = { run, ms }; gathers.push(timer); return timer; },
+  clearTimeout: timer => { gathers = gathers.filter(item => item !== timer); }, AbortController, URLSearchParams,
   toast: (text, tone) => toasts.push({ text: context.toastText(text), tone }),
   navigationRemember() {}, navigationChanged() { stops++; },
   lsGet: () => null, lsSet() {},
@@ -87,9 +95,9 @@ vm.runInContext([
   between("function choiceOptionNode(", "function closeChoiceMenu("),
   between("function mergeSidebarRows(", "function renderSidebar("),
   between("const SEARCH_KIND_CHIPS =", "class SettingsView {"),
-  "Object.assign(globalThis, { SearchView, SEARCH_PER_SESSION, SEARCH_PAGE, SEARCH_KIND_CHIPS });",
+  "Object.assign(globalThis, { SearchView, SEARCH_PER_SESSION, SEARCH_PAGE, SEARCH_KIND_CHIPS, SEARCH_GATHER });",
 ].join("\n"), context);
-const { SearchView, SEARCH_PER_SESSION, SEARCH_PAGE, SEARCH_KIND_CHIPS } = context;
+const { SearchView, SEARCH_PER_SESSION, SEARCH_PAGE, SEARCH_KIND_CHIPS, SEARCH_GATHER } = context;
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const match = (seq, kind = "assistant") => ({ seq, kind, ts: seq, snippet: `hit ${seq} here` });
@@ -109,6 +117,167 @@ async function search(view, query, replies) {
   assert.equal(answered.length, Object.keys(replies).length, "one request per online backend");
   for (const request of answered) request.resolve(replies[request.bid]);
   await pending;
+}
+
+/* Results as they arrive. Three backends; the test decides who answers when
+   and when the moment the first answers are gathered for is over. */
+async function arrivals() {
+  state.remoteOk[8] = true;
+  const view = new SearchView({ id: "search", type: "search" });
+  document.body.appendChild(view.root);
+  const names = () => [...view.resultsBox.children].map(hit =>
+    hit.querySelector(".sh-name") ? hit.querySelector(".sh-name").textContent : hit.textContent);
+  const start = async query => {
+    view.input.value = query;
+    const done = view.runSearch();
+    await settle();
+    const asked = Object.fromEntries(requests.splice(0).map(request => [request.bid, request]));
+    assert.deepEqual(Object.keys(asked), ["0", "7", "8"]);
+    assert.equal(gathers.length, 1);
+    assert.equal(gathers[0].ms, SEARCH_GATHER);
+    return { done, asked, async reply(bid, data) { asked[bid].resolve(data); await settle(); },
+      async gathered() { gathers.pop().run(); await settle(); } };
+  };
+  const at = (id, ts, total = 1) => ({ ...group(id, total), matches:
+    Array.from({ length: Math.min(total, SEARCH_PER_SESSION) }, (_, i) => ({ ...match(i + 1), ts: ts - i })) });
+  const answer = (...groups) => ({ total: groups.reduce((sum, item) => sum + item.total, 0),
+    session_total: groups.length, sessions: groups });
+  const studio = answer(at(1, 50, 9), at(2, 40)), peer = answer(at(5, 90), at(6, 10)), asleep = answer(at(8, 70, 3));
+
+  /* The order is the same whichever backend answers first. */
+  for (const [order, expected] of [
+    ["relevance", ["Session 5", "Session 8", "Session 1", "Session 2", "Session 6"]],
+    ["recent", ["Session 2", "Session 5", "Session 8", "Session 1", "Session 6"]]]) {
+    view.order = order;
+    for (const turns of [[0, 7, 8], [8, 7, 0], [7, 0, 8]]) {
+      const run = await start("ground");
+      await run.gathered();
+      assert.equal(view.resultsBox.children.length, 0, "nobody has answered yet");
+      assert.match(view.statusBox.textContent, /^Searching 3 backends…$/);
+      for (const bid of turns) await run.reply(bid, { 0: answer(at(1, 50, 9), at(2, 95)), 7: peer, 8: asleep }[bid]);
+      await run.done;
+      assert.deepEqual(names(), expected, `${order} ${turns}`);
+      assert.match(view.statusBox.textContent, /^15 matches in 5 sessions · searched 3 backends$/);
+      assert.equal(gathers.length, 0);
+    }
+  }
+  view.order = "relevance";
+
+  /* Answers within the first moment are drawn in one go, and all of them at
+     once when nobody is left to wait for. */
+  let run = await start("ground");
+  await run.reply(0, studio);
+  assert.equal(view.resultsBox.children.length, 0, "the others get a moment");
+  await run.reply(7, peer);
+  await run.reply(8, asleep);
+  await run.done;
+  assert.equal(view.resultsBox.children.length, 5);
+  assert.equal(gathers.length, 0, "and the moment ends with the last of them");
+
+  /* Then a slow one is not waited for: the status says who is missing. */
+  run = await start("ground");
+  await run.reply(7, peer);
+  await run.gathered();
+  assert.deepEqual(names(), ["Session 5", "Session 6"]);
+  assert.match(view.statusBox.textContent, /^2 matches in 2 sessions · still searching 2 backends…$/);
+  assert.ok(view.statusBox.querySelector(".spinner"));
+  assert.equal(view.goButton.textContent, "Cancel");
+  await run.reply(0, studio);
+  assert.deepEqual(names(), ["Session 5", "Session 1", "Session 2", "Session 6"]);
+  assert.match(view.statusBox.textContent, /^12 matches in 4 sessions · still searching Asleep…$/);
+  /* one that is expanded meanwhile keeps its rows and its place in the list */
+  const open = view.resultsBox.children[1];
+  showAll(open).click();
+  requests.pop().resolve({ total: 9, matches: Array.from({ length: 9 }, (_, i) => match(i + 1)) });
+  await settle();
+  assert.equal(rows(open).length, 9);
+  await run.reply(8, asleep);
+  await run.done;
+  assert.deepEqual(names(), ["Session 5", "Session 8", "Session 1", "Session 2", "Session 6"]);
+  assert.equal(view.resultsBox.children[2], open, "results on the page are never drawn again");
+  assert.equal(rows(open).length, 9);
+  assert.match(view.statusBox.textContent, /^15 matches in 5 sessions · searched 3 backends$/);
+  assert.equal(view.statusBox.querySelector(".spinner"), null);
+
+  /* No match yet is not "No matches", and a failure is told at the end. */
+  run = await start("ground");
+  await run.reply(0, answer());
+  await run.gathered();
+  assert.match(view.statusBox.textContent, /^Searching 2 backends…$/);
+  assert.equal(view.resultsBox.children.length, 0);
+  run.asked[8].reject(new Error("timed out")); await settle();
+  assert.match(view.statusBox.textContent, /^Searching Peer…$/);
+  await run.reply(7, answer());
+  await run.done;
+  assert.deepEqual(names(), ['No matches for "ground"']);
+  assert.match(view.statusBox.textContent, /^Asleep: timed out$/);
+
+  /* Cancel keeps what was found, and says what it is. */
+  run = await start("ground");
+  await run.reply(0, studio);
+  await run.gathered();
+  view.goButton.click();
+  await run.done;
+  assert.ok(run.asked[7].options.signal.aborted);
+  assert.deepEqual(names(), ["Session 1", "Session 2"]);
+  assert.equal(view.statusBox.textContent, "Search cancelled · 10 matches in 2 sessions so far");
+  assert.equal(view.goButton.textContent, "Search");
+  /* before anything was drawn there is nothing to keep, and a new search
+     takes everything away; nobody draws for a search that is over */
+  run = await start("ground");
+  assert.equal(view.resultsBox.children.length, 0);
+  await run.reply(0, studio);
+  const late = gathers[0];
+  view.cancelSearch();
+  assert.equal(view.statusBox.textContent, "Search cancelled");
+  late.run();
+  await run.done;
+  assert.equal(view.resultsBox.children.length, 0);
+  assert.equal(gathers.length, 0);
+
+  /* What the person is at stays where it is on the screen. Each result is
+     100 high and starts 300 down the page, in a window of 600. */
+  const layout = () => {
+    view.scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600 });
+    for (const hit of view.resultsBox.children) hit.getBoundingClientRect = () => {
+      const top = 300 + 100 * [...view.resultsBox.children].indexOf(hit) - view.scroller.scrollTop;
+      return { top, bottom: top + 100 };
+    };
+  };
+  const real = view.searchHitNode;
+  view.searchHitNode = function (...args) { const hit = real.apply(this, args); queueLayout(hit); return hit; };
+  const queueLayout = hit => { hit.getBoundingClientRect = () => {
+    const top = 300 + 100 * [...view.resultsBox.children].indexOf(hit) - view.scroller.scrollTop;
+    return { top, bottom: top + 100 };
+  }; };
+  layout();
+  const over = (hit, type = "pointermove") => (hit || view.resultsBox).dispatchEvent(new FakeEvent(type, { bubbles: true }));
+  const cases = [
+    ["nobody is at one", () => {}, 0],
+    ["pointed at", hits => over(hits[1].querySelector(".sh-match")), 200],
+    ["pointed at, then left", hits => { over(hits[1]); over(null, "pointerleave"); }, 0],
+    ["holding the keys", hits => hits[0].querySelector(".sh-head").focus(), 100],
+    ["scrolled to", () => { view.scroller.scrollTop = 420; }, 420 + 200],
+    ["pointed at but scrolled away", hits => { over(hits[0]); view.scroller.scrollTop = 420; }, 420 + 200],
+  ];
+  for (const [what, act, scrolled] of cases) {
+    document.activeElement = null;
+    view.scroller.scrollTop = 0;
+    run = await start("ground");
+    await run.reply(0, studio);
+    await run.gathered();
+    act([...view.resultsBox.children]);
+    await run.reply(7, answer(at(5, 90), at(6, 45)));
+    assert.deepEqual(names(), ["Session 5", "Session 1", "Session 6", "Session 2"]);
+    assert.equal(view.scroller.scrollTop, scrolled, what);
+    await run.reply(8, answer());
+    await run.done;
+    assert.equal(view.scroller.scrollTop, scrolled, what + ", to the end");
+  }
+  document.activeElement = null;
+  view.destroy();
+  state.remoteOk[8] = false;
+  assert.deepEqual(toasts, []);
 }
 
 async function main() {
@@ -247,6 +416,8 @@ async function main() {
   assert.equal(showAll(kept[0]).disabled, false);
   assert.deepEqual(toasts, []);
   assert.equal(view.root.isConnected, false);
+
+  await arrivals();
 
   /* ---- live filters ---- */
   const live = new SearchView({ id: "search", type: "search" });
@@ -669,7 +840,7 @@ async function main() {
   assert.equal(menuPanel(), null, "a closed tab takes its list with it");
   assert.deepEqual(toasts, []);
 
-  console.log("PASS: search results, the Show all button, its pages and continuations, a failed page's notice and label, pages cancelled by a new search or a closed tab but not by Back, the filters that search again once results are up - never the draft in the box - and the chosen sessions: chips, the pick list, following backends, each backend held to its own sessions and their tasks, and a query box that says what it searches");
+  console.log("PASS: search results, drawn as the backends answer in one order whoever is first, a slow one not waited for, what is read, pointed at or expanded kept in place, the Show all button, its pages and continuations, a failed page's notice and label, pages cancelled by a new search or a closed tab but not by Back, the filters that search again once results are up - never the draft in the box - and the chosen sessions: chips, the pick list, following backends, each backend held to its own sessions and their tasks, and a query box that says what it searches");
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

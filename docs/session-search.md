@@ -96,6 +96,27 @@ them.
 See `tests/side_search_ui_test.js` and the console suite's `--side-search-only`
 lane.
 
+### Results as they arrive
+
+`runSearch` waits for no backend that takes longer than the others. What has
+arrived `SEARCH_GATHER` (400 ms) after the start is drawn in one go - at once
+when nobody is left to wait for - and each later answer as it comes
+(`drawAnswers`). Its sessions are inserted among those on the page, which stay
+the nodes they are, so a list that was expanded meanwhile keeps its rows.
+`searchHitCompare` gives every hit one place, whichever backend answers first:
+the order is the same as if all had answered together.
+
+The status line counts what is on the page and names who is still searching;
+failures, skipped backends and "No matches" come once everybody has answered.
+Cancel keeps what was found and says how much that is.
+
+`keepingPlace` holds the result a person is at where it is on the screen while
+others are put above it: the one under a pointer that was moved there
+(`pointedHit`, from `pointermove` - a pointer merely parked where results appear
+holds nothing), else the one with the focus, else, on a page that was scrolled,
+the first with at least half in view. `.search-scroll` turns the browser's own
+scroll anchoring off, which would add to it.
+
 ### Live filters
 
 Once a search has run its filters are live: a backend, kind, time or sort change

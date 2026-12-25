@@ -8096,6 +8096,134 @@ async def search_sessions_checks(instance, capture=False):
           " phone in both themes", flush=True)
 
 
+async def search_arrival_checks(instance):
+    """The Search tab's results in real layout while two of three backends are
+    still searching: the first answer is on the page at once, a later one is
+    sorted in above and between its results, and the result under a pointer
+    moved there, holding the keys, or at the head of a page the wheel scrolled
+    stays where it is on the screen - while a pointer that was only parked there
+    leaves the page where it is, at its best results. The browser's own scroll
+    anchoring adds nothing to it."""
+    view = "state.views.search"
+
+    async def pointer(kind, x, y, **more):
+        await instance.call("Input.dispatchMouseEvent", dict({"type": kind, "x": x, "y": y}, **more),
+                            session=instance.page_session)
+
+    async def names():
+        return await evaluate(instance, "[...document.querySelectorAll('.search-results .sh-name')].map(n => n.textContent)")
+
+    async def start():
+        await evaluate(instance, "%s.presetQuery('lighthouse'); true" % view)
+        await until(instance, "heldSearches.size === 3")
+
+    async def reply(bid, ranks, drawn=True):
+        """Sessions named after their backend and place in its answer."""
+        await evaluate(instance, "answerSearch(%d, %d); true" % (bid, ranks))
+        if drawn:
+            await until(instance, "!heldSearches.has(%d) && [...document.querySelectorAll('.sh-name')]"
+                                  ".some(n => n.textContent.startsWith('Backend %d '))" % (bid, bid))
+
+    where = lambda name: "(() => { const r = [...document.querySelectorAll('.search-hit')].find(h => " \
+        "h.querySelector('.sh-name').textContent === %s).getBoundingClientRect(); " \
+        "return {top: r.top, x: r.left + r.width / 2, y: r.top + r.height / 2}; })()" % json.dumps(name)
+    top = "%s.scroller.scrollTop" % view
+    try:
+        await evaluate(instance, "for (const item of [...modalStack].reverse()) item.close(); closeAllMenus(); true")
+        await evaluate(instance, "openSearchTab(); true")
+        await until(instance, "state.active === 'search' && !!%s" % view)
+        await evaluate(instance, """window.arrivalApi = api; window.heldSearches = new Map();
+            api = (bid, path, opts) => path.startsWith('search?') ? new Promise((resolve, reject) => {
+                heldSearches.set(bid, resolve);
+                opts.signal.addEventListener('abort', () => { heldSearches.delete(bid); reject(new Error('cancelled')); });
+            }) : arrivalApi(bid, path, opts);
+            window.answerSearch = (bid, count) => {
+                const resolve = heldSearches.get(bid);
+                heldSearches.delete(bid);
+                resolve({ok: true, total: count * 2, session_total: count, sessions: Array.from({length: count}, (_, i) => ({
+                    session: {id: 9000 + bid * 100 + i, name: `Backend ${bid} result ${i + 1}`, engine: 'claude', cwd: '/srv/demo'},
+                    total: 2, matches: [1, 2].map(seq => ({seq, kind: 'assistant', ts: 1700000000 + bid * 10 - i,
+                        snippet: 'The \\u0001lighthouse\\u0002 keeps its lamp'}))}))});
+            };
+            %s.nodesCatalog = () => [0, 71, 72].map(bid => ({bid, enabled: true, reason: '', on: true,
+                name: bid === 72 ? 'Workshop computer beside the window' : `Backend ${bid}`})); true""" % view)
+        for phone in (False, True):
+            size = {"width": 390 if phone else 1440, "height": 844 if phone else 900,
+                    "deviceScaleFactor": 2 if phone else 1, "mobile": phone}
+            await instance.call("Emulation.setDeviceMetricsOverride", size, session=instance.page_session)
+            await evaluate(instance, "closeDrawer(); true")
+            await pointer("mouseMoved", 5, 5)
+
+            # the first answer is not held back by the others, and says who is missing
+            await start()
+            assert await names() == [] and "Searching 3 backends" in await evaluate(
+                instance, "%s.statusBox.textContent" % view)
+            await reply(0, 9)
+            assert await names() == ["Backend 0 result %d" % n for n in range(1, 10)]
+            assert await evaluate(instance, "%s.statusBox.textContent" % view) == \
+                "18 matches in 9 sessions · still searching 2 backends…"
+
+            # nobody is at one: the best results are at the top of the page
+            await reply(71, 4)
+            listed = await names()
+            assert listed[:4] == ["Backend 71 result 1", "Backend 0 result 1", "Backend 71 result 2", "Backend 0 result 2"], listed
+            # who is missing is named beside the spinner, wrapped when it is long
+            line = await evaluate(instance, """(() => { const box = %s.statusBox, spin = box.firstChild.getBoundingClientRect(),
+                text = box.lastChild.getBoundingClientRect(); return {text: box.textContent, beside: text.left >= spin.right &&
+                text.top <= spin.top && text.bottom >= spin.bottom, height: text.height}; })()""" % view)
+            assert line["text"] == "26 matches in 13 sessions · still searching Workshop computer beside the window…", line
+            assert line["beside"] and (line["height"] > 24) == phone, (phone, line)
+            assert await evaluate(instance, top) == 0
+
+            # a result pointed at stays under the pointer, whatever comes above it
+            spot = await evaluate(instance, where("Backend 0 result 1"))
+            await pointer("mouseMoved", spot["x"], spot["y"] - 3)
+            await pointer("mouseMoved", spot["x"], spot["y"])
+            await reply(72, 4, drawn=False)
+            await until(instance, "!%s.searchController" % view)
+            await asyncio.sleep(.15)     # a frame or two, for the browser's own anchoring
+            listed = await names()
+            assert listed[:3] == ["Backend 72 result 1", "Backend 71 result 1", "Backend 0 result 1"], listed
+            after = await evaluate(instance, where("Backend 0 result 1"))
+            assert abs(after["top"] - spot["top"]) < 1 and await evaluate(instance, top) > 40, (phone, spot, after)
+            assert "34 matches in 17 sessions · searched 3 backends" in await evaluate(
+                instance, "%s.statusBox.textContent" % view)
+
+            # scrolled with the wheel: the head of the page stays
+            await start()
+            await reply(0, 12)
+            await pointer("mouseMoved", 5, 5)
+            await evaluate(instance, "%s.resultsBox.dispatchEvent(new PointerEvent('pointerleave')); true" % view)
+            await evaluate(instance, "%s = %s.resultsBox.children[4].offsetTop - 20; true" % (top, view))
+            head = await evaluate(instance, where("Backend 0 result 5"))
+            await reply(71, 6)
+            await reply(72, 8, drawn=False)
+            await until(instance, "!%s.searchController" % view)
+            await asyncio.sleep(.15)
+            now = await evaluate(instance, where("Backend 0 result 5"))
+            before_it = (await names()).index("Backend 0 result 5")
+            # each of the two answers rounds the scroll to a whole pixel
+            assert before_it >= 12 and abs(now["top"] - head["top"]) < 1.6, (phone, before_it, head, now)
+
+            # Cancel keeps what is there; a new search starts from nothing
+            await start()
+            assert await names() == [] and await evaluate(instance, top) == 0
+            await reply(72, 2)
+            await evaluate(instance, "%s.goButton.click(); true" % view)
+            assert await names() == ["Backend 72 result 1", "Backend 72 result 2"]
+            assert await evaluate(instance, "%s.statusBox.textContent" % view) == \
+                "Search cancelled · 4 matches in 2 sessions so far"
+            fits = "(() => { const b = %s.root.querySelector('.search-scroll'); return b.scrollWidth <= b.clientWidth; })()" % view
+            assert await evaluate(instance, fits), phone
+    finally:
+        await evaluate(instance, "if (window.arrivalApi) api = arrivalApi; closeAllMenus(); closeTab('search'); true")
+        await instance.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, session=instance.page_session)
+    print("PASS: Search's results drawn as each backend answers: a slow one not waited for, the later ones sorted in"
+          " with the result pointed at or read kept in place, Cancel keeping what was found, on a desktop and a phone",
+          flush=True)
+
+
 async def side_search_checks(instance):
     """What the sidebar's quick search looks in, in real layout. A real click
     in the box slides the three choices out inside its border, above the
@@ -10298,6 +10426,7 @@ async def checks(a, b, hub, capture=False):
     await queue_drag_checks(a, b, hub)
     await side_search_checks(a)
     await search_sessions_checks(a)
+    await search_arrival_checks(a)
     await folder_pause_checks(a, hub.id)
     await git_mark_checks(a, b)
     await git_sheet_checks(a)
@@ -14719,6 +14848,7 @@ async def main(args):
                 return
             if args.search_sessions_only:
                 await search_sessions_checks(instances[0])
+                await search_arrival_checks(instances[0])
                 return
             if args.rdp_only:
                 await rdp_checks(instances[0])

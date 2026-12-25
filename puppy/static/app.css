@@ -3329,7 +3329,8 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
 .eau-when .eau-time:disabled{opacity:.45;cursor:not-allowed}
 
 /* ---------- search view ---------- */
-.search-scroll{flex:1;overflow-y:auto;padding:20px 18px}
+/* the Search tab keeps the result being read in place itself (keepingPlace) */
+.search-scroll{flex:1;overflow-y:auto;overflow-anchor:none;padding:20px 18px}
 .search-inner{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 .search-bar{display:flex;gap:8px}
 .search-bar input[type=text]{flex:1;min-width:0;height:var(--field-h);font-size:var(--fs-xl)}
@@ -3409,6 +3410,8 @@ details.think .tbody{white-space:pre-wrap;font-style:italic;margin-top:5px}
   flex:0 0 auto;width:10px;height:10px;border:2px solid var(--acc-dim);
   border-top-color:var(--acc);border-radius:50%;animation:spin .8s linear infinite;
 }
+/* a long line wraps beside its spinner, never below it */
+.search-progress{flex:1 1 0;min-width:0}
 .search-status .warn{color:var(--warn)}
 .search-status .err{color:var(--err)}
 .search-results{display:flex;flex-direction:column;gap:10px;padding-bottom:12px}
